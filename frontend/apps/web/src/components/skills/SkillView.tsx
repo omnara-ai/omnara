@@ -142,7 +142,7 @@ function SkillPage({
               <UploadVersionButton orgId={orgId} skill={skill} />
               <Button
                 size="sm"
-                disabled={!draft.dirty || !draft.check.ok}
+                disabled={!!skill.archive_error || !draft.dirty || !draft.check.ok}
                 loading={draft.saving}
                 onClick={draft.save}
               >
@@ -159,6 +159,11 @@ function SkillPage({
           />
         </div>
       </header>
+      {skill.archive_error && (
+        <p role="alert" className="text-destructive text-sm">
+          {skill.archive_error}
+        </p>
+      )}
       {draft.error && (
         <p role="alert" className="text-destructive text-sm whitespace-pre-wrap">
           {draft.error}
@@ -168,11 +173,11 @@ function SkillPage({
         id={skill.revision_id}
         className={editorClass}
         value={draft.value}
-        readOnly={!canManage || draft.saving}
+        readOnly={!canManage || !!skill.archive_error || draft.saving}
         problem={draft.check.ok ? undefined : draft.check.problem}
         onChange={draft.change}
       />
-      <SkillFileList files={skill.files ?? []} />
+      {skill.files && <SkillFileList files={skill.files} />}
     </div>
   )
 }

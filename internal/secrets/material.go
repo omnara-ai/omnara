@@ -1,6 +1,13 @@
 package secrets
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+
+	"github.com/omnara-ai/omnara/internal/urlpolicy"
+)
+
+var ErrInvalidOAuthTokenEndpoint = errors.New("invalid OAuth refresh.token_endpoint")
 
 type Material interface {
 	secretMaterial()
@@ -80,6 +87,9 @@ func CanonicalizeMaterial(material Material) (CanonicalMaterial, error) {
 		setMaterialValue(canonical.Payload, KeyScopes, value.Scopes)
 		setMaterialValue(canonical.Payload, KeyTokenType, value.TokenType)
 		if value.Refresh != nil {
+			if _, err := urlpolicy.ParseOAuthEndpoint(value.Refresh.TokenEndpoint); err != nil {
+				return CanonicalMaterial{}, fmt.Errorf("%w: %w", ErrInvalidOAuthTokenEndpoint, err)
+			}
 			setMaterialValue(canonical.Payload, KeyRefreshToken, value.Refresh.RefreshToken)
 			setMaterialValue(canonical.Payload, KeyTokenEndpoint, value.Refresh.TokenEndpoint)
 			setMaterialValue(canonical.Payload, KeyClientID, value.Refresh.ClientID)

@@ -480,3 +480,38 @@ func createHTTPOrgMemberToken(
 	require.NoError(t, err, "create %s pat", seed)
 	return user, pat.Token
 }
+
+func TestPublicOAuthSecretRejectsInvalidRefreshEndpoint(t *testing.T) {
+	t.Parallel()
+	handler := newIntegrationServer(openIntegrationDB(t, t.Context()))
+	project := bootstrapPublicHTTPProject(t, handler, "oauth-endpoint")
+	headers := authHeaders(project.AdminToken)
+	path := "/api/v1/orgs/" + project.OrgID + "/secrets"
+	const invalid = `{
+		"kind":"oauth_token_set",
+		"access_token":"private-access",
+		"refresh":{
+			"refresh_token":"private-refresh",
+			"token_endpoint":"https://issuer.example/token#",
+			"client_id":"client",
+			"resource":"https://mcp.example"
+		}
+	}`
+	const create = `{"owner":{"kind":"org"},"name":"oauth","material":` + invalid + `}`
+	reject := func(target, body string) {
+		t.Helper()
+		response := requestJSONWithHeaders(t, handler, http.MethodPost, target, body, "", http.StatusBadRequest, headers)
+		message := testutil.RequireType[string](t, response["error"])
+		require.Contains(t, message, "refresh.token_endpoint")
+		require.NotContains(t, message, "issuer.example")
+		require.NotContains(t, message, "private-")
+	}
+	reject(path, create)
+	created := requestJSONWithHeaders(t, handler, http.MethodPost, path,
+		strings.Replace(create, "token#", "token", 1), "", http.StatusCreated, headers)
+	versions := path + "/" + testutil.RequireType[string](t, created["id"]) + "/versions"
+	reject(versions, `{"material":`+invalid+`}`)
+	rotated := requestJSONWithHeaders(t, handler, http.MethodPost, versions,
+		`{"material":`+strings.Replace(invalid, "token#", "token", 1)+`}`, "", http.StatusOK, headers)
+	require.Equal(t, float64(2), rotated["current_version_number"])
+}

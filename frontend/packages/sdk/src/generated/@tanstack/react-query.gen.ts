@@ -1718,7 +1718,7 @@ export const getSkillOptions = (options: Options<GetSkillData>): UnusedSkipToken
 /**
  * Update skill by uploading a new revision
  *
- * Creates the skill's next revision from either a replacement archive or replacement SKILL.md content (which keeps every other file from the current revision). The SKILL.md frontmatter `name` must match the skill's existing name.
+ * Creates the skill's next revision from either a replacement archive or replacement SKILL.md content (which keeps every other file from the current revision). The SKILL.md frontmatter `name` must match the skill's existing name. If the current archive fails validation, editing SKILL.md alone returns 409. Upload a replacement archive.
  */
 export const updateSkillMutation = (options?: Partial<Options<UpdateSkillData>>): UseMutationOptions<UpdateSkillResponse, UpdateSkillError, Options<UpdateSkillData>> => {
     const mutationOptions: UseMutationOptions<UpdateSkillResponse, UpdateSkillError, Options<UpdateSkillData>> = {

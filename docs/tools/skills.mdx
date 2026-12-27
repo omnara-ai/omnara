@@ -46,6 +46,7 @@ Write the description as a trigger—“Use when…”—because it helps the mo
 | `description` | Required, up to 1,024 characters. |
 | `SKILL.md` | Must sit directly inside the top-level directory, up to 256 KB. |
 | Archive | Up to 25 MB and 1,000 entries. Symlinks are rejected; macOS metadata (`__MACOSX/`, `.DS_Store`, `._*`) is ignored. |
+| Paths | Use relative UTF-8 names and forward slashes. Omit NUL bytes and `..` segments. Each file must have a unique path, and no file may also serve as a directory. |
 
 <Tabs>
 <Tab title="API">
@@ -99,6 +100,10 @@ Each update creates the next revision; the skill's name cannot change.
 ## List, inspect, delete
 
 Each skills page lists the skills owned at that scope; `omnara skills list` does the same from the terminal. Fetching a skill (`omnara skills get {skill-id}` or the API) returns `skill_md`, the full instruction text of its current revision. To delete an owned skill in the dashboard, open its row menu and click **Delete**, or run `omnara skills delete {skill-id}`. Deletion removes its revisions and grants, but is blocked with `409` while an active agent config references it.
+
+If a stored archive fails validation, `omnara skills get` and the API still return the instructions and an `archive_error` message. The dashboard shows the warning and keeps **Upload new version** available to the owner. New downloads and edits to `SKILL.md` alone return `409`. Repack the files with valid paths and upload the full archive under the same skill name. This creates a new revision and preserves the skill ID and grants.
+
+Clients that reject unknown response fields should update their schema to accept the optional `archive_error` string on a skill. It appears only when fetching a single skill with an invalid archive.
 
 ## Grant it to projects
 

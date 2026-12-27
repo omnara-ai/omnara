@@ -155,6 +155,8 @@ func secretAPIError(ctx context.Context, err error) apierror.ResponseError {
 		return apierror.FromCode(openapi.ErrorCodeConflict, "cluster-managed secrets cannot be changed")
 	case errors.Is(err, storeerr.ErrInvalidSecretName):
 		return apierror.FromCode(openapi.ErrorCodeInvalidRequest, err.Error())
+	case errors.Is(err, secrets.ErrInvalidOAuthTokenEndpoint):
+		return apierror.FromCode(openapi.ErrorCodeInvalidRequest, secrets.ErrInvalidOAuthTokenEndpoint.Error())
 	case errors.Is(err, storeerr.ErrInvalidRequest), errors.Is(err, storeerr.ErrInvalidSecretRequest):
 		return apierror.FromCode(openapi.ErrorCodeInvalidRequest, "invalid secret request")
 	case storeerr.IsNotFound(err):

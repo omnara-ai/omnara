@@ -659,3 +659,25 @@ func cloneEnvelope(encrypted EncryptedPayload) EncryptedPayload {
 	encrypted.PayloadKeys = append([]string(nil), encrypted.PayloadKeys...)
 	return encrypted
 }
+
+func TestStoredOAuthTokenEndpointPolicyAppliesOnWrite(t *testing.T) {
+	wrapper := testWrapper(t)
+	aad := testAAD()
+	aad.Kind = KindOAuthTokenSet
+	payload := Payload{
+		KeyAccessToken: "access", KeyRefreshToken: "refresh", KeyClientID: "client",
+		KeyTokenEndpoint: "https://issuer.example/token#", KeyResource: "https://mcp.example",
+	}
+	encrypted, err := EncryptPayload(t.Context(), wrapper, aad.Kind, payload, aad)
+	require.NoError(t, err)
+	decrypted, err := DecryptPayload(t.Context(), wrapper, encrypted, aad)
+	require.NoError(t, err)
+	require.Equal(t, payload, decrypted)
+	material, err := OAuthTokenSetMaterialFromPayload(decrypted, OAuthAccessTokenLifetime{})
+	require.NoError(t, err)
+	_, err = CanonicalizeMaterial(material)
+	require.ErrorIs(t, err, ErrInvalidOAuthTokenEndpoint)
+	material.Refresh.TokenEndpoint = "https://issuer.example/token"
+	_, err = CanonicalizeMaterial(material)
+	require.NoError(t, err)
+}

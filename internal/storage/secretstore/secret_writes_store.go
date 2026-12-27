@@ -119,7 +119,7 @@ func (s *Store) createSecretTx(
 	}
 	material, err := secrets.CanonicalizeMaterial(input.Material)
 	if err != nil {
-		return SecretRecord{}, SecretVersionRecord{}, invalidSecretRequest("%v", err)
+		return SecretRecord{}, SecretVersionRecord{}, storeerr.Tag(storeerr.ErrInvalidSecretRequest, err)
 	}
 	metadata, err := secretMetadataJSON(material.Kind, input.Metadata, material.Payload[secrets.KeyMCPURL])
 	if err != nil {
@@ -379,7 +379,7 @@ func (s *Store) CreateSecretVersion(
 	}
 	material, err := secrets.CanonicalizeMaterial(input.Material)
 	if err != nil {
-		return SecretRecord{}, SecretVersionRecord{}, invalidSecretRequest("%v", err)
+		return SecretRecord{}, SecretVersionRecord{}, storeerr.Tag(storeerr.ErrInvalidSecretRequest, err)
 	}
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {

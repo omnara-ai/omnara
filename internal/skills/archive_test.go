@@ -402,14 +402,12 @@ func TestExtractMetadataIgnoresMacOSMetadata(t *testing.T) {
 	meta, err := ExtractMetadata(FormatZip, raw)
 	require.NoError(t, err, "ExtractMetadata")
 	require.Equal(t, "pdf-tools", meta.RootDir, "RootDir")
-	files, err := ListFiles(FormatZip, raw)
-	require.NoError(t, err, "ListFiles")
 	var paths []string
-	for _, f := range files {
+	for _, f := range meta.Files {
 		paths = append(paths, f.Path)
 	}
 	want := []string{"SKILL.md", "scripts/extract.py"}
-	require.True(t, slices.Equal(paths, want), "ListFiles = %v, want %v", paths, want)
+	require.True(t, slices.Equal(paths, want), "Files = %v, want %v", paths, want)
 	dst := filepath.Join(t.TempDir(), "skill")
 	require.NoError(t, ExtractInto(FormatZip, raw, dst), "ExtractInto")
 	for _, rel := range []string{".DS_Store", "../__MACOSX"} {
@@ -516,4 +514,36 @@ func TestSkillArchiveRejectsDuplicateFiles(t *testing.T) {
 			require.ErrorIs(t, ExtractInto(format, raw, t.TempDir()), os.ErrExist)
 		})
 	}
+}
+
+func TestSkillArchiveRejectsInvalidEntryNames(t *testing.T) {
+	for _, name := range []string{"caf\x82.txt", "bad\xff/", "bad\x00name", "bad\x00dir/"} {
+		t.Run(fmt.Sprintf("%q", name), func(t *testing.T) {
+			raw := buildZip(t, map[string]string{
+				"pdf-tools/SKILL.md": sampleSkillMd,
+				"pdf-tools/" + name:  "",
+			})
+			_, err := ExtractMetadata(FormatZip, raw)
+			require.ErrorContains(t, err, "valid UTF-8 without NUL")
+			require.ErrorContains(t, ExtractInto(FormatZip, raw, t.TempDir()), "valid UTF-8 without NUL")
+		})
+	}
+}
+
+func TestSkillArchivePathConflicts(t *testing.T) {
+	skill := archiveEntry{Path: "pdf-tools/SKILL.md", Content: []byte(sampleSkillMd)}
+	file := archiveEntry{Path: "pdf-tools/scripts"}
+	dir := archiveEntry{Path: "pdf-tools/scripts", IsDir: true}
+	child := archiveEntry{Path: "pdf-tools/scripts/bin/run"}
+	subdir := archiveEntry{Path: "pdf-tools/scripts/bin", IsDir: true}
+	sibling := archiveEntry{Path: "pdf-tools/scripts.txt"}
+	for _, other := range []archiveEntry{dir, child, subdir} {
+		for _, entries := range [][]archiveEntry{{skill, file, sibling, other}, {skill, other, sibling, file}} {
+			_, err := validateAndExtract(FormatZip, entries)
+			require.ErrorContains(t, err, "both a file and a directory")
+		}
+	}
+	meta, err := validateAndExtract(FormatZip, []archiveEntry{dir, skill, child, dir, sibling, subdir})
+	require.NoError(t, err)
+	require.Equal(t, []FileEntry{{Path: "SKILL.md"}, {Path: "scripts.txt"}, {Path: "scripts/bin/run"}}, meta.Files)
 }

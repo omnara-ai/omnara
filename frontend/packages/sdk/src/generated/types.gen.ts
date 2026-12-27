@@ -1666,7 +1666,11 @@ export type Skill = {
     description: string;
     skill_md?: string;
     /**
-     * Files in the skill archive, including SKILL.md, with paths relative to the skill's top-level directory. Returned when fetching a single skill; omitted from list responses.
+     * Returned when fetching a single skill whose archive fails validation. The stored SKILL.md remains readable, but files are omitted. Upload a replacement archive before editing SKILL.md or installing the files.
+     */
+    archive_error?: string;
+    /**
+     * Files in the skill archive, including SKILL.md, with paths relative to the skill's top-level directory. Returned when fetching a single skill with a valid archive and after an update. Omitted from lists.
      */
     files?: Array<SkillFile>;
     created_at: Timestamp;
@@ -4236,7 +4240,7 @@ export type OAuthRefreshSecretMaterial = {
      */
     refresh_token: string;
     /**
-     * OAuth token endpoint used to refresh the access token. Must be HTTPS, except for loopback hosts in local development.
+     * Absolute OAuth token endpoint for refresh. Use HTTPS except for loopback hosts in local development. User information, fragments (including an empty #), whitespace, control characters, and backslashes are rejected.
      */
     token_endpoint: string;
     /**
@@ -21817,6 +21821,10 @@ export type GetDaemonSkillArchiveErrors = {
      * The requested resource was not found or is not visible.
      */
     404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
     /**
      * The requested resource is no longer available.
      */

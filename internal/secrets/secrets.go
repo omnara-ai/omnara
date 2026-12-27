@@ -12,8 +12,6 @@ import (
 	"slices"
 	"sort"
 	"time"
-
-	"github.com/omnara-ai/omnara/internal/urlpolicy"
 )
 
 type Kind string
@@ -237,6 +235,8 @@ func (w *LocalKeyWrapper) key(keyID string) ([]byte, error) {
 	return append([]byte(nil), key...), nil
 }
 
+// ValidatePayload checks the stored structure, including on decryption. Apply
+// endpoint policy when accepting material and before sending credentials.
 func ValidatePayload(kind Kind, payload Payload) ([]string, error) {
 	if len(payload) == 0 {
 		return nil, errors.New("secret payload is required")
@@ -299,9 +299,6 @@ func ValidatePayload(kind Kind, payload Payload) ([]string, error) {
 				if payload[key] == "" {
 					return nil, fmt.Errorf("oauth refresh material key %q is required", key)
 				}
-			}
-			if err := urlpolicy.RequireHTTPSOrLoopback(payload[KeyTokenEndpoint]); err != nil {
-				return nil, fmt.Errorf("oauth token endpoint: %w", err)
 			}
 		}
 	}

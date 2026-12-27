@@ -1171,3 +1171,15 @@ func TestOAuthTokenExchangeDefaultsToProtectedTransport(t *testing.T) {
 		require.Equal(t, transport, client.Transport)
 	}
 }
+
+func TestRefreshRejectsInvalidEndpointBeforeSendingCredentials(t *testing.T) {
+	_, err := mcp.RefreshOAuthToken(t.Context(), mcp.OAuthRefreshInput{
+		TokenEndpoint: "https://issuer.example/token#",
+		ClientID:      "client",
+		RefreshToken:  "refresh",
+		Resource:      "https://mcp.example",
+		HTTPClient:    &http.Client{Transport: unexpectedRoundTripper{t: t}},
+	})
+	require.ErrorContains(t, err, "token endpoint")
+	require.NotContains(t, err.Error(), "issuer.example")
+}

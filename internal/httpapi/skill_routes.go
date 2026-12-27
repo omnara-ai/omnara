@@ -26,6 +26,8 @@ import (
 const (
 	skillMaxUploadBytes = skills.MaxArchiveBytes
 	skillMaxOwnerBytes  = 16 * 1024
+	invalidSkillArchive = "This skill archive is invalid. Its owner must upload a new archive " +
+		"before the files can be installed or SKILL.md can be edited."
 )
 
 func newSkillOwner(record skillstore.SkillRecord) (openapi.SkillOwner, error) {
@@ -360,14 +362,11 @@ func (s strictOpenAPIServer) UpdateSkill(
 		if loadErr != nil {
 			return nil, skillAPIError(ctx, loadErr)
 		}
-		currentFormat, formatOK := skills.DetectFormat("", current)
-		if !formatOK {
-			return nil, skillAPIError(
-				ctx,
-				fmt.Errorf("skill %s revision %s archive format is unrecognized", request.SkillID, revisionID),
-			)
+		meta, err := inspectStoredSkillArchive(current)
+		if err != nil {
+			return nil, apierror.FromCode(openapi.ErrorCodeConflict, invalidSkillArchive)
 		}
-		archive, err = skills.ReplaceSkillMd(currentFormat, current, upload.skillMd)
+		archive, err = skills.ReplaceSkillMd(meta.Format, current, upload.skillMd)
 		if err != nil {
 			return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, err.Error())
 		}
@@ -390,15 +389,7 @@ func (s strictOpenAPIServer) UpdateSkill(
 	if err != nil {
 		return nil, err
 	}
-	entries, err := skills.ListFiles(format, archive)
-	if err != nil {
-		return nil, skillAPIError(ctx, fmt.Errorf("list skill %s files: %w", request.SkillID, err))
-	}
-	files := make([]openapi.SkillFile, 0, len(entries))
-	for _, entry := range entries {
-		files = append(files, openapi.SkillFile{Path: entry.Path, Size: entry.Size})
-	}
-	response.Files = &files
+	response.Files = skillFiles(meta.Files)
 	return openapi.UpdateSkill200JSONResponse(response), nil
 }
 
@@ -630,43 +621,36 @@ func (s strictOpenAPIServer) GetSkill(
 	if err != nil {
 		return nil, err
 	}
-	files, err := s.loadSkillFiles(ctx, record)
-	if err != nil {
-		return nil, err
-	}
-	response.Files = &files
-	return openapi.GetSkill200JSONResponse(response), nil
-}
-
-func (s strictOpenAPIServer) loadSkillFiles(
-	ctx context.Context,
-	record skillstore.SkillRecord,
-) ([]openapi.SkillFile, error) {
-	skillID, err := publicID(publicid.KindSkill, record.ID)
-	if err != nil {
-		return nil, err
-	}
-	revisionID, err := publicID(publicid.KindSkillRevision, record.RevisionID)
-	if err != nil {
-		return nil, err
-	}
-	archive, _, err := s.server.skills.LoadSkillArchive(ctx, skillID, revisionID)
+	archive, _, err := s.server.skills.LoadSkillArchive(ctx, response.Id, response.RevisionId)
 	if err != nil {
 		return nil, skillAPIError(ctx, err)
 	}
+	meta, err := inspectStoredSkillArchive(archive)
+	if err != nil {
+		// The stored instructions remain readable so the owner can replace
+		// the entire archive without first editing or extracting it.
+		message := invalidSkillArchive
+		response.ArchiveError = &message
+	} else {
+		response.Files = skillFiles(meta.Files)
+	}
+	return openapi.GetSkill200JSONResponse(response), nil
+}
+
+func inspectStoredSkillArchive(archive []byte) (skills.Metadata, error) {
 	format, ok := skills.DetectFormat("", archive)
 	if !ok {
-		return nil, skillAPIError(ctx, fmt.Errorf("skill %s revision %s archive format is unrecognized", skillID, revisionID))
+		return skills.Metadata{}, errors.New("unrecognized skill archive format")
 	}
-	entries, err := skills.ListFiles(format, archive)
-	if err != nil {
-		return nil, skillAPIError(ctx, fmt.Errorf("list skill %s files: %w", skillID, err))
-	}
+	return skills.ExtractMetadata(format, archive)
+}
+
+func skillFiles(entries []skills.FileEntry) *[]openapi.SkillFile {
 	files := make([]openapi.SkillFile, 0, len(entries))
 	for _, entry := range entries {
 		files = append(files, openapi.SkillFile{Path: entry.Path, Size: entry.Size})
 	}
-	return files, nil
+	return &files
 }
 
 func (s strictOpenAPIServer) DeleteSkill(
@@ -895,6 +879,10 @@ func (s strictOpenAPIServer) GetDaemonSkillArchive(
 	content, meta, err := s.server.skills.LoadSkillArchive(ctx, skillID, revisionID)
 	if err != nil {
 		return nil, skillAPIError(ctx, err)
+	}
+	// A released daemon may predate the archive checks used for new uploads.
+	if _, err := inspectStoredSkillArchive(content); err != nil {
+		return nil, apierror.FromCode(openapi.ErrorCodeConflict, invalidSkillArchive)
 	}
 	return daemonSkillArchiveResponse{content: content, digest: meta.Digest}, nil
 }

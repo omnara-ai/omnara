@@ -1431,7 +1431,7 @@ export const getSkill = <ThrowOnError extends boolean = true>(options: Options<G
 /**
  * Update skill by uploading a new revision
  *
- * Creates the skill's next revision from either a replacement archive or replacement SKILL.md content (which keeps every other file from the current revision). The SKILL.md frontmatter `name` must match the skill's existing name.
+ * Creates the skill's next revision from either a replacement archive or replacement SKILL.md content (which keeps every other file from the current revision). The SKILL.md frontmatter `name` must match the skill's existing name. If the current archive fails validation, editing SKILL.md alone returns 409. Upload a replacement archive.
  */
 export const updateSkill = <ThrowOnError extends boolean = true>(options: Options<UpdateSkillData, ThrowOnError>): RequestResult<UpdateSkillResponses, UpdateSkillErrors, ThrowOnError> => (options.client ?? client).post<UpdateSkillResponses, UpdateSkillErrors, ThrowOnError>({
     ...formDataBodySerializer,

@@ -2769,7 +2769,8 @@ paths:
         Creates the skill's next revision from either a replacement archive or
         replacement SKILL.md content (which keeps every other file from the
         current revision). The SKILL.md frontmatter `name` must match the
-        skill's existing name.
+        skill's existing name. If the current archive fails validation,
+        editing SKILL.md alone returns 409. Upload a replacement archive.
       security:
         - bearerAuth: []
         - browserSessionCookie: []
@@ -9490,6 +9491,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '410':
           $ref: '#/components/responses/Gone'
         '503':
@@ -12829,12 +12832,18 @@ components:
           type: string
         skill_md:
           type: string
+        archive_error:
+          type: string
+          description: >-
+            Returned when fetching a single skill whose archive fails validation.
+            The stored SKILL.md remains readable, but files are omitted. Upload
+            a replacement archive before editing SKILL.md or installing the files.
         files:
           type: array
           description: >-
             Files in the skill archive, including SKILL.md, with paths relative
             to the skill's top-level directory. Returned when fetching a single
-            skill; omitted from list responses.
+            skill with a valid archive and after an update. Omitted from lists.
           items:
             $ref: '#/components/schemas/SkillFile'
         created_at:
@@ -17011,8 +17020,9 @@ components:
           format: uri
           minLength: 1
           description: >-
-            OAuth token endpoint used to refresh the access token. Must be HTTPS, except for loopback hosts in
-            local development.
+            Absolute OAuth token endpoint for refresh. Use HTTPS except for loopback hosts in
+            local development. User information, fragments (including an empty #), whitespace,
+            control characters, and backslashes are rejected.
         client_id:
           description: OAuth client ID.
           type: string

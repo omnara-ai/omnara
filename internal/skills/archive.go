@@ -129,6 +129,7 @@ type Metadata struct {
 	Description string
 	SkillMd     string
 	RootDir     string
+	Files       []FileEntry
 }
 
 func ExtractMetadata(format ArchiveFormat, raw []byte) (Metadata, error) {
@@ -200,26 +201,6 @@ func ExtractInto(format ArchiveFormat, raw []byte, dst string) error {
 type FileEntry struct {
 	Path string
 	Size int64
-}
-
-func ListFiles(format ArchiveFormat, raw []byte) ([]FileEntry, error) {
-	entries, err := readEntries(format, raw)
-	if err != nil {
-		return nil, err
-	}
-	files := make([]FileEntry, 0, len(entries))
-	for _, entry := range entries {
-		if entry.IsDir || entry.IsLink {
-			continue
-		}
-		_, rel, found := strings.Cut(entry.Path, "/")
-		if !found || rel == "" {
-			continue
-		}
-		files = append(files, FileEntry{Path: rel, Size: entry.Size})
-	}
-	slices.SortFunc(files, func(a, b FileEntry) int { return strings.Compare(a.Path, b.Path) })
-	return files, nil
 }
 
 func ReplaceSkillMd(format ArchiveFormat, raw []byte, skillMd string) ([]byte, error) {
@@ -461,6 +442,9 @@ func readTarGzEntries(raw []byte) ([]archiveEntry, error) {
 }
 
 func cleanEntryPath(raw string) (string, error) {
+	if !utf8.ValidString(raw) || strings.ContainsRune(raw, 0) {
+		return "", errors.New("archive entry names must be valid UTF-8 without NUL bytes")
+	}
 	if strings.ContainsRune(raw, '\\') {
 		return "", fmt.Errorf("archive entry %q uses backslash separators", raw)
 	}
@@ -501,7 +485,8 @@ func validateAndExtract(format ArchiveFormat, entries []archiveEntry) (Metadata,
 		return Metadata{}, errors.New("skill archive is empty")
 	}
 	budget := newExtractionBudget()
-	files := make(map[string]struct{})
+	files := make([]FileEntry, 0, len(entries))
+	paths := make([]string, 0, len(entries))
 	var (
 		rootDir    string
 		skillMd    string
@@ -528,17 +513,14 @@ func validateAndExtract(format ArchiveFormat, entries []archiveEntry) (Metadata,
 			)
 		}
 		if entry.IsDir {
+			paths = append(paths, entry.Path+"/")
 			continue
 		}
-		// Extraction creates each file exclusively. Reject ambiguous archives
-		// at upload time instead of waiting for the daemon to install them.
 		if len(segments) < 2 {
 			return Metadata{}, fmt.Errorf("skill archive file %q must be inside the top-level directory", entry.Path)
 		}
-		if _, exists := files[entry.Path]; exists {
-			return Metadata{}, fmt.Errorf("skill archive contains duplicate file %q", entry.Path)
-		}
-		files[entry.Path] = struct{}{}
+		paths = append(paths, entry.Path)
+		files = append(files, FileEntry{Path: entry.Path[len(rootDir)+1:], Size: entry.Size})
 		if err := budget.accountFileSize(entry.Path, entry.Size); err != nil {
 			return Metadata{}, err
 		}
@@ -553,6 +535,22 @@ func validateAndExtract(format ArchiveFormat, entries []archiveEntry) (Metadata,
 			hasSkillMd = true
 		}
 	}
+	// A directory entry and all its descendants share the same slash-terminated
+	// prefix. Check that prefix for every file regardless of archive order.
+	slices.Sort(paths)
+	for i, name := range paths {
+		if strings.HasSuffix(name, "/") {
+			continue
+		}
+		if i > 0 && paths[i-1] == name {
+			return Metadata{}, fmt.Errorf("skill archive contains duplicate file %q", name)
+		}
+		prefix := name + "/"
+		if j, _ := slices.BinarySearch(paths, prefix); j < len(paths) && strings.HasPrefix(paths[j], prefix) {
+			return Metadata{}, fmt.Errorf("skill archive uses %q as both a file and a directory", name)
+		}
+	}
+	slices.SortFunc(files, func(a, b FileEntry) int { return strings.Compare(a.Path, b.Path) })
 	if rootDir == "" {
 		return Metadata{}, errors.New("skill archive has no top-level directory")
 	}
@@ -576,6 +574,7 @@ func validateAndExtract(format ArchiveFormat, entries []archiveEntry) (Metadata,
 		Description: description,
 		SkillMd:     skillMd,
 		RootDir:     rootDir,
+		Files:       files,
 	}, nil
 }
 

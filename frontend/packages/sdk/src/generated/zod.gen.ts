@@ -992,6 +992,7 @@ export const zSkill = z.object({
     revision: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
     description: z.string(),
     skill_md: z.string().optional(),
+    archive_error: z.string().optional(),
     files: z.array(zSkillFile).optional(),
     created_at: zTimestamp,
     updated_at: zTimestamp

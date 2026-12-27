@@ -13,8 +13,16 @@ import (
 	"net/textproto"
 	"net/url"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
+	"github.com/omnara-ai/omnara/internal/httpapi/apierror"
+	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
+	"github.com/omnara-ai/omnara/internal/publicid"
+	"github.com/omnara-ai/omnara/internal/skills"
 	"github.com/omnara-ai/omnara/internal/storage"
+	"github.com/omnara-ai/omnara/internal/storage/identitystore"
+	"github.com/omnara-ai/omnara/internal/storage/skillstore"
 	"github.com/omnara-ai/omnara/internal/testutil"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationblob"
 	"github.com/stretchr/testify/require"
@@ -314,4 +322,71 @@ func assertPublicSkillOwner(t *testing.T, skill map[string]any, kind, ownerID st
 	if kind == "project" && owner["project_id"] != ownerID {
 		t.Fatalf("skill project owner = %+v, want %s", owner, ownerID)
 	}
+}
+
+func TestPublicSkillInvalidArchiveCanBeReplaced(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := openIntegrationDB(t, ctx)
+	handler := newIntegrationServerWithStoreOptions(pool,
+		[]storage.Option{storage.WithBlobStore(integrationblob.MustOpen(t, ctx))})
+	project := bootstrapPublicHTTPProject(t, handler, "skill-repair")
+
+	// Seed a revision whose path an earlier uploader would have cleaned.
+	const md = "---\nname: guide\ndescription: original\n---\n\n# Instructions\n"
+	var archive bytes.Buffer
+	writer := zip.NewWriter(&archive)
+	file, err := writer.Create("guide/sub/../SKILL.md")
+	require.NoError(t, err)
+	_, err = file.Write([]byte(md))
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	record, err := project.Store.Skills().CreateSkillRevision(ctx, skillstore.CreateSkillInput{
+		OrgID: project.OrgUUID, OwnerKind: skillstore.SkillOwnerOrg, Actor: httpUserPrincipal(project.AdminUserUUID),
+		Name: "guide", Description: "original", SkillMd: md, ArchiveBytes: archive.Bytes(),
+	})
+	require.NoError(t, err)
+	id, err := publicID(publicid.KindSkill, record.ID)
+	require.NoError(t, err)
+	path := "/api/v1/orgs/" + project.OrgID + "/skills/" + id
+	get := func() map[string]any {
+		t.Helper()
+		return requestJSONWithHeaders(t, handler, http.MethodGet, path,
+			"", "", http.StatusOK, authHeaders(project.AdminToken))
+	}
+	got := get()
+	require.Equal(t, md, got["skill_md"])
+	require.Equal(t, "original", got["description"])
+	require.Contains(t, got["archive_error"], "upload a new archive")
+	require.NotContains(t, got, "files")
+	requestSkillMdEdit(t, handler, path, md, project.AdminToken, http.StatusConflict)
+
+	key := []byte("test-skill-signing-key")
+	server := strictOpenAPIServer{server: &Server{skills: project.Store.Skills(), skillDownloadSigningKey: key}}
+	machine := identitystore.PrincipalRecord{
+		Type: identitystore.PrincipalTypeMachineDaemon, ID: uuid.New(), OrgID: project.OrgUUID,
+	}
+	machineID, err := publicID(publicid.KindMachine, machine.ID)
+	require.NoError(t, err)
+	download := func(skill map[string]any) error {
+		t.Helper()
+		revision := testutil.RequireType[string](t, skill["revision_id"])
+		token, expires, err := skills.MintDownloadToken(key, id, revision, machineID, time.Now())
+		require.NoError(t, err)
+		_, err = server.GetDaemonSkillArchive(context.WithValue(ctx, principalContextKey{}, machine),
+			openapi.GetDaemonSkillArchiveRequestObject{SkillID: id, Params: openapi.GetDaemonSkillArchiveParams{
+				RevisionId: revision, DownloadToken: token, ExpiresAt: expires,
+			}})
+		return err
+	}
+	var conflict apierror.ResponseError
+	require.ErrorAs(t, download(got), &conflict)
+	require.Equal(t, http.StatusConflict, conflict.Status)
+	requestSkillReupload(t, handler, path, "guide", project.AdminToken, http.StatusOK)
+	repaired := get()
+	require.Equal(t, float64(2), repaired["revision"])
+	require.NotContains(t, repaired, "archive_error")
+	require.Len(t, repaired["files"], 2)
+	require.NoError(t, download(repaired))
+	require.ErrorAs(t, download(got), &conflict)
 }
