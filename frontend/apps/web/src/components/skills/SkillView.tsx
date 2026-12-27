@@ -140,14 +140,16 @@ function SkillPage({
                 </Button>
               )}
               <UploadVersionButton orgId={orgId} skill={skill} />
-              <Button
-                size="sm"
-                disabled={!!skill.archive_error || !draft.dirty || !draft.check.ok}
-                loading={draft.saving}
-                onClick={draft.save}
-              >
-                Save
-              </Button>
+              {!skill.archive_error && (
+                <Button
+                  size="sm"
+                  disabled={!draft.dirty || !draft.check.ok}
+                  loading={draft.saving}
+                  onClick={draft.save}
+                >
+                  Save
+                </Button>
+              )}
             </>
           )}
           <SkillRowActions
@@ -159,25 +161,36 @@ function SkillPage({
           />
         </div>
       </header>
-      {skill.archive_error && (
-        <p role="alert" className="text-destructive text-sm">
-          {skill.archive_error}
-        </p>
+      {skill.archive_error ? (
+        <>
+          <p role="alert" className="text-destructive text-sm">
+            {skill.archive_error}
+          </p>
+          <pre
+            aria-label="SKILL.md"
+            className="type-code max-h-[60vh] overflow-auto rounded-xl border p-3 break-words whitespace-pre-wrap"
+          >
+            {skill.skill_md}
+          </pre>
+        </>
+      ) : (
+        <>
+          {draft.error && (
+            <p role="alert" className="text-destructive text-sm whitespace-pre-wrap">
+              {draft.error}
+            </p>
+          )}
+          <LazySkillMdEditor
+            id={skill.revision_id}
+            className={editorClass}
+            value={draft.value}
+            readOnly={!canManage || draft.saving}
+            problem={draft.check.ok ? undefined : draft.check.problem}
+            onChange={draft.change}
+          />
+          <SkillFileList files={skill.files ?? []} />
+        </>
       )}
-      {draft.error && (
-        <p role="alert" className="text-destructive text-sm whitespace-pre-wrap">
-          {draft.error}
-        </p>
-      )}
-      <LazySkillMdEditor
-        id={skill.revision_id}
-        className={editorClass}
-        value={draft.value}
-        readOnly={!canManage || !!skill.archive_error || draft.saving}
-        problem={draft.check.ok ? undefined : draft.check.problem}
-        onChange={draft.change}
-      />
-      {skill.files && <SkillFileList files={skill.files} />}
     </div>
   )
 }
