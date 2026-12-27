@@ -280,10 +280,3 @@ func (u *Unit) PlanKnownAgents(routes []AgentRoute) MutationPlan {
 	}
 	return MutationPlan{unit: u, agents: refs}
 }
-
-func (u *Unit) ReuseAgentRoute(route AgentRoute) {
-	if u.knownRoutes == nil {
-		u.knownRoutes = make(map[uuid.UUID]AgentRoute)
-	}
-	u.knownRoutes[route.AgentID] = route
-}
