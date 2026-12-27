@@ -135,7 +135,7 @@ FROM agent_events e WHERE e.agent_id=$1 AND e.agent_input_id=i.id AND i.state='r
 	check("internal/executiondb/inputs.sql.go", "CaptureExecutionOpening", 2, 100,
 		agent, watermark, watermark, f.project, turn)
 	check("internal/executiondb/batch.go", "LoadExecutionFacts", 1, 100,
-		agent, nil, turn, f.project, watermark-2, watermark-2)
+		agent, turn, nil, f.project, watermark-2, watermark-2)
 	for _, cutoff := range []int{watermark / 2, watermark/2 + 1, watermark - 1} {
 		check("../dbsqlc/events.sql.go", "ListCompactionAtomicGroups", 1, watermark-cutoff+100,
 			watermark, f.project, agent, cutoff)
