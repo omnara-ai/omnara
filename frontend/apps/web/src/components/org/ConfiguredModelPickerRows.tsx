@@ -128,7 +128,7 @@ export function SelectedModelRow({
       </div>
       {expanded && (
         <div className="flex flex-col gap-2 pr-3 pl-10">
-          <div className="grid gap-3 sm:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1fr)]">
+          <div className="grid gap-3 @md:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1fr)]">
             <DraftInput
               ref={nameRef}
               id={`${id}-name`}

@@ -28,36 +28,23 @@ func TestGoldenVectors(t *testing.T) {
 		Vectors []vector `json:"vectors"`
 	}
 	body, err := os.ReadFile("../../testdata/bearer-token-v1.json")
-	if err != nil {
-		t.Fatalf("read shared golden vectors: %v", err)
-	}
-	if err := json.Unmarshal(body, &fixture); err != nil {
-		t.Fatalf("decode shared golden vectors: %v", err)
-	}
+	require.NoError(t, err, "read shared golden vectors")
+	require.NoError(t, json.Unmarshal(body, &fixture), "decode shared golden vectors")
 	if fixture.Alphabet != alphabet || fixture.SecretLength != secretLength ||
 		fixture.ChecksumLength != checksumLength {
 		t.Fatalf("shared token parameters do not match implementation: %+v", fixture)
 	}
-	if len(fixture.Vectors) != 16 {
-		t.Fatalf("golden vector count = %d, want 16", len(fixture.Vectors))
-	}
+	require.Equal(t, 16, len(fixture.Vectors), "golden vector count")
 	for _, test := range fixture.Vectors {
 		got, err := format(test.Kind, test.Secret)
-		if err != nil {
-			t.Fatalf("format %s token: %v", test.Kind, err)
-		}
-		if got != test.Token {
-			t.Fatalf("format %s token = %q, want %q", test.Kind, got, test.Token)
-		}
+		require.NoError(t, err, "format %s token", test.Kind)
+		require.Equal(t, test.Token, got, "format %s", test.Kind)
 		parsed, err := Parse(got)
-		if err != nil || parsed != test.Kind {
-			t.Fatalf("parse %s golden token = %q, %v", test.Kind, parsed, err)
-		}
+		require.NoError(t, err, "parse")
+		require.Equal(t, test.Kind, parsed, "parse")
 	}
 	for _, test := range fixture.ChecksumEncodingVectors {
-		if got := encodeChecksum(test.Value); got != test.Encoded {
-			t.Fatalf("encode checksum %d = %q, want %q", test.Value, got, test.Encoded)
-		}
+		require.Equal(t, test.Encoded, encodeChecksum(test.Value), "encode checksum %d", test.Value)
 	}
 }
 
@@ -67,15 +54,10 @@ func TestGenerateProducesCanonicalDistinctTokens(t *testing.T) {
 			seen := make(map[string]struct{}, 128)
 			for range 128 {
 				token, err := Generate(kind)
-				if err != nil {
-					t.Fatalf("generate token: %v", err)
-				}
-				if err := Validate(token, kind); err != nil {
-					t.Fatalf("validate generated token %q: %v", token, err)
-				}
-				if _, duplicate := seen[token]; duplicate {
-					t.Fatalf("generated duplicate token %q", token)
-				}
+				require.NoError(t, err, "generate token")
+				require.NoError(t, Validate(token, kind), "validate generated token %q", token)
+				_, duplicate := seen[token]
+				require.False(t, duplicate, "generated duplicate token %q", token)
 				seen[token] = struct{}{}
 			}
 		})
@@ -105,9 +87,8 @@ func TestParseRejectsMalformedTokens(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if _, err := Parse(test.token); !errors.Is(err, ErrInvalid) {
-				t.Fatalf("Parse(%q) error = %v, want ErrInvalid", test.token, err)
-			}
+			_, err := Parse(test.token)
+			require.ErrorIs(t, err, ErrInvalid, "Parse(%q)", test.token)
 			if _, err := Parse(test.token); test.token != "" && err != nil && strings.Contains(err.Error(), test.token) {
 				t.Fatalf("Parse error disclosed token %q: %v", test.token, err)
 			}
@@ -118,9 +99,7 @@ func TestParseRejectsMalformedTokens(t *testing.T) {
 func TestValidateRejectsWrongKind(t *testing.T) {
 	token, err := format(KindOrganization, strings.Repeat("B", secretLength))
 	require.NoError(t, err)
-	if err := Validate(token, KindPersonalAccess); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("Validate wrong kind error = %v, want ErrInvalid", err)
-	}
+	require.ErrorIs(t, Validate(token, KindPersonalAccess), ErrInvalid, "Validate wrong kind error")
 }
 
 func TestFormatRejectsInvalidInput(t *testing.T) {
@@ -135,9 +114,8 @@ func TestFormatRejectsInvalidInput(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if _, err := format(test.kind, test.secret); !errors.Is(err, ErrInvalid) {
-				t.Fatalf("Format error = %v, want ErrInvalid", err)
-			}
+			_, err := format(test.kind, test.secret)
+			require.ErrorIs(t, err, ErrInvalid, "Format error = %v, want ErrInvalid", err)
 		})
 	}
 }
@@ -148,44 +126,29 @@ func TestGenerateSecretUsesRejectionSampling(t *testing.T) {
 		source = append(source, 0)
 	}
 	secret, err := generateSecret(strings.NewReader(string(source)))
-	if err != nil {
-		t.Fatalf("generate secret: %v", err)
-	}
-	if len(secret) != secretLength {
-		t.Fatalf("secret length = %d, want %d", len(secret), secretLength)
-	}
-	if want := "0z0z"; secret[:len(want)] != want {
-		t.Fatalf("secret begins %q, want rejected bytes followed by %q", secret[:len(want)], want)
-	}
+	require.NoError(t, err, "generate secret")
+	require.Equal(t, secretLength, len(secret), "secret length")
+	want := "0z0z"
+	require.Equal(t, want, secret[:len(want)], "secret begins")
 }
 
 func TestGenerateSecretAcceptsFinalBytesWithEOF(t *testing.T) {
 	secret, err := generateSecret(&finalEOFReader{data: make([]byte, secretLength)})
-	if err != nil {
-		t.Fatalf("generate secret from final EOF read: %v", err)
-	}
-	if secret != strings.Repeat("0", secretLength) {
-		t.Fatalf("secret = %q, want zero-vector secret", secret)
-	}
+	require.NoError(t, err, "generate secret from final EOF read")
+	require.Equal(t, strings.Repeat("0", secretLength), secret, "secret")
 }
 
 func TestChecksumEncodingBoundaries(t *testing.T) {
-	if got := encodeChecksum(0); got != "000000" {
-		t.Fatalf("encode zero checksum = %q, want 000000", got)
-	}
-	if got := encodeChecksum(^uint32(0)); got != "4gfFC3" {
-		t.Fatalf("encode max checksum = %q, want 4gfFC3", got)
-	}
+	require.Equal(t, "000000", encodeChecksum(0), "encode zero checksum")
+	require.Equal(t, "4gfFC3", encodeChecksum(^uint32(0)), "encode max checksum")
 }
 
 func TestGenerateSecretRejectsStalledOrFailedReader(t *testing.T) {
-	if _, err := generateSecret(stalledReader{}); !errors.Is(err, io.ErrNoProgress) {
-		t.Fatalf("stalled reader error = %v, want io.ErrNoProgress", err)
-	}
+	_, err := generateSecret(stalledReader{})
+	require.ErrorIs(t, err, io.ErrNoProgress, "stalled reader error = %v, want io.ErrNoProgress", err)
 	want := errors.New("entropy unavailable")
-	if _, err := generateSecret(errorReader{err: want}); !errors.Is(err, want) {
-		t.Fatalf("failed reader error = %v, want %v", err, want)
-	}
+	_, err = generateSecret(errorReader{err: want})
+	require.ErrorIs(t, err, want, "failed reader error = %v, want %v", err, want)
 }
 
 func differentBase62(value byte) string {

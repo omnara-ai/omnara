@@ -13,6 +13,7 @@ import (
 )
 
 func TestSlackEventsThreadBroadcastContinuesAssignedThreadOnce(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := openIntegrationDB(t, ctx)
 	server := newSlackEventsTestServer(t)

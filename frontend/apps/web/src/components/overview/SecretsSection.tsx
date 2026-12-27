@@ -23,17 +23,42 @@ import { canManageOrg } from '@/lib/permissions'
 import { secretSubtitle } from '@/lib/secrets'
 import { useActiveOrg } from '@/lib/use-active-org'
 
+export function SecretsHeader({
+  toolbar,
+  children,
+}: {
+  toolbar?: ReactNode
+  children?: ReactNode
+}) {
+  return (
+    <SearchHeader
+      title="Secrets"
+      description="Configure secret values to be used with LLM providers, sandbox providers, MCPs, and more."
+      guide={guides.secrets}
+      toolbar={toolbar}
+    >
+      {children}
+    </SearchHeader>
+  )
+}
+
 export function SecretsSection({
   owner = { kind: 'org' },
   canRead: canReadOverride,
   canManage: canManageOverride,
   actions,
+  showHeader = true,
+  onCreate,
 }: {
   owner?: SecretOwnerScope
   canRead?: boolean
   canManage?: boolean
   /** Extra header controls shown before the create button, e.g. tabs. */
   actions?: ReactNode
+  /** Render the section title/description header. Callers with a shared tabbed header set this to false. */
+  showHeader?: boolean
+  /** Override the create action when the caller owns the header button and CreateSecretDialog. */
+  onCreate?: () => void
 }) {
   const { activeOrg } = useActiveOrg()
   const canManage =
@@ -46,7 +71,7 @@ export function SecretsSection({
   if (!canRead) {
     return (
       <div className="flex flex-col gap-3">
-        {actions && <div className="flex justify-end">{actions}</div>}
+        {showHeader && actions && <div className="flex justify-end">{actions}</div>}
         <p className="text-muted-foreground text-sm">
           You don’t have permission to view secrets here.
         </p>
@@ -54,17 +79,30 @@ export function SecretsSection({
     )
   }
 
-  return <SecretsList owner={owner} canManage={canManage} actions={actions} />
+  return (
+    <SecretsList
+      key={`${activeOrg.id}:${owner.kind === 'project' ? owner.project_id : owner.kind}`}
+      owner={owner}
+      canManage={canManage}
+      actions={actions}
+      showHeader={showHeader}
+      onCreate={onCreate}
+    />
+  )
 }
 
 function SecretsList({
   owner,
   canManage,
   actions,
+  showHeader,
+  onCreate,
 }: {
   owner: SecretOwnerScope
   canManage: boolean
   actions?: ReactNode
+  showHeader: boolean
+  onCreate?: () => void
 }) {
   const { activeOrg } = useActiveOrg()
   const list = useResourceList<SecretListSort>('-updated_at')
@@ -82,33 +120,38 @@ function SecretsList({
       <Button
         size="sm"
         onClick={() => {
-          setOpen(true)
+          if (onCreate) {
+            onCreate()
+          } else {
+            setOpen(true)
+          }
         }}
       >
         New secret
       </Button>
     ) : undefined
 
+  const toolbar = (
+    <ResourceListToolbar
+      search={list.search}
+      onSearchChange={list.setSearch}
+      sort={{ value: list.sort, options: resourceSortOptions, onChange: list.setSort }}
+      placeholder="Search secrets by name…"
+      showSearch={showToolbar}
+    />
+  )
+
   return (
     <>
       <div className="flex flex-col gap-3">
-        <SearchHeader
-          title="Secrets"
-          description="Configure secret values to be used with LLM providers, sandbox providers, MCPs, and more."
-          guide={guides.secrets}
-          toolbar={
-            <ResourceListToolbar
-              search={list.search}
-              onSearchChange={list.setSearch}
-              sort={{ value: list.sort, options: resourceSortOptions, onChange: list.setSort }}
-              placeholder="Search secrets by name…"
-              showSearch={showToolbar}
-            />
-          }
-        >
-          {actions}
-          {newSecretButton()}
-        </SearchHeader>
+        {showHeader ? (
+          <SecretsHeader toolbar={toolbar}>
+            {actions}
+            {newSecretButton()}
+          </SecretsHeader>
+        ) : (
+          toolbar
+        )}
         <DataTable
           columns={[
             {
@@ -175,7 +218,7 @@ function SecretsList({
           emptyAction={newSecretButton()}
         />
       </div>
-      {canManage && (
+      {canManage && !onCreate && (
         <CreateSecretDialog open={open} onOpenChange={setOpen} orgId={activeOrg.id} owner={owner} />
       )}
       {editingSecret && (

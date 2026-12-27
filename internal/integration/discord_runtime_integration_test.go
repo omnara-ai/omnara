@@ -57,45 +57,33 @@ func newDiscordRuntimeFixture(t *testing.T) discordRuntimeFixture {
 		ProviderConfigID:        uuid.New(),
 	}
 	storagefixture.SeedProject(t, ctx, pool, ids, time.Now())
-	_, err := pool.Exec(
-		ctx,
-		`INSERT INTO org_memberships(org_id,user_id,role,created_at) VALUES($1,$2,'owner',now())`,
-		ids.OrgID,
-		ids.ProviderAdminUserID,
-	)
+	_, err := pool.Exec(ctx, `INSERT INTO org_memberships(org_id,user_id,role,created_at) VALUES($1,$2,'owner',now())`,
+		ids.OrgID, ids.ProviderAdminUserID)
 	require.NoError(t, err)
-	wrapper, err := secrets.NewLocalKeyWrapper(
-		"runtime-test",
-		map[string][]byte{"runtime-test": []byte("0123456789abcdef0123456789abcdef")},
-	)
+	wrapper, err := secrets.NewLocalKeyWrapper("runtime-test",
+		map[string][]byte{"runtime-test": []byte("0123456789abcdef0123456789abcdef")})
 	require.NoError(t, err)
 	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(wrapper))
 	secret, version, err := store.Secrets().
-		CreateSecret(
-			ctx,
-			secretstore.CreateSecretInput{
-				OrgID:          ids.OrgID,
-				OwnerKind:      secretstore.SecretOwnerProject,
-				OwnerProjectID: ids.ProjectID,
-				Name:           "discord",
-				Actor:          identitystore.NewUserPrincipal(ids.ProviderAdminUserID),
-				Material:       secrets.GenericMaterial{Value: "test-bot-token"},
-			},
-		)
+		CreateSecret(ctx, secretstore.CreateSecretInput{
+			OrgID:          ids.OrgID,
+			OwnerKind:      secretstore.SecretOwnerProject,
+			OwnerProjectID: ids.ProjectID,
+			Name:           "discord",
+			Actor:          identitystore.NewUserPrincipal(ids.ProviderAdminUserID),
+			Material:       secrets.GenericMaterial{Value: "test-bot-token"},
+		})
 	require.NoError(t, err)
 	integration, err := store.Integrations().CreateIntegration(ctx, integrationstore.SaveIntegrationInput{
 		OrgID: ids.OrgID, ProjectID: ids.ProjectID, Name: "discord", IntegrationKind: integrationdefinition.DiscordThread,
 	})
 	require.NoError(t, err)
-	integrationSetup, err := store.Integrations().ConfigureIntegration(
-		ctx,
-		integrationstore.ConfigureIntegrationInput{
-			OrgID: ids.OrgID, ProjectID: ids.ProjectID, IntegrationID: integration.ID,
-			InstalledByUserID: ids.ProviderAdminUserID, Provider: integrationdefinition.ProviderDiscord,
-			ProviderTenantID: "123", ProviderAccountRef: "456", CredentialSecretID: secret.ID,
-			CredentialVersionID: version.ID, ExpectedSetupRevision: integration.SetupRevision,
-		},
-	)
+	integrationSetup, err := store.Integrations().ConfigureIntegration(ctx, integrationstore.ConfigureIntegrationInput{
+		OrgID: ids.OrgID, ProjectID: ids.ProjectID, IntegrationID: integration.ID,
+		InstalledByUserID: ids.ProviderAdminUserID, Provider: integrationdefinition.ProviderDiscord,
+		ProviderTenantID: "123", ProviderAccountRef: "456", CredentialSecretID: secret.ID,
+		CredentialVersionID: version.ID, ExpectedSetupRevision: integration.SetupRevision,
+	})
 	require.NoError(t, err)
 	return discordRuntimeFixture{pool: pool, store: store, integrationSetup: integrationSetup, version: version.ID}
 }
@@ -153,11 +141,9 @@ func TestDiscordRuntimePersistsResumeAndFencesRevokedCredentials(t *testing.T) {
 				return &http.Response{
 					StatusCode: http.StatusOK,
 					Header:     make(http.Header),
-					Body: io.NopCloser(
-						strings.NewReader(
-							`{"url":"wss://gateway.discord.gg","shards":1,"session_start_limit":{"total":1000,"remaining":1000,"reset_after":0,"max_concurrency":1}}`,
-						),
-					),
+					Body: io.NopCloser(strings.NewReader(
+						`{"url":"wss://gateway.discord.gg","shards":1,"session_start_limit":{"total":1000,"remaining":1000,"reset_after":0,"max_concurrency":1}}`,
+					)),
 				}, nil
 			}),
 		},
@@ -180,20 +166,17 @@ func TestDiscordRuntimePersistsResumeAndFencesRevokedCredentials(t *testing.T) {
 		require.Error(t, commit(ctx, discord.Dispatch{Type: "MESSAGE_CREATE", Data: json.RawMessage(`{}`)}, checkpoint))
 		assertIntake(0, 0, 0)
 		checkpoint.Sequence = 2
-		require.NoError(
-			t,
-			commit(
-				ctx,
-				discord.Dispatch{
-					Type:     "MESSAGE_CREATE",
-					Sequence: 2,
-					Data: json.RawMessage(
-						`{"id":"789","channel_id":"100","guild_id":"101","author":{"id":"102"},"content":"hello"}`,
-					),
-				},
-				checkpoint,
-			),
-		)
+		require.NoError(t, commit(
+			ctx,
+			discord.Dispatch{
+				Type:     "MESSAGE_CREATE",
+				Sequence: 2,
+				Data: json.RawMessage(
+					`{"id":"789","channel_id":"100","guild_id":"101","author":{"id":"102"},"content":"hello"}`,
+				),
+			},
+			checkpoint,
+		))
 		assertIntake(1, 0, 0)
 		require.NoError(t, commit(ctx, discord.Dispatch{
 			Type: "MESSAGE_CREATE", Sequence: 2,
@@ -203,20 +186,17 @@ func TestDiscordRuntimePersistsResumeAndFencesRevokedCredentials(t *testing.T) {
 		}, checkpoint))
 		assertIntake(2, 0, 0)
 		checkpoint.Sequence = 3
-		require.NoError(
-			t,
-			commit(
-				ctx,
-				discord.Dispatch{
-					Type:     "MESSAGE_CREATE",
-					Sequence: 3,
-					Data: json.RawMessage(
-						`{"id":"790","channel_id":"100","author":{"id":"456","bot":true},"content":"ignore self"}`,
-					),
-				},
-				checkpoint,
-			),
-		)
+		require.NoError(t, commit(
+			ctx,
+			discord.Dispatch{
+				Type:     "MESSAGE_CREATE",
+				Sequence: 3,
+				Data: json.RawMessage(
+					`{"id":"790","channel_id":"100","author":{"id":"456","bot":true},"content":"ignore self"}`,
+				),
+			},
+			checkpoint,
+		))
 		for i, data := range []string{
 			`{"id":"792","channel_id":"100","author":{"id":"102"},"content":"direct message"}`,
 			`{"id":"793","channel_id":"100","guild_id":"101","author":{"id":"102"},"type":18}`,
@@ -231,24 +211,15 @@ func TestDiscordRuntimePersistsResumeAndFencesRevokedCredentials(t *testing.T) {
 	}
 	r.run(ctx, integrationSetup, claim, time.Now(), slog.Default())
 	var count int
-	require.NoError(
-		t,
-		pool.QueryRow(
-			ctx,
-			`SELECT count(*) FROM integration_inbox WHERE integration_id=$1`,
-			integrationSetup.ID,
-		).Scan(&count),
-	)
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM integration_inbox WHERE integration_id=$1`,
+		integrationSetup.ID).Scan(&count))
 	require.Equal(t, 1, count)
 	assertIntake(2, 4, 0)
 	_, found, err = store.Integrations().ClaimIntegrationRuntime(ctx, revision, discordRuntimeLease)
 	require.NoError(t, err)
 	require.False(t, found, "released shard respects retry delay")
-	_, err = pool.Exec(
-		ctx,
-		`UPDATE integration_runtime SET next_attempt_at=now() WHERE integration_id=$1`,
-		integrationSetup.ID,
-	)
+	_, err = pool.Exec(ctx, `UPDATE integration_runtime SET next_attempt_at=now() WHERE integration_id=$1`,
+		integrationSetup.ID)
 	require.NoError(t, err)
 	claim, found, err = store.Integrations().ClaimIntegrationRuntime(ctx, revision, discordRuntimeLease)
 	require.NoError(t, err)
@@ -264,15 +235,12 @@ func TestDiscordRuntimePersistsResumeAndFencesRevokedCredentials(t *testing.T) {
 		require.Empty(t, config.GatewayURL, "resume uses the saved URL")
 		require.NoError(t, config.BeforeConnect(ctx), "resume still verifies the live lease and credentials")
 		_, _, err := store.Secrets().
-			CreateSecretVersion(
-				ctx,
-				secretstore.CreateSecretVersionInput{
-					OrgID:    integrationSetup.OrgID,
-					SecretID: integrationSetup.CredentialSecretID,
-					Actor:    identitystore.NewUserPrincipal(integrationSetup.InstalledByUserID),
-					Material: secrets.GenericMaterial{Value: "rotated"},
-				},
-			)
+			CreateSecretVersion(ctx, secretstore.CreateSecretVersionInput{
+				OrgID:    integrationSetup.OrgID,
+				SecretID: integrationSetup.CredentialSecretID,
+				Actor:    identitystore.NewUserPrincipal(integrationSetup.InstalledByUserID),
+				Material: secrets.GenericMaterial{Value: "rotated"},
+			})
 		require.NoError(t, err)
 		require.ErrorIs(t, config.BeforeConnect(ctx), integrationstore.ErrIntegrationRuntimeLeaseLost)
 		require.ErrorIs(t, commit(ctx, discord.Dispatch{Type: "RESUMED"}, checkpoint),
@@ -295,19 +263,14 @@ func TestDiscordRuntimePersistsResumeAndFencesRevokedCredentials(t *testing.T) {
 		return context.Canceled
 	}
 	r.run(ctx, integrationSetup, claim, time.Now(), slog.Default())
-	require.NoError(
-		t,
-		pool.QueryRow(
-			ctx,
-			`SELECT count(*) FROM integration_inbox WHERE integration_id=$1`,
-			integrationSetup.ID,
-		).Scan(&count),
-	)
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM integration_inbox WHERE integration_id=$1`,
+		integrationSetup.ID).Scan(&count))
 	require.Equal(t, 1, count, "revoked runtime never publishes input")
 	assertIntake(2, 4, 1)
 }
 
 func TestDiscordRuntimePersistsOnlySafeFailureMessage(t *testing.T) {
+	t.Parallel()
 	untrusted := "private upstream token=do-not-expose\x00" + strings.Repeat("界", 2000)
 	dialFailure := discord.RunShard(t.Context(), discord.ShardConfig{
 		Credentials: discord.Credentials{ApplicationID: "123", BotUserID: "456", BotToken: "token"},
@@ -506,8 +469,10 @@ func TestDiscordRuntimeScanClaimsAvailableIntegrationsWithinCapacity(t *testing.
 }
 
 func TestDiscordRuntimeCheckpointDoesNotPreventCredentialOrProjectDeletion(t *testing.T) {
+	t.Parallel()
 	for _, remove := range []string{"credential", "project"} {
 		t.Run(remove, func(t *testing.T) {
+			t.Parallel()
 			f := newDiscordRuntimeFixture(t)
 			ctx := t.Context()
 			claim, found, err := f.store.Integrations().ClaimIntegrationRuntime(ctx, integrationstore.IntegrationRuntimeRevision{

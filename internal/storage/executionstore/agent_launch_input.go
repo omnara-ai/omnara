@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
+	"github.com/omnara-ai/omnara/internal/oteltrace"
 	"github.com/omnara-ai/omnara/internal/storage/artifactstore"
 	"github.com/omnara-ai/omnara/internal/storage/integrationstore"
 	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution"
@@ -105,6 +106,7 @@ func (s *Store) insertLaunchInitialContentInputTx(
 		ContentBlocks: initial.ContentBlocks, Metadata: initial.Metadata,
 		DeliveryMode: initial.DeliveryMode, CancelOpenInteractions: initial.CancelOpenInteractions,
 		IdempotencyScope: "content_input", IdempotencyKey: initial.SemanticEventKey,
+		TraceParent: launch.TraceParent,
 	}
 	if content.IdempotencyKey == "" {
 		content.IdempotencyKey = launchChildIdempotencyKey(launch.IdempotencyKey, "content-input")
@@ -142,6 +144,10 @@ func (s *Store) insertLaunchInitialContentInputTx(
 	}
 	if admission != nil {
 		content.PreparedArtifacts = admission.Artifacts
+	}
+	if launch.spawnSourceToolCallID != uuid.Nil {
+		content.sourceLinkKind = oteltrace.LinkSpawnedBy
+		content.sourceToolCallID = launch.spawnSourceToolCallID
 	}
 	created, err := admitAgentContentInputTx(ctx, unit, q, content, blocks)
 	if err != nil {

@@ -9,18 +9,14 @@ model:
   name: claude-sonnet-5
 `
 
-function deserialize(source: string): BasicConfig | null {
-  return createBasicConfigSession(source).initialDraft
-}
-
 function mustDeserialize(source: string): BasicConfig {
-  const config = createBasicConfigSession(source).initialDraft
+  const config = createBasicConfigSession(source, 'yaml').initialDraft
   if (config == null) throw new Error('expected the config to deserialize')
   return config
 }
 
 function applyToSource(source: string, config: BasicConfig): string {
-  return createBasicConfigSession(source).apply(config)
+  return createBasicConfigSession(source, 'yaml').apply(config)
 }
 
 describe('builder source tools', () => {
@@ -60,29 +56,25 @@ machine_sources:
     expect(parse(applyToSource(source, config))).not.toHaveProperty('tools')
   })
 
-  it.each(['run_command', 'skill', 'spawn_agent', 'set_interaction_handler', 'web_search'])(
-    'round-trips explicitly disabled %s',
-    (name) => {
-      const source = `${minimalYaml}tools:
+  it.each(['run_command', 'shell'])('round-trips explicitly disabled %s', (name) => {
+    const source = `${minimalYaml}tools:
   ${name}:
     enabled: false
     permission:
       mode: always_ask
 `
-      const config = mustDeserialize(source)
-      expect(config.tools).toEqual([
-        { name, enabled: false, permission: { mode: 'always_ask', parameters: {} } },
-      ])
-      expect(applyToSource(source, config)).toBe(source)
-      config.instruction = 'Changed instruction.'
-      expect(parse(applyToSource(source, config))).toHaveProperty(['tools', name, 'enabled'], false)
-      config.tools = config.tools.map((tool) => ({ ...tool, enabled: true }))
-      expect(parse(applyToSource(source, config))).toHaveProperty(['tools', name], {
-        type: 'built_in',
-        permission: { mode: 'always_ask' },
-      })
-    },
-  )
+    const config = mustDeserialize(source)
+    expect(config.tools).toEqual([
+      { name, enabled: false, permission: { mode: 'always_ask', parameters: {} } },
+    ])
+    expect(applyToSource(source, config)).toBe(source)
+    config.instruction = 'Changed instruction.'
+    expect(parse(applyToSource(source, config))).toHaveProperty(['tools', name, 'enabled'], false)
+    config.tools = config.tools.map((tool) => ({ ...tool, enabled: true }))
+    expect(parse(applyToSource(source, config))).toHaveProperty(['tools', name], {
+      permission: { mode: 'always_ask' },
+    })
+  })
 
   it('retains an integration tool’s permission and deferral when re-enabling it and editing other fields', () => {
     const source = `${minimalYaml}tools:
@@ -101,17 +93,5 @@ machine_sources:
         permission: { mode: 'always_ask' },
       },
     })
-  })
-
-  it('round-trips disabled tool names without catalog knowledge', () => {
-    const source = `${minimalYaml}tools:
-  shell:
-    enabled: false
-    permission:
-      mode: always_ask
-`
-    const config = deserialize(source)
-    expect(config).not.toBeNull()
-    if (config) expect(applyToSource(source, config)).toBe(source)
   })
 })

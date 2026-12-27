@@ -48,6 +48,15 @@ type ExecutionStore interface {
 		ctx context.Context,
 		input executionstore.ReplaceCompactionSourceInput,
 	) (executionstore.ReplaceCompactionSourceResult, error)
+	RecordModelCallGenerationID(
+		ctx context.Context,
+		agentID, runtimeLockID, modelCallContextID uuid.UUID,
+		generationID string,
+	) error
+	ClearModelCallGenerationID(
+		ctx context.Context,
+		agentID, runtimeLockID, modelCallContextID uuid.UUID,
+	) (bool, error)
 	PublishContextCheckpoint(
 		ctx context.Context,
 		input executionstore.PublishContextCheckpointInput,
@@ -67,6 +76,7 @@ type RunInput struct {
 	OpeningInputIDs      []uuid.UUID
 	OpeningEventSequence int64
 	RuntimeLockID        uuid.UUID
+	SafetyIdentifier     string
 }
 
 type RunState string

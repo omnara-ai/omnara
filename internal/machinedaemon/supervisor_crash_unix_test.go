@@ -4,7 +4,6 @@ package machinedaemon
 
 import (
 	"context"
-	"errors"
 	"io"
 	"os"
 	"strconv"
@@ -27,29 +26,18 @@ func TestAbruptSupervisorDeathNeverRepeatsCommittedEffects(t *testing.T) {
 	markerPath := commandDir + string(os.PathSeparator) + "process-effect"
 	syncPath := commandDir + string(os.PathSeparator) + "process-effect-sync"
 	require.NoError(t, syscall.Mkfifo(syncPath, 0o600))
-	fixture := newDetachedSupervisorTestFixture(
-		t,
-		ctx,
-		ProcessAssignment{
-			ID: "prc_supervisor_sigkill",
-			Process: Process{
-				ExecutionSpec: processcmd.ForShell(`printf x >> "$MARKER"; printf x > "$SYNC"; sleep 30`, "default", "pipe"),
-				Cwd:           commandDir,
-			},
-			Env: map[string]string{
-				"MARKER": markerPath,
-				"SYNC":   syncPath,
-			},
+	fixture := newDetachedSupervisorTestFixture(t, ctx, ProcessAssignment{
+		ID: "prc_supervisor_sigkill",
+		Process: Process{
+			ExecutionSpec: processcmd.ForShell(`printf x >> "$MARKER"; printf x > "$SYNC"; sleep 30`, "default", "pipe"),
+			Cwd:           commandDir,
 		},
-	)
+		Env: map[string]string{"MARKER": markerPath, "SYNC": syncPath},
+	})
 	fixture.acceptAndStart(t, ctx)
-	startedProcess, found, err := fixture.store.Process(
-		ctx,
-		fixture.runtime.processID,
-	)
-	if err != nil || !found {
-		t.Fatalf("read spawned process: found=%t err=%v", found, err)
-	}
+	startedProcess, found, err := fixture.store.Process(ctx, fixture.runtime.processID)
+	require.NoError(t, err, "read spawned process")
+	require.True(t, found, "read spawned process")
 	containmentID, err := strconv.Atoi(startedProcess.ContainmentID)
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -61,21 +49,15 @@ func TestAbruptSupervisorDeathNeverRepeatsCommittedEffects(t *testing.T) {
 	})
 	syncFile, err := os.Open(syncPath)
 	require.NoError(t, err)
-	if _, err := syncFile.Read(make([]byte, 1)); err != nil {
-		t.Fatalf("process effect rendezvous: %v", err)
-	}
+	_, err = syncFile.Read(make([]byte, 1))
+	require.NoError(t, err, "process effect rendezvous")
 	require.NoError(t, syncFile.Close())
 
 	action := ProcessAction{
 		ID:         "act_supervisor_sigkill",
 		ActionKind: "write",
 		Seq:        1,
-		Payload: mustOutboxJSON(t, map[string]any{
-			"data": strings.Repeat(
-				"y",
-				processaction.MaxWriteBytes,
-			),
-		}),
+		Payload:    mustOutboxJSON(t, map[string]any{"data": strings.Repeat("y", processaction.MaxWriteBytes)}),
 	}
 	actionResult := make(chan error, 1)
 	go func() {
@@ -84,18 +66,12 @@ func TestAbruptSupervisorDeathNeverRepeatsCommittedEffects(t *testing.T) {
 	awaitActionRow(t, ctx, fixture.store, action.ID, 5*time.Second)
 
 	supervisorPID := fixture.runtime.supervisorPID
-	if err := syscall.Kill(supervisorPID, syscall.SIGKILL); err != nil {
-		t.Fatalf("kill detached supervisor: %v", err)
-	}
+	require.NoError(t, syscall.Kill(supervisorPID, syscall.SIGKILL), "kill detached supervisor")
 	fixture.waitDone(t, 5*time.Second)
-	if err := fixture.client.verifyProcessSupervisors(ctx); err == nil {
-		t.Fatal("heartbeat treated crashed accepted process as healthy")
-	}
+	require.Error(t, fixture.client.verifyProcessSupervisors(ctx), "heartbeat treated crashed accepted process as healthy")
 	select {
 	case err := <-actionResult:
-		if err == nil {
-			t.Fatal("action interrupted by supervisor death reported success")
-		}
+		require.Error(t, err, "action interrupted by supervisor death reported success")
 	case <-time.After(5 * time.Second):
 		t.Fatal("action IPC remained blocked after supervisor death")
 	}
@@ -111,63 +87,41 @@ func TestAbruptSupervisorDeathNeverRepeatsCommittedEffects(t *testing.T) {
 		startup.releaseResources()
 		t.Fatalf("crashed-supervisor claim = %+v", startup.Claims)
 	}
-	require.NoError(t, restarted.applyRegistrationReconciliation(
-		ctx,
-		&startup,
-		DaemonRuntimeReconciliation{
-			Processes: []ProcessReconciliationDirective{{
-				ProcessID:            fixture.runtime.processID,
-				SupervisorInstanceID: fixture.runtime.supervisorInstanceID,
-				Disposition:          "release",
-				Actions: []ProcessActionReconciliationDirective{{
-					ProcessActionID: action.ID,
-					Seq:             action.Seq,
-					Disposition:     "release",
-				}},
+	require.NoError(t, restarted.applyRegistrationReconciliation(ctx, &startup, DaemonRuntimeReconciliation{
+		Processes: []ProcessReconciliationDirective{{
+			ProcessID:            fixture.runtime.processID,
+			SupervisorInstanceID: fixture.runtime.supervisorInstanceID,
+			Disposition:          "release",
+			Actions: []ProcessActionReconciliationDirective{{
+				ProcessActionID: action.ID,
+				Seq:             action.Seq,
+				Disposition:     "release",
 			}},
-		},
-	))
+		}},
+	}))
 
-	process, found, err := fixture.store.Process(
-		ctx,
-		fixture.runtime.processID,
-	)
-	if err != nil || !found {
-		t.Fatalf("read recovered process: found=%t err=%v", found, err)
-	}
-	if process.Phase != statedb.ProcessTerminal ||
-		!process.ExecCommitted ||
-		!process.ServerReleased ||
-		process.ResolvedActionSeq != action.Seq {
-		t.Fatalf("recovered process state = %+v", process)
-	}
+	process, found, err := fixture.store.Process(ctx, fixture.runtime.processID)
+	require.NoError(t, err, "read recovered process")
+	require.True(t, found, "read recovered process")
+	require.Equal(t, statedb.ProcessTerminal, process.Phase, "recovered process state = %+v", process)
+	require.True(t, process.ExecCommitted, "recovered process state = %+v", process)
+	require.True(t, process.ServerReleased, "recovered process state = %+v", process)
+	require.Equal(t, action.Seq, process.ResolvedActionSeq, "recovered process state = %+v", process)
 	_, terminalEvent := fixture.terminalEvent(t)
 	if terminalEvent.State != "unknown" ||
 		terminalEvent.StateReasonCode != "local_process_unrecoverable" {
 		t.Fatalf("recovered process event = %+v", terminalEvent)
 	}
-	if _, found, err := fixture.store.Action(
-		ctx,
-		action.ID,
-	); err != nil || found {
+	if _, found, err := fixture.store.Action(ctx, action.ID); err != nil || found {
 		t.Fatalf("released action marker: found=%t err=%v", found, err)
 	}
-	if _, found, err := fixture.store.ReportBySlot(
-		ctx,
-		statedb.ReportActionTerminal,
-		fixture.runtime.processID,
-		action.ID,
-	); err != nil || found {
+	if _, found, err := fixture.store.ReportBySlot(ctx, statedb.ReportActionTerminal, fixture.runtime.processID,
+		action.ID); err != nil || found {
 		t.Fatalf("released action report: found=%t err=%v", found, err)
 	}
-	if contents, err := os.ReadFile(markerPath); err != nil ||
-		string(contents) != "x" {
-		t.Fatalf(
-			"external process effect after recovery = %q, err=%v",
-			contents,
-			err,
-		)
-	}
+	contents, err := os.ReadFile(markerPath)
+	require.NoError(t, err, "external process effect after recovery = %q", contents)
+	require.Equal(t, "x", string(contents), "external process effect after recovery = %q", contents)
 
 	empty, err := processGroupEmpty(containmentID)
 	require.NoError(t, err)
@@ -178,14 +132,8 @@ func TestAbruptSupervisorDeathNeverRepeatsCommittedEffects(t *testing.T) {
 		}
 		waitForProcessGroupEmpty(t, containmentID, 5*time.Second)
 	}
-	if err := restarted.recoverStoppedReleasedProcess(
-		ctx,
-		process.ProcessID,
-		process.SupervisorInstanceID,
-		nil,
-	); err != nil {
-		t.Fatalf("finish recovered process closure: %v", err)
-	}
+	require.NoError(t, restarted.recoverStoppedReleasedProcess(ctx, process.ProcessID, process.SupervisorInstanceID,
+		nil), "finish recovered process closure")
 }
 
 func TestNaturalExitWaitsForReconciliationFence(t *testing.T) {
@@ -197,21 +145,14 @@ func TestNaturalExitWaitsForReconciliationFence(t *testing.T) {
 	exitedPath := commandDir + string(os.PathSeparator) + "exited"
 	require.NoError(t, syscall.Mkfifo(releasePath, 0o600))
 	require.NoError(t, syscall.Mkfifo(exitedPath, 0o600))
-	fixture := newDetachedSupervisorTestFixture(
-		t,
-		ctx,
-		ProcessAssignment{
-			ID: "prc_natural_exit_fence",
-			Process: Process{
-				ExecutionSpec: processcmd.ForShell(`exec 3> "$EXITED"; read -r line < "$RELEASE"`, "default", "pipe"),
-				Cwd:           commandDir,
-			},
-			Env: map[string]string{
-				"RELEASE": releasePath,
-				"EXITED":  exitedPath,
-			},
+	fixture := newDetachedSupervisorTestFixture(t, ctx, ProcessAssignment{
+		ID: "prc_natural_exit_fence",
+		Process: Process{
+			ExecutionSpec: processcmd.ForShell(`exec 3> "$EXITED"; read -r line < "$RELEASE"`, "default", "pipe"),
+			Cwd:           commandDir,
 		},
-	)
+		Env: map[string]string{"RELEASE": releasePath, "EXITED": exitedPath},
+	})
 	fixture.acceptAndStart(t, ctx)
 	exited, err := os.Open(exitedPath)
 	require.NoError(t, err)
@@ -229,24 +170,17 @@ func TestNaturalExitWaitsForReconciliationFence(t *testing.T) {
 	}()
 	release, err := os.OpenFile(releasePath, os.O_WRONLY, 0)
 	require.NoError(t, err)
-	if _, err := release.Write([]byte("go\n")); err != nil {
-		t.Fatal(err)
-	}
+	_, err = release.Write([]byte("go\n"))
+	require.NoError(t, err)
 	require.NoError(t, release.Close())
 	awaitFifoEOF(t, exited, 5*time.Second)
 
-	process, found, err := fixture.store.Process(
-		ctx,
-		fixture.runtime.processID,
-	)
-	if err != nil || !found {
-		t.Fatalf("read process under reconciliation fence: found=%t err=%v", found, err)
-	}
-	if process.Phase != statedb.ProcessAccepted ||
-		process.ActionAdmissionClosed ||
-		process.LocalClosed {
-		t.Fatalf("natural exit crossed reconciliation fence: %+v", process)
-	}
+	process, found, err := fixture.store.Process(ctx, fixture.runtime.processID)
+	require.NoError(t, err, "read process under reconciliation fence")
+	require.True(t, found, "read process under reconciliation fence")
+	require.Equal(t, statedb.ProcessAccepted, process.Phase, "natural exit crossed reconciliation fence: %+v", process)
+	require.False(t, process.ActionAdmissionClosed, "natural exit crossed reconciliation fence: %+v", process)
+	require.False(t, process.LocalClosed, "natural exit crossed reconciliation fence: %+v", process)
 	select {
 	case <-fixture.runtime.runner.Done():
 		t.Fatal("supervisor exited while reconciliation still held its write fence")
@@ -256,11 +190,9 @@ func TestNaturalExitWaitsForReconciliationFence(t *testing.T) {
 	require.NoError(t, runner.EndReconciliation())
 	fenceOpen = false
 	process = fixture.waitClosed(t, 5*time.Second)
-	if process.Phase != statedb.ProcessTerminal ||
-		!process.ActionAdmissionClosed ||
-		!process.ContainmentEmpty {
-		t.Fatalf("natural exit after reconciliation fence = %+v", process)
-	}
+	require.Equal(t, statedb.ProcessTerminal, process.Phase, "natural exit after reconciliation fence = %+v", process)
+	require.True(t, process.ActionAdmissionClosed, "natural exit after reconciliation fence = %+v", process)
+	require.True(t, process.ContainmentEmpty, "natural exit after reconciliation fence = %+v", process)
 }
 
 func awaitFifoEOF(
@@ -276,9 +208,7 @@ func awaitFifoEOF(
 	}()
 	select {
 	case err := <-done:
-		if !errors.Is(err, io.EOF) {
-			t.Fatalf("wait for process exit: %v", err)
-		}
+		require.ErrorIs(t, err, io.EOF, "wait for process exit: %v", err)
 	case <-time.After(timeout):
 		t.Fatal("process did not exit")
 	}
@@ -299,9 +229,7 @@ func awaitActionRow(
 		if found {
 			return
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("action %s did not cross its effect boundary", actionID)
-		}
+		require.False(t, time.Now().After(deadline), "action %s did not cross its effect boundary", actionID)
 		time.Sleep(10 * time.Millisecond) //nolint:omnaralint // SQLite exposes no cross-process commit event.
 	}
 }
@@ -319,9 +247,7 @@ func waitForProcessGroupEmpty(
 		if empty {
 			return
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("process group %d remained active", groupID)
-		}
+		require.False(t, time.Now().After(deadline), "process group %d remained active", groupID)
 		time.Sleep(10 * time.Millisecond) //nolint:omnaralint // The OS exposes no exit event for a non-child process group.
 	}
 }

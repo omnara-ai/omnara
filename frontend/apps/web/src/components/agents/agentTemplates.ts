@@ -83,10 +83,8 @@ export function agentTemplateBasicConfig(
   return {
     interactionHandlers: {},
     gitCredentials: undefined,
+    codeMode: undefined,
     mcpServers: [],
-    eventWebhookEvents: ['tool_call_update'],
-    eventWebhookUrl: '',
-    eventWebhookSigningSecretId: '',
     skillIds: [],
     memoryStores: [],
     subagents: [],

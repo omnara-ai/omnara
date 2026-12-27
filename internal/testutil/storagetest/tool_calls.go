@@ -17,13 +17,7 @@ func ListCompletedToolCallsForTurn(
 	if err != nil {
 		return nil, err
 	}
-	records, err := store.Execution().ListCompletedToolCallsAtWatermark(
-		ctx,
-		projectID,
-		agentID,
-		0,
-		watermark,
-	)
+	records, err := store.Execution().ListCompletedToolCallsAtWatermark(ctx, projectID, agentID, 0, watermark)
 	if err != nil {
 		return nil, err
 	}

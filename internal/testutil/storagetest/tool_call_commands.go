@@ -39,12 +39,8 @@ func StartProcessForToolCall(
 	executionInput executionstore.ExecuteToolCallInput,
 	processInput executionstore.CreateProcessInput,
 ) (executionstore.ProcessRecord, error) {
-	return ExecuteToolCallCommand[executionstore.ProcessRecord](
-		ctx,
-		store.Execution(),
-		executionInput,
-		executionstore.StartProcessForToolCall(processInput),
-	)
+	return ExecuteToolCallCommand[executionstore.ProcessRecord](ctx, store.Execution(), executionInput,
+		executionstore.StartProcessForToolCall(processInput))
 }
 
 func CreateProcessActionForToolCall(
@@ -53,10 +49,6 @@ func CreateProcessActionForToolCall(
 	executionInput executionstore.ExecuteToolCallInput,
 	actionInput executionstore.CreateProcessActionInput,
 ) (executionstore.ProcessActionRecord, error) {
-	return ExecuteToolCallCommand[executionstore.ProcessActionRecord](
-		ctx,
-		store.Execution(),
-		executionInput,
-		executionstore.CreateProcessActionForToolCall(actionInput),
-	)
+	return ExecuteToolCallCommand[executionstore.ProcessActionRecord](ctx, store.Execution(), executionInput,
+		executionstore.CreateProcessActionForToolCall(actionInput))
 }

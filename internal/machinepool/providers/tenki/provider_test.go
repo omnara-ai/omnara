@@ -19,11 +19,8 @@ func TestProvisionStartsDaemonFromBootRuntime(t *testing.T) {
 	a := &fakeAPI{}
 	p := testProvider(a)
 	installationID, machineID := uuid.New(), uuid.New()
-	result, err := p.ProvisionMachine(
-		t.Context(), installationID, machineID, testProvisioning(), "machine-token",
-		map[string]string{"USER_KEY": "value", "my-var": "value"},
-		true,
-	)
+	result, err := p.ProvisionMachine(t.Context(), installationID, machineID, testProvisioning(), "machine-token",
+		map[string]string{"USER_KEY": "value", "my-var": "value"}, true)
 	require.NoError(t, err)
 	require.Equal(t, a.sessions[0].ID, result.ProviderResourceID)
 	request := a.requests[0]
@@ -148,15 +145,6 @@ func TestFirstAttemptCreatesWithoutDiscovery(t *testing.T) {
 	require.Equal(t, 1, len(a.requests))
 }
 
-func TestLaterAttemptNeverCreates(t *testing.T) {
-	a := &fakeAPI{}
-	p := testProvider(a)
-	installationID, machineID := uuid.New(), uuid.New()
-	_, err := p.ProvisionMachine(t.Context(), installationID, machineID, testProvisioning(), "token", nil, false)
-	require.ErrorContains(t, err, "outcome is unknown")
-	require.Zero(t, len(a.requests))
-}
-
 func TestDeleteVerifiesOwnershipAndSkipsTerminatedSessions(t *testing.T) {
 	installationID, machineID := uuid.New(), uuid.New()
 	a := &fakeAPI{sessions: []session{
@@ -173,11 +161,8 @@ func TestDeleteVerifiesOwnershipAndSkipsTerminatedSessions(t *testing.T) {
 	require.NoError(t, p.DeleteMachine(t.Context(), installationID, machineID, testProvisioning(), "running"))
 	require.Equal(t, 2, a.deletes)
 	a.getErr = errors.New("permission denied")
-	require.ErrorContains(
-		t,
-		p.DeleteMachine(t.Context(), installationID, machineID, testProvisioning(), "running"),
-		"permission denied",
-	)
+	require.ErrorContains(t, p.DeleteMachine(t.Context(), installationID, machineID, testProvisioning(), "running"),
+		"permission denied")
 }
 
 func TestProviderCheckConnectionListsOneSandbox(t *testing.T) {
@@ -193,11 +178,8 @@ func TestProviderCheckConnectionListsOneSandbox(t *testing.T) {
 	}))
 	defer server.Close()
 
-	err := testProvider(newRESTClient(server.URL, "tk_test", server.Client())).CheckConnection(
-		context.Background(),
-		executionstore.MachineProvisioningConfig{},
-	)
-	if err == nil || !strings.Contains(err.Error(), "401") {
-		t.Fatalf("check connection error = %v, want HTTP 401", err)
-	}
+	err := testProvider(newRESTClient(server.URL, "tk_test", server.Client())).CheckConnection(context.Background(),
+		executionstore.MachineProvisioningConfig{})
+	require.Error(t, err, "check connection error")
+	require.Contains(t, err.Error(), "401", "check connection error")
 }

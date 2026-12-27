@@ -74,10 +74,10 @@ change.
 ## 3. Pick the model and machine pool
 
 1. `npx omnara grant models list --json`: each item has `model.provider_config`
-   and `model.name`. Use Claude Opus 5.5 (the instruction was tested with it,
-   and it reviews its own frames well): the user's own Anthropic provider config
-   if they have one with Opus 5.5, otherwise `anthropic/claude-opus-5.5` on
-   `omnara-openrouter`. If Opus 5.5 isn't granted, use another strong model that
+   and `model.name`. Use Claude Opus 5.6 (the instruction was tested with Claude
+   Opus 5.5, which reviews its own frames well): the user's own Anthropic provider
+   config if they have one with Opus 5.6, otherwise `anthropic/claude-opus-5.6` on
+   `omnara-openrouter`. If Opus 5.6 isn't granted, use another strong model that
    accepts images. The choice gives `MODEL_PROVIDER_CONFIG` and `MODEL_NAME`.
 2. `npx omnara grant pools list --json`; each grant's `machine_pool.name` is a
    candidate `MACHINE_POOL`. Use `default-pool` if it's granted: its

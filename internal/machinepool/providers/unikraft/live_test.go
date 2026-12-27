@@ -12,7 +12,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
+	"github.com/omnara-ai/omnara/internal/testutil"
 	"github.com/omnara-ai/omnara/internal/testutil/providercontract"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestUnikraftProviderLiveSmoke(t *testing.T) {
@@ -40,84 +43,41 @@ func TestUnikraftProviderLiveSmoke(t *testing.T) {
 		"provider_options": map[string]any{"image": image, "metro": metro},
 	})
 	machineProvider, err := (Definition{}).NewProvider(
-		mustRawJSON(t, map[string]any{"allowed_images": []string{image}, "allowed_metros": []string{"*"}}),
-		providers.RuntimeConfig{
-			OmnaraAPIURL:      omnaraPublicAPIURL,
-			ProviderAuthToken: apiKey,
-		},
+		testutil.MustRawJSON(t, map[string]any{"allowed_images": []string{image}, "allowed_metros": []string{"*"}}),
+		providers.RuntimeConfig{OmnaraAPIURL: omnaraPublicAPIURL, ProviderAuthToken: apiKey},
 	)
-	if err != nil {
-		t.Fatalf("new unikraft provider: %v", err)
-	}
+	require.NoError(t, err, "new unikraft provider")
 	concreteProvider, ok := machineProvider.(*provider)
-	if !ok {
-		t.Fatal("Unikraft provider has an unexpected implementation")
-	}
+	require.True(t, ok, "Unikraft provider has an unexpected implementation")
 	providerAPI := concreteProvider.apiForMetro(metro)
 	restAPI, ok := providerAPI.(*restClient)
-	if !ok {
-		t.Fatal("Unikraft provider has an unexpected API client")
-	}
-	concreteProvider.api = liveTestAPI{
-		apiClient: providerAPI,
-	}
+	require.True(t, ok, "Unikraft provider has an unexpected API client")
+	concreteProvider.api = liveTestAPI{apiClient: providerAPI}
 	machineID := uuid.New()
 	cleanupResourceID := uuid.NewString()
 	t.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cleanupCancel()
-		if err := machineProvider.DeleteMachine(
-			cleanupCtx,
-			testInstallationID(),
-			machineID,
-			machineProvisioning,
-			cleanupResourceID,
-		); err != nil {
-			t.Errorf("delete live unikraft instance: %v", err)
-		}
+		assert.NoError(t, machineProvider.DeleteMachine(cleanupCtx, testInstallationID(), machineID,
+			machineProvisioning, cleanupResourceID), "delete live unikraft instance")
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	providerResourceID, err := machineProvider.ProvisionMachine(
-		ctx,
-		testInstallationID(),
-		machineID,
-		machineProvisioning,
-		"live-smoke-token",
-		nil,
-		true,
-	)
-	if err != nil {
-		t.Fatalf("provision live unikraft instance: %v", err)
-	}
-	if providerResourceID.ProviderResourceID == "" {
-		t.Fatal("expected provider resource id")
-	}
+	providerResourceID, err := machineProvider.ProvisionMachine(ctx, testInstallationID(), machineID,
+		machineProvisioning, "live-smoke-token", nil, true)
+	require.NoError(t, err, "provision live unikraft instance")
+	require.NotEmpty(t, providerResourceID.ProviderResourceID, "expected provider resource id")
 	cleanupResourceID = providerResourceID.ProviderResourceID
 	instanceEnv, err := liveInstanceEnvironment(ctx, restAPI, cleanupResourceID)
-	if err != nil {
-		t.Fatalf("get marked live Unikraft instance: %v", err)
-	}
-	if marker := instanceEnv[providercontract.LiveResourceEnv]; marker != providercontract.LiveResourceValue {
-		t.Fatalf("live Unikraft instance test marker = %q", marker)
-	}
-	_, found, err := machineProvider.InspectMachine(
-		ctx,
-		testInstallationID(),
-		machineID,
-		machineProvisioning,
-		providerResourceID.ProviderResourceID,
-	)
-	if err != nil {
-		t.Fatalf("inspect live unikraft instance: %v", err)
-	}
-	if !found {
-		t.Fatal("expected live instance to be found")
-	}
+	require.NoError(t, err, "get marked live Unikraft instance")
+	require.Equal(t, providercontract.LiveResourceValue, instanceEnv[providercontract.LiveResourceEnv],
+		"live Unikraft instance test marker")
+	_, found, err := machineProvider.InspectMachine(ctx, testInstallationID(), machineID, machineProvisioning,
+		providerResourceID.ProviderResourceID)
+	require.NoError(t, err, "inspect live unikraft instance")
+	require.True(t, found, "expected live instance to be found")
 	observer, ok := machineProvider.(providers.RuntimeStateObserver)
-	if !ok {
-		t.Fatal("unikraft provider does not implement runtime observation")
-	}
+	require.True(t, ok, "unikraft provider does not implement runtime observation")
 	runtimeTarget := providers.RuntimeTarget{
 		InstallationID:      testInstallationID(),
 		MachineID:           machineID,
@@ -131,56 +91,23 @@ func TestUnikraftProviderLiveSmoke(t *testing.T) {
 		return observer.ObserveRuntimeState(ctx, runtimeTarget)
 	})
 	observations, err := observer.ObserveRuntimeStates(ctx, []providers.RuntimeTarget{runtimeTarget})
-	if err != nil {
-		t.Fatalf("bulk observe live unikraft instance runtime: %v", err)
-	}
-	if len(observations) != 1 {
-		t.Fatalf("bulk live unikraft runtime observations = %d, want 1", len(observations))
-	}
-	providercontract.AssertRuntimeObservation(
-		t,
-		runtimeTarget,
-		observations[0],
-		providers.RuntimeStateRunning,
-		providers.RuntimeStateInactive,
-	)
+	require.NoError(t, err, "bulk observe live unikraft instance runtime")
+	require.Equal(t, 1, len(observations), "bulk live unikraft runtime observations")
+	providercontract.AssertRuntimeObservation(t, runtimeTarget, observations[0], providers.RuntimeStateRunning,
+		providers.RuntimeStateInactive)
 
 	missingTarget := runtimeTarget
 	missingTarget.MachineID = uuid.New()
 	missingTarget.ProviderResourceID = uuid.NewString()
-	observations, err = observer.ObserveRuntimeStates(
-		ctx,
-		[]providers.RuntimeTarget{runtimeTarget, missingTarget},
-	)
-	if err != nil {
-		t.Fatalf("observe mixed live Unikraft runtime batch: %v", err)
-	}
-	if len(observations) != 2 {
-		t.Fatalf("mixed live Unikraft observations = %d, want 2", len(observations))
-	}
-	providercontract.AssertRuntimeObservation(
-		t,
-		runtimeTarget,
-		observations[0],
-		providers.RuntimeStateRunning,
-		providers.RuntimeStateInactive,
-	)
-	providercontract.AssertRuntimeObservation(
-		t,
-		missingTarget,
-		observations[1],
-		providers.RuntimeStateTerminated,
-	)
+	observations, err = observer.ObserveRuntimeStates(ctx, []providers.RuntimeTarget{runtimeTarget, missingTarget})
+	require.NoError(t, err, "observe mixed live Unikraft runtime batch")
+	require.Equal(t, 2, len(observations), "mixed live Unikraft observations")
+	providercontract.AssertRuntimeObservation(t, runtimeTarget, observations[0], providers.RuntimeStateRunning,
+		providers.RuntimeStateInactive)
+	providercontract.AssertRuntimeObservation(t, missingTarget, observations[1], providers.RuntimeStateTerminated)
 	missingObservation, err := observer.ObserveRuntimeState(ctx, missingTarget)
-	if err != nil {
-		t.Fatalf("exact observe missing live Unikraft instance: %v", err)
-	}
-	providercontract.AssertRuntimeObservation(
-		t,
-		missingTarget,
-		missingObservation,
-		providers.RuntimeStateTerminated,
-	)
+	require.NoError(t, err, "exact observe missing live Unikraft instance")
+	providercontract.AssertRuntimeObservation(t, missingTarget, missingObservation, providers.RuntimeStateTerminated)
 }
 
 type liveTestAPI struct {
@@ -206,14 +133,8 @@ func liveInstanceEnvironment(
 			Env  map[string]string `json:"env"`
 		} `json:"instances"`
 	}
-	envelope, err := client.doRequest(
-		ctx,
-		http.MethodGet,
-		"/v1/instances/"+url.PathEscape(instanceID)+"?details=true",
-		nil,
-		&response,
-		true,
-	)
+	envelope, err := client.doRequest(ctx, http.MethodGet, "/v1/instances/"+url.PathEscape(instanceID)+"?details=true",
+		nil, &response, true)
 	if err != nil {
 		return nil, err
 	}

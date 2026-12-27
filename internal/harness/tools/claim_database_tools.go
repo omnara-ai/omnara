@@ -14,7 +14,7 @@ import (
 func PlanDatabaseTool(
 	claim executionstore.ClaimedAgentWork, call executionstore.ToolCallRecord,
 ) (executionstore.DatabaseToolPlan, bool, error) {
-	implementation, found, err := toolImplementationFor(call.Name)
+	implementation, found, err := toolImplementationFor(call.Type, call.Name)
 	if err != nil || !found {
 		return nil, false, err
 	}
@@ -67,6 +67,9 @@ func PlanDatabaseTool(
 		})
 		if err != nil {
 			return executionstore.ToolCallCompletionInput{}, false, err
+		}
+		if cmd, ok := phase.(executeCommandTransaction); ok {
+			return reader.PrepareClaimedAgentRead(ctx, cmd.command)
 		}
 		completed, ok := phase.(completeTransaction)
 		if !ok {

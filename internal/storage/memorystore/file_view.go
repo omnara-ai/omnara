@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	"github.com/omnara-ai/omnara/internal/storage/internal/memoryops"
+	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 )
 
 var memoryGlobEscaper = strings.NewReplacer("[", "\\[", "]", "\\]", "{", "\\{", "}", "\\}")
@@ -194,12 +195,17 @@ func (g globFS) Open(name string) (fs.File, error) {
 	if err := g.checkCanceled(); err != nil {
 		return nil, err
 	}
+	if name != "." {
+		if err := validateNativePath(name); err != nil {
+			return nil, storeerr.InvalidRequest(err)
+		}
+	}
 	var file *os.File
 	err := memoryops.CheckPath(g.root, name)
 	if err == nil {
 		file, err = g.root.Open(name)
 	}
-	if errors.Is(err, syscall.ENOTDIR) {
+	if errors.Is(err, memoryops.ErrParentNotDirectory) || errors.Is(err, syscall.ENOTDIR) {
 		err = fs.ErrNotExist
 	}
 	if err != nil {
@@ -212,11 +218,8 @@ func (g globFS) ReadDir(name string) ([]fs.DirEntry, error) {
 	if err := g.checkCanceled(); err != nil {
 		return nil, err
 	}
-	budget, charged := *g.remaining, g.skipping == nil || !g.skipping()
-	if !charged {
-		budget = memoryListingTraversalLimit
-	}
-	if budget <= 0 {
+	charged := g.skipping == nil || !g.skipping()
+	if charged && *g.remaining <= 0 {
 		return nil, ErrFileTraversalLimit
 	}
 	file, err := g.Open(name)
@@ -228,14 +231,14 @@ func (g globFS) ReadDir(name string) ([]fs.DirEntry, error) {
 	if !ok {
 		return nil, errors.New("memory path is not a directory")
 	}
-	entries, err := directory.ReadDir(budget + 1)
+	entries, err := directory.ReadDir(memoryListingDirectoryLimit + 1)
 	if errors.Is(err, syscall.ENOTDIR) {
 		return nil, fs.ErrNotExist
 	}
 	if err != nil && !errors.Is(err, io.EOF) {
 		return nil, err
 	}
-	if len(entries) > budget {
+	if len(entries) > memoryListingDirectoryLimit {
 		return nil, ErrFileTraversalLimit
 	}
 	if charged {

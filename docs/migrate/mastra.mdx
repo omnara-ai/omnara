@@ -1,0 +1,163 @@
+---
+title: Migrate from Mastra
+sidebarTitle: From Mastra
+description: Move Mastra agents, tools, MCP connections, workspaces, and memory onto Omnara
+icon: "arrow-right-arrow-left"
+---
+
+Move [Mastra](https://mastra.ai) agents off your application server onto Omnara's durable control plane while keeping business-logic tools and deterministic workflows in TypeScript.
+
+## Migrate with a coding agent
+
+Run this prompt in Claude Code, Codex, Cursor, or any coding agent inside your Mastra repo. It follows the [`migrate-from-mastra`](https://github.com/omnara-ai/omnara/tree/main/skills/migrate-from-mastra/SKILL.md) skill, creates Omnara profiles and resources, wraps `createTool` functions in a custom-tool worker, and updates callers without deleting your Mastra files.
+
+```text
+Read https://raw.githubusercontent.com/omnara-ai/omnara/main/skills/migrate-from-mastra/SKILL.md and follow it to migrate this Mastra project to Omnara.
+```
+
+## Concept mapping
+
+| Mastra | Omnara |
+| --- | --- |
+| `new Agent(...)` | [Agent config](/agents/configuration) (`agent.yaml`) + [profile](/agents/configuration#profiles) |
+| `agent.generate()` / `agent.stream()` | [`sdk.createAgent`](/agents/overview) (once per thread, no `initial_input`), [`sdk.createAgentInput`](/events/sending-input) (every message), [`openAgentEventStream`](/events/streaming) (filtered by `turn_id`) |
+| `createTool(...)` | [Custom tools](/tools/custom) (`type: custom` + `createCustomToolWorker`) |
+| `requireApproval: true` / `suspend()` | [`permission.mode: always_ask`](/tools/permissions) / [`ask_question`](/tools/built-in#ask_question) + [`resolveAgentInteraction`](/events/interactions) |
+| `MCPClient` / `@mastra/connect` | [`mcp:`](/tools/mcp) + [secrets](/organization/secrets) (`bearer`, `oauth`, `sigv4`) |
+| `Memory` thread history | Durable agent timeline (`agt_…`) + automatic compaction (`context_checkpoint`) |
+| `Memory` `resourceId` | [Actors](/events/sending-input#who-said-that-actors-and-attribution) (attribution only; enforce tenant auth in custom tools) |
+| Working / observational memory | [Memory stores](/agents/configuration#memory-stores) (shared) or authorized [custom tools](/tools/custom) / per-tenant `config_source` store (private) |
+| Semantic recall (vector DB) | [Custom tool](/tools/custom) or [MCP server](/tools/mcp) |
+| `Workspace` (`LocalFilesystem`, `LocalSandbox`) | [`machine_sources`](/machines/overview) (`default-pool`, custom pool, or [BYO machine](/machines/connect)) |
+| Workspace skills | [Skills](/tools/skills) (`skl_…`) |
+| Supervisor `agents` / `AgentController` `subagents` | [`subagents:`](/agents/configuration#subagents) (`type: profile`, `type: self` for `forked: true`) + peer [`agents:`](/agents/configuration#agent-messaging) |
+| Signals | [`delivery_mode: "steering"`](/events/sending-input#queued-vs-steering) |
+| `CostGuardProcessor` | [Budgets](/organization/budgets) |
+| `createWorkflow` | Keep deterministic orchestration in TypeScript; invoke Omnara via `@omnara/sdk` |
+| Observability | [OpenTelemetry traces](/events/traces) (`otel-exporters` + `traceparent`) |
+
+## Example
+
+<CodeGroup>
+```yaml support-agent.yaml
+version: v1
+instruction: Help customers resolve billing and account issues.
+model:
+  provider_config: omnara-openrouter
+  name: openai/gpt-6.2-sol
+tools:
+  ask_question: {}
+  refund_charge:
+    type: custom
+    description: Refund a customer charge by ID.
+    input_schema:
+      type: object
+      properties: { chargeId: { type: string }, reason: { type: string } }
+      required: [chargeId, reason]
+    permission: { mode: always_ask }
+mcp:
+  linear:
+    url: https://mcp.linear.app/mcp
+    auth: { type: oauth, secret_id: sec_gik7mv4qtrwz3jehcyd5n6a2bf }
+```
+
+```typescript caller.ts (replacing agent.stream + createTool)
+import { bearerToken, createCustomToolWorker, createOmnaraClient, openAgentEventStream, sdk } from '@omnara/sdk'
+
+const client = createOmnaraClient({
+  auth: bearerToken(process.env.OMNARA_TOKEN!), // org API key (required when supplying actor)
+})
+const path = { orgID, projectID }
+
+// Authorize from the trusted agentID, never from a model-supplied chargeId alone.
+// Also run periodic paginated worker.check() passes (see Custom tools).
+const worker = createCustomToolWorker({
+  client,
+  path,
+  tools: {
+    refund_charge: async ({ agentID, toolCallID, input }) => {
+      const customerID = await threads.customerForAgent(agentID)
+      const refund = await billing.refundForCustomerOnce(toolCallID, customerID, input)
+      return { outcome: 'succeeded', content_blocks: [{ type: 'structured_data', value: refund }] }
+    },
+  },
+})
+
+// Authorize (threadId, userId) ownership first, launch without initial_input so
+// threadId -> agentID is saved before any tool runs, then send every message via createAgentInput:
+let agentID = await threads.getOwnedAgentID(threadId, userId)
+const actor = { provider_tenant_id: 'app', provider_user_id: userId }
+if (!agentID) {
+  const { data } = await sdk.createAgent({
+    client,
+    path,
+    headers: { 'Idempotency-Key': `thread:${threadId}` },
+    body: { profile: supportProfileID },
+  })
+  agentID = data.agent.id
+  await threads.saveOwnedAgentID(threadId, userId, agentID)
+}
+
+const lastSequence = await threads.getLastSequence(threadId) // 0 for a new thread
+const { data: submitted } = await sdk.createAgentInput({
+  client,
+  path: { ...path, agentID },
+  headers: { 'Idempotency-Key': `msg:${messageId}` },
+  body: { content_blocks: [{ type: 'text', text }], actor },
+})
+if (submitted.agent_input.state === 'canceled') throw new Error('Input was canceled')
+
+// Pass a request deadline/cancellation signal; if turnID never arrives, re-submit with the same
+// Idempotency-Key to check whether the queued input was canceled in the backlog before admission.
+const stop = new AbortController()
+let turnID: string | undefined
+for await (const frame of openAgentEventStream({
+  client,
+  path: { ...path, agentID },
+  query: {
+    stream_deltas: true,
+    after_sequence: submitted.agent_input.state === 'received' ? lastSequence : 0,
+  },
+  signal: AbortSignal.any([stop.signal, requestSignal]),
+})) {
+  if ('event_kind' in frame) {
+    await threads.advanceLastSequence(threadId, frame.sequence)
+    if (frame.event_kind === 'agent_input' && frame.agent_input_id === submitted.agent_input.id) {
+      turnID = frame.turn_id
+    } else if (
+      frame.event_kind === 'agent_input' &&
+      turnID &&
+      ((frame.turn_id === turnID && frame.control_type === 'cancel_current') ||
+        (frame.is_opening_event && frame.turn_id !== turnID))
+    ) {
+      stop.abort()
+    } else if (frame.event_kind === 'model_output' && turnID && frame.turn_id === turnID) {
+      replacePreviewWithFinal(frame)
+      if (frame.stop_reason !== 'tool_use' && frame.stop_reason !== 'max_tokens') stop.abort()
+    }
+  } else if ('tool_call_id' in frame && 'state' in frame) {
+    await worker.handle(frame)
+  } else if ('event' in frame && turnID && frame.turn_id === turnID && frame.event.kind === 'text_delta') {
+    writeText(frame.event.delta)
+  }
+}
+```
+</CodeGroup>
+
+## Key differences
+
+- **Tenant isolation:** A `memory_stores:` entry on a shared profile is shared by all agents launched from it (`actor` is attribution only). Keep private customer memory behind an authorized custom tool or attach a per-customer store via derived `config_source`, and always authorize custom tools using the trusted `agentID`.
+- **Thread cutover & recovery:** `sdk.createAgent` starts an empty timeline—drain active Mastra threads or seed a summary in the first `createAgentInput` after saving the thread-to-agent mapping. Pair live `tool_call_update` handling with a [paginated periodic `worker.check()` loop](/tools/custom#schedule-finite-recovery-checks) so ready tool calls are never missed.
+- **`stdio` & legacy SSE MCP servers:** Omnara connects to remote MCP servers over Streamable HTTP (`POST` JSON-RPC). Wrap local `stdio` or legacy GET-SSE (`/sse`) servers behind a Streamable HTTP endpoint, convert them to custom tools, or run them on an attached machine.
+- **Workflows & processors:** Keep deterministic `createWorkflow` graphs in TypeScript (use `{ outcome: 'deferred' }` for long agent-invoked workflows). Replace `CostGuardProcessor` with [budgets](/organization/budgets) and keep custom input/output checks at your app boundary.
+
+## Next
+
+<CardGroup cols={2}>
+  <Card title="Custom tools" icon="plug" href="/tools/custom">
+    `createCustomToolWorker`, webhook verification, and paginated recovery checks
+  </Card>
+  <Card title="Streaming events" icon="tower-broadcast" href="/events/streaming">
+    Deltas, turns, and automatic `Last-Event-ID` reconnects
+  </Card>
+</CardGroup>

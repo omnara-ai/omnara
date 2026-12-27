@@ -18,10 +18,7 @@ export function AgentCompiledConfig({
         Compiled config (saved)
       </CollapsibleTrigger>
       <CollapsibleContent className="pt-3">
-        <CodeBlock
-          content={{ copy: json, segments: [{ text: json }], language: 'json' }}
-          label="compiled configuration"
-        />
+        <CodeBlock content={{ code: json, language: 'json' }} label="compiled configuration" />
       </CollapsibleContent>
     </Collapsible>
   )

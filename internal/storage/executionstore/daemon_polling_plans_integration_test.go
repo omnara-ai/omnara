@@ -5,11 +5,10 @@ package executionstore_test
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/jackc/pgx/v5"
-	"slices"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/omnara-ai/omnara/internal/processcmd"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
@@ -17,6 +16,7 @@ import (
 )
 
 func TestDaemonPollingPlans(t *testing.T) {
+	const maxPlannerMemoryKiB = 4 * 1024
 	ctx := t.Context()
 	f := newProcessDaemonFixture(t, ctx, t.Name())
 	startQueuedExpiryProcess(t, ctx, f)
@@ -29,23 +29,23 @@ func TestDaemonPollingPlans(t *testing.T) {
 	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
 		_, err = tx.Exec(ctx, "SET LOCAL plan_cache_mode="+mode)
 		require.NoError(t, err)
-		var times []float64
-		for i := range 5 {
-			var raw json.RawMessage
-			require.NoError(t, tx.QueryRow(ctx,
-				"EXPLAIN (ANALYZE,SUMMARY,FORMAT JSON) EXECUTE polling("+prefix+runtime+",100)").Scan(&raw))
-			var plans []struct {
-				Planning  float64 `json:"Planning Time"`
-				Execution float64 `json:"Execution Time"`
+		var raw json.RawMessage
+		require.NoError(t, tx.QueryRow(ctx,
+			"EXPLAIN (ANALYZE,MEMORY,SUMMARY,FORMAT JSON) EXECUTE polling("+prefix+runtime+",100)").Scan(&raw))
+		var plans []struct {
+			Planning struct {
+				MemoryKiB int `json:"Memory Used"`
 			}
-			require.NoError(t, json.Unmarshal(raw, &plans))
-			times = append(times, plans[0].Planning)
-			t.Logf("%s sample %d: planning=%.3fms execution=%.3fms", mode, i, plans[0].Planning, plans[0].Execution)
+			PlanningMS  float64 `json:"Planning Time"`
+			ExecutionMS float64 `json:"Execution Time"`
 		}
-		if mode == "force_custom_plan" {
-			slices.Sort(times)
-			require.Less(t, times[len(times)/2], 20.0)
-		}
+		require.NoError(t, json.Unmarshal(raw, &plans))
+		require.Len(t, plans, 1)
+		plan := plans[0]
+		t.Logf("%s planning=%.3fms execution=%.3fms planner memory=%d KiB",
+			mode, plan.PlanningMS, plan.ExecutionMS, plan.Planning.MemoryKiB)
+		require.Positive(t, plan.Planning.MemoryKiB, "%s missing planner memory", mode)
+		require.Less(t, plan.Planning.MemoryKiB, maxPlannerMemoryKiB, "%s planner memory (KiB)", mode)
 	}
 	_, err = tx.Exec(ctx, "DEALLOCATE polling")
 	require.NoError(t, err)
@@ -80,6 +80,7 @@ func TestDaemonPollingOffersEquivalent(t *testing.T) {
 		limit          int
 		expected       []uuid.UUID
 		wrongToken     bool
+		expiredLease   bool
 	}{
 		{name: "offered_and_non_shell", limit: 100, expected: offered},
 		{name: "limit", limit: 1, expected: offered[:1]},
@@ -94,8 +95,12 @@ WHERE machine_id=(SELECT machine_id FROM agent_machine_bindings WHERE agent_id=$
 		{name: "wrong_token", wrongToken: true, limit: 100},
 		{name: "expired_queue", limit: 100,
 			mutation: `UPDATE processes SET created_at=statement_timestamp()-interval '1 hour' WHERE agent_id=$1`},
+		{name: "expired_lease", expiredLease: true, limit: 100},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			if test.expiredLease {
+				expireDaemonRuntimeForTest(t, ctx, f)
+			}
 			tx := integrationdb.BeginTx(t, ctx, f.Store.pool)
 			if test.mutation != "" {
 				_, err := tx.Exec(ctx, test.mutation, f.AgentID)

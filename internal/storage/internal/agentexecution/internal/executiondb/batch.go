@@ -150,11 +150,10 @@ func (b *CloseExecutionToolInteractionsBatchResults) Close() error {
 }
 
 const createExecutionToolProposal = `-- name: CreateExecutionToolProposal :batchone
-INSERT INTO tool_calls(id,agent_id,model_output_id,provider_call_id,name,input,type,state,created_at)
-SELECT $1,$2,o.id,$3,$4,$5::jsonb,
- $6,'awaiting_authorization',o.created_at FROM model_outputs o
- WHERE o.agent_id=$2 AND o.id=$7
- RETURNING id,created_at,state
+INSERT INTO tool_calls(id,project_id,agent_id,model_output_id,provider_call_id,name,input,type,timeout_seconds,state,created_at)
+SELECT $1,$2,$3,o.id,$4,$5,$6::jsonb,
+ $7,$8::integer,'awaiting_authorization',o.created_at FROM model_outputs o
+ WHERE o.agent_id=$3 AND o.id=$9 RETURNING id,created_at,state
 `
 
 type CreateExecutionToolProposalBatchResults struct {
@@ -165,11 +164,13 @@ type CreateExecutionToolProposalBatchResults struct {
 
 type CreateExecutionToolProposalParams struct {
 	ID             uuid.UUID
+	ProjectID      uuid.UUID
 	AgentID        uuid.UUID
 	ProviderCallID string
 	Name           string
 	Input          json.RawMessage
 	Type           string
+	TimeoutSeconds *int32
 	OutputID       uuid.UUID
 }
 
@@ -184,11 +185,13 @@ func (q *Queries) CreateExecutionToolProposal(ctx context.Context, db DBTX, arg 
 	for _, a := range arg {
 		vals := []interface{}{
 			a.ID,
+			a.ProjectID,
 			a.AgentID,
 			a.ProviderCallID,
 			a.Name,
 			a.Input,
 			a.Type,
+			a.TimeoutSeconds,
 			a.OutputID,
 		}
 		batch.Queue(createExecutionToolProposal, vals...)
@@ -289,6 +292,139 @@ func (b *FindExecutionOutputBatchResults) QueryRow(f func(int, FindExecutionOutp
 }
 
 func (b *FindExecutionOutputBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const finishExecutionAttempt = `-- name: FinishExecutionAttempt :batchone
+WITH finished AS (
+UPDATE model_call_contexts c SET state=$1,recovery_kind=$2,
+ retry_at=CASE WHEN $3::bigint IS NULL THEN NULL
+ ELSE statement_timestamp()+$3::bigint*interval '1 microsecond' END,
+ api_format=CASE WHEN c.provider_response_id<>'' THEN c.api_format ELSE $4 END,
+ api_variant=CASE WHEN c.provider_response_id<>'' THEN c.api_variant ELSE $5 END,
+ provider_request_id=$6,
+ provider_response_id=CASE WHEN c.provider_response_id<>'' THEN c.provider_response_id ELSE $7 END,
+ error_kind=$8,error_code=$9,
+ error_message=$10,error_details=$11::jsonb,
+ input_tokens_total=$12::integer,uncached_input_tokens=$13::integer,
+ cache_read_input_tokens=$14::integer,cache_write_input_tokens=$15::integer,
+ output_tokens_total=$16::integer,reasoning_output_tokens=$17::integer,
+ provider_reported_cost_usd=$18::text::numeric,effective_cost_usd=$19::text::numeric,
+ effective_cost_kind=$20::text,
+ provider_metadata=$21::jsonb,
+ input_fingerprint=$22::text,completed_at=statement_timestamp()
+WHERE c.agent_id=$23 AND c.id=$24 AND c.state='started' AND c.runtime_lock_id=$25
+ AND EXISTS(SELECT 1 FROM agent_runtime_locks r WHERE r.agent_id=c.agent_id
+ AND r.id=$25 AND r.cancel_requested_at IS NULL AND r.lease_expires_at>statement_timestamp())
+RETURNING c.id,c.org_id,c.project_id,c.agent_id,c.configured_model_revision_id,c.created_at,c.effective_cost_usd,
+ c.provider_reported_cost_usd,c.input_tokens_total,c.uncached_input_tokens,c.cache_read_input_tokens,
+ c.cache_write_input_tokens,c.output_tokens_total,c.reasoning_output_tokens
+), pending AS (
+INSERT INTO pending_model_costs(model_call_context_id,org_id,project_id,agent_profile_id,agent_id,
+ configured_model_revision_id,hour,effective_cost_usd,provider_reported_cost_usd,input_tokens_total,
+ uncached_input_tokens,cache_read_input_tokens,cache_write_input_tokens,output_tokens_total,reasoning_output_tokens)
+SELECT f.id,f.org_id,f.project_id,root.agent_profile_id,f.agent_id,f.configured_model_revision_id,
+ date_trunc('hour',f.created_at,'UTC'),coalesce(f.effective_cost_usd,f.provider_reported_cost_usd),
+ f.provider_reported_cost_usd,f.input_tokens_total,f.uncached_input_tokens,f.cache_read_input_tokens,
+ f.cache_write_input_tokens,f.output_tokens_total,f.reasoning_output_tokens
+FROM finished f JOIN agents agent ON agent.project_id=f.project_id AND agent.id=f.agent_id
+JOIN agents root ON root.project_id=agent.project_id AND root.id=agent.root_agent_id
+WHERE num_nonnulls(f.input_tokens_total,f.uncached_input_tokens,f.cache_read_input_tokens,
+ f.cache_write_input_tokens,f.output_tokens_total,f.reasoning_output_tokens,f.provider_reported_cost_usd)>0
+)
+SELECT count(*)::bigint FROM finished
+`
+
+type FinishExecutionAttemptBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type FinishExecutionAttemptParams struct {
+	State             string
+	Recovery          *string
+	RetryMicroseconds *int64
+	ApiFormat         string
+	ApiVariant        string
+	RequestID         string
+	ResponseID        string
+	ErrorKind         string
+	ErrorCode         string
+	ErrorMessage      string
+	ErrorDetails      json.RawMessage
+	InputTokens       *int32
+	UncachedTokens    *int32
+	CacheReadTokens   *int32
+	CacheWriteTokens  *int32
+	OutputTokens      *int32
+	ReasoningTokens   *int32
+	Cost              *string
+	EffectiveCost     *string
+	EffectiveCostKind *string
+	ProviderMetadata  json.RawMessage
+	InputFingerprint  *string
+	AgentID           uuid.UUID
+	ID                uuid.UUID
+	RuntimeID         uuid.UUID
+}
+
+func (q *Queries) FinishExecutionAttempt(ctx context.Context, db DBTX, arg []FinishExecutionAttemptParams) *FinishExecutionAttemptBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.State,
+			a.Recovery,
+			a.RetryMicroseconds,
+			a.ApiFormat,
+			a.ApiVariant,
+			a.RequestID,
+			a.ResponseID,
+			a.ErrorKind,
+			a.ErrorCode,
+			a.ErrorMessage,
+			a.ErrorDetails,
+			a.InputTokens,
+			a.UncachedTokens,
+			a.CacheReadTokens,
+			a.CacheWriteTokens,
+			a.OutputTokens,
+			a.ReasoningTokens,
+			a.Cost,
+			a.EffectiveCost,
+			a.EffectiveCostKind,
+			a.ProviderMetadata,
+			a.InputFingerprint,
+			a.AgentID,
+			a.ID,
+			a.RuntimeID,
+		}
+		batch.Queue(finishExecutionAttempt, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &FinishExecutionAttemptBatchResults{br, len(arg), false}
+}
+
+func (b *FinishExecutionAttemptBatchResults) QueryRow(f func(int, int64, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var column_1 int64
+		if b.closed {
+			if f != nil {
+				f(t, column_1, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		row := b.br.QueryRow()
+		err := row.Scan(&column_1)
+		if f != nil {
+			f(t, column_1, err)
+		}
+	}
+}
+
+func (b *FinishExecutionAttemptBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }
@@ -513,20 +649,23 @@ WHERE c.agent_id=$1 AND c.model_output_id=$3 AND NOT b.incomplete
                     ORDER BY e.sequence DESC LIMIT 1),0),$5::bigint)::bigint AS sequence
     FROM scope WHERE $6::bigint<scope.first_opening_sequence
  AND $5::bigint<=scope.first_opening_sequence
+), content_openings AS NOT MATERIALIZED (
+    SELECT i.id,e.turn_id,e.sequence,e.created_at FROM agent_events e
+    CROSS JOIN LATERAL (
+        SELECT id FROM agent_inputs i
+        WHERE i.agent_id=e.agent_id AND i.id=e.agent_input_id
+          AND i.input_kind='content' AND i.state='resolved' AND i.admitted_event_id=e.id
+        LIMIT 1
+    ) i
+    WHERE e.agent_id=$1 AND e.is_opening_event AND e.sequence<=(SELECT last_opening_sequence FROM scope)
 ), unanswered AS MATERIALIZED (
-    SELECT i.id,e.sequence,e.created_at FROM boundary b
-    JOIN agent_events e ON e.agent_id=$1 AND e.is_opening_event
-        AND e.sequence>b.sequence AND e.sequence<=(SELECT last_opening_sequence FROM scope)
-    JOIN agent_inputs i ON i.agent_id=e.agent_id AND i.id=e.agent_input_id
-        AND i.input_kind='content' AND i.state='resolved' AND i.admitted_event_id=e.id
+    SELECT id,sequence,created_at FROM content_openings
+    WHERE sequence>(SELECT sequence FROM boundary)
 ), opening AS (
     SELECT id,sequence,created_at FROM unanswered
     UNION ALL
-    SELECT i.id,e.sequence,e.created_at FROM boundary b
-    JOIN agent_events e ON e.agent_id=$1 AND e.turn_id=$2 AND e.is_opening_event
-        AND e.sequence<=(SELECT last_opening_sequence FROM scope)
-    JOIN agent_inputs i ON i.agent_id=e.agent_id AND i.id=e.agent_input_id
-        AND i.input_kind='content' AND i.state='resolved' AND i.admitted_event_id=e.id
+    SELECT opening.id,opening.sequence,opening.created_at FROM boundary b
+    JOIN content_openings opening ON opening.turn_id=$2
     WHERE NOT EXISTS(SELECT 1 FROM unanswered)
 )
 SELECT s.id AS agent_id,s.root_agent_id,s.state,s.database_now,s.turn_id,
@@ -1200,114 +1339,8 @@ func (b *QueueExecutionReleaseBatchResults) Close() error {
 	return b.br.Close()
 }
 
-const queueExecutionSuccess = `-- name: QueueExecutionSuccess :batchone
-UPDATE model_call_contexts c SET state=$1,recovery_kind=$2,
- retry_at=CASE WHEN $3::bigint IS NULL THEN NULL
- ELSE statement_timestamp()+$3::bigint*interval '1 microsecond' END,
- api_format=$4,api_variant=$5,provider_request_id=$6,
- provider_response_id=$7,error_kind=$8,error_code=$9,
- error_message=$10,error_details=$11::jsonb,
- input_tokens_total=$12::integer,uncached_input_tokens=$13::integer,
- cache_read_input_tokens=$14::integer,cache_write_input_tokens=$15::integer,
- output_tokens_total=$16::integer,reasoning_output_tokens=$17::integer,
- provider_reported_cost_usd=$18::text::numeric,provider_metadata=$19::jsonb,
- input_fingerprint=$20::text,completed_at=statement_timestamp()
-WHERE c.agent_id=$21 AND c.id=$22 AND c.state='started' AND c.runtime_lock_id=$23
- AND EXISTS(SELECT 1 FROM agent_runtime_locks r WHERE r.agent_id=c.agent_id
- AND r.id=$23 AND r.cancel_requested_at IS NULL AND r.lease_expires_at>statement_timestamp()) RETURNING c.id
-`
-
-type QueueExecutionSuccessBatchResults struct {
-	br     pgx.BatchResults
-	tot    int
-	closed bool
-}
-
-type QueueExecutionSuccessParams struct {
-	State             string
-	Recovery          *string
-	RetryMicroseconds *int64
-	ApiFormat         string
-	ApiVariant        string
-	RequestID         string
-	ResponseID        string
-	ErrorKind         string
-	ErrorCode         string
-	ErrorMessage      string
-	ErrorDetails      json.RawMessage
-	InputTokens       *int32
-	UncachedTokens    *int32
-	CacheReadTokens   *int32
-	CacheWriteTokens  *int32
-	OutputTokens      *int32
-	ReasoningTokens   *int32
-	Cost              *string
-	ProviderMetadata  json.RawMessage
-	InputFingerprint  *string
-	AgentID           uuid.UUID
-	ID                uuid.UUID
-	RuntimeID         uuid.UUID
-}
-
-func (q *Queries) QueueExecutionSuccess(ctx context.Context, db DBTX, arg []QueueExecutionSuccessParams) *QueueExecutionSuccessBatchResults {
-	batch := &pgx.Batch{}
-	for _, a := range arg {
-		vals := []interface{}{
-			a.State,
-			a.Recovery,
-			a.RetryMicroseconds,
-			a.ApiFormat,
-			a.ApiVariant,
-			a.RequestID,
-			a.ResponseID,
-			a.ErrorKind,
-			a.ErrorCode,
-			a.ErrorMessage,
-			a.ErrorDetails,
-			a.InputTokens,
-			a.UncachedTokens,
-			a.CacheReadTokens,
-			a.CacheWriteTokens,
-			a.OutputTokens,
-			a.ReasoningTokens,
-			a.Cost,
-			a.ProviderMetadata,
-			a.InputFingerprint,
-			a.AgentID,
-			a.ID,
-			a.RuntimeID,
-		}
-		batch.Queue(queueExecutionSuccess, vals...)
-	}
-	br := db.SendBatch(ctx, batch)
-	return &QueueExecutionSuccessBatchResults{br, len(arg), false}
-}
-
-func (b *QueueExecutionSuccessBatchResults) QueryRow(f func(int, uuid.UUID, error)) {
-	defer b.br.Close()
-	for t := 0; t < b.tot; t++ {
-		var id uuid.UUID
-		if b.closed {
-			if f != nil {
-				f(t, id, ErrBatchAlreadyClosed)
-			}
-			continue
-		}
-		row := b.br.QueryRow()
-		err := row.Scan(&id)
-		if f != nil {
-			f(t, id, err)
-		}
-	}
-}
-
-func (b *QueueExecutionSuccessBatchResults) Close() error {
-	b.closed = true
-	return b.br.Close()
-}
-
 const readExecutionProposals = `-- name: ReadExecutionProposals :batchmany
-SELECT c.id,c.provider_call_id,c.name,c.input,c.type FROM tool_calls c
+SELECT c.id,c.provider_call_id,c.name,c.input,c.type,c.timeout_seconds FROM tool_calls c
 WHERE c.agent_id=$1 AND c.model_output_id=(SELECT o.id FROM model_outputs o WHERE o.agent_id=$1
  AND o.model_call_context_id=$2) ORDER BY c.provider_call_id
 `
@@ -1329,6 +1362,7 @@ type ReadExecutionProposalsRow struct {
 	Name           string
 	Input          json.RawMessage
 	Type           string
+	TimeoutSeconds *int32
 }
 
 func (q *Queries) ReadExecutionProposals(ctx context.Context, db DBTX, arg []ReadExecutionProposalsParams) *ReadExecutionProposalsBatchResults {
@@ -1368,6 +1402,7 @@ func (b *ReadExecutionProposalsBatchResults) Query(f func(int, []ReadExecutionPr
 					&i.Name,
 					&i.Input,
 					&i.Type,
+					&i.TimeoutSeconds,
 				); err != nil {
 					return err
 				}

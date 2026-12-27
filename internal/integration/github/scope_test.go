@@ -9,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func scopeOperations() []struct {
@@ -154,9 +156,7 @@ func TestRepositoryIdentitySurvivesRenameAndNameReuse(t *testing.T) {
 			scope.Owner, scope.Repository = "//other.example", "../../repo?token=secret#fragment"
 		}
 		for _, operation := range operations {
-			if err := operation.run(t.Context(), client, scope); err != nil {
-				t.Fatalf("phase %d, %s: %v", phase, operation.name, err)
-			}
+			require.NoError(t, operation.run(t.Context(), client, scope), "phase %d, %s", phase, operation.name)
 		}
 	}
 	mu.Lock()
@@ -236,9 +236,7 @@ func TestRepositoryResolverRejectsMissingOrAmbiguousIdentity(t *testing.T) {
 			})
 			_, err := client.CreateDiscussionComment(t.Context(), testScope(), "body")
 			requireAPIError(t, err, fixture.code)
-			if resolutions.Load() != 1 {
-				t.Fatal("resolver escaped its single page bound")
-			}
+			require.Equal(t, int32(1), resolutions.Load(), "resolver escaped its single page bound")
 		})
 	}
 }
@@ -317,9 +315,7 @@ func TestPreflightFailuresDoNotAttemptMutation(t *testing.T) {
 			})
 			_, err := client.CreateDiscussionComment(t.Context(), testScope(), "body")
 			requireAPIError(t, err, TransientFailure)
-			if attempts.Load() != 3 {
-				t.Fatal("preflight retry exceeded its bound")
-			}
+			require.Equal(t, int32(3), attempts.Load(), "preflight retry exceeded its bound")
 		})
 	}
 }

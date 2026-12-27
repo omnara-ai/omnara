@@ -42,6 +42,6 @@ func TestDiscordRuntimeCapacityAndDemand(t *testing.T) {
 	demand.RecordUnclaimed(0, nil)
 	worker.RecordClaims(0)
 	body := scrapeMetrics(t, set)
-	require.Contains(t, body, "omnara_discord_runtime_claims 0")
-	require.Contains(t, body, "omnara_discord_runtime_unclaimed_integrations 0")
+	requireSample(t, body, "omnara_discord_runtime_claims 0")
+	requireSample(t, body, "omnara_discord_runtime_unclaimed_integrations 0")
 }

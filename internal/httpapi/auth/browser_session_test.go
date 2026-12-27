@@ -1,40 +1,32 @@
 package auth
 
 import (
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestBrowserSessionCookieRejectsNonHostFallbackForHTTPS(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "http://omnara.test/api/v1/orgs", nil)
 	req.AddCookie(&http.Cookie{Name: BrowserSessionCookieName, Value: "session-token"})
-	if _, err := BrowserSessionCookie(req, "https://omnara.test"); !errors.Is(err, http.ErrNoCookie) {
-		t.Fatalf("non-host HTTPS cookie error=%v, want ErrNoCookie", err)
-	}
+	_, err := BrowserSessionCookie(req, "https://omnara.test")
+	require.ErrorIs(t, err, http.ErrNoCookie, "non-host HTTPS cookie error=%v, want ErrNoCookie", err)
 
 	req.AddCookie(&http.Cookie{Name: BrowserSessionHostCookieName, Value: "host-session-token"})
 	cookie, err := BrowserSessionCookie(req, "https://omnara.test")
-	if err != nil {
-		t.Fatalf("host HTTPS cookie: %v", err)
-	}
-	if cookie.Value != "host-session-token" {
-		t.Fatalf("host HTTPS cookie value=%q", cookie.Value)
-	}
+	require.NoError(t, err, "host HTTPS cookie")
+	require.Equal(t, "host-session-token", cookie.Value, "host HTTPS cookie value")
 }
 
 func TestBrowserSessionCookieAllowsDevFallbackForHTTP(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "http://omnara.test/api/v1/orgs", nil)
 	req.AddCookie(&http.Cookie{Name: BrowserSessionCookieName, Value: "session-token"})
 	cookie, err := BrowserSessionCookie(req, "http://omnara.test")
-	if err != nil {
-		t.Fatalf("HTTP fallback cookie: %v", err)
-	}
-	if cookie.Value != "session-token" {
-		t.Fatalf("HTTP fallback cookie value=%q", cookie.Value)
-	}
+	require.NoError(t, err, "HTTP fallback cookie")
+	require.Equal(t, "session-token", cookie.Value, "HTTP fallback cookie value")
 }
 
 func TestSetLastLoginMethodCookie(t *testing.T) {
@@ -53,20 +45,15 @@ func TestSetLastLoginMethodCookie(t *testing.T) {
 			setLastLoginMethodCookie(rec, req, test.publicURL, "connector:github", now)
 
 			cookies := rec.Result().Cookies()
-			if len(cookies) != 1 {
-				t.Fatalf("cookie count=%d want 1", len(cookies))
-			}
+			require.Equal(t, 1, len(cookies), "cookie count")
 			cookie := cookies[0]
-			if cookie.Name != lastLoginMethodCookieName || cookie.Value != "connector:github" {
-				t.Fatalf("cookie=%+v", cookie)
-			}
+			require.Equal(t, lastLoginMethodCookieName, cookie.Name, "cookie=%+v", cookie)
+			require.Equal(t, "connector:github", cookie.Value, "cookie=%+v", cookie)
 			if cookie.Path != "/" || cookie.HttpOnly || cookie.Secure != test.secure ||
 				cookie.SameSite != http.SameSiteLaxMode {
 				t.Fatalf("cookie attributes=%+v", cookie)
 			}
-			if !cookie.Expires.Equal(now.Add(lastLoginMethodCookieTTL)) {
-				t.Fatalf("cookie expiry=%v", cookie.Expires)
-			}
+			require.True(t, cookie.Expires.Equal(now.Add(lastLoginMethodCookieTTL)), "cookie expiry=%v", cookie.Expires)
 		})
 	}
 }
@@ -74,18 +61,13 @@ func TestSetLastLoginMethodCookie(t *testing.T) {
 func TestOAuthFlowCookieRejectsNonHostFallbackForHTTPS(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "http://omnara.test/api/auth/connectors/github/callback", nil)
 	req.AddCookie(&http.Cookie{Name: oauthFlowCookieName, Value: "binding-token"})
-	if _, err := oauthFlowCookie(req, "https://omnara.test"); !errors.Is(err, http.ErrNoCookie) {
-		t.Fatalf("non-host HTTPS oauth cookie error=%v, want ErrNoCookie", err)
-	}
+	_, err := oauthFlowCookie(req, "https://omnara.test")
+	require.ErrorIs(t, err, http.ErrNoCookie, "non-host HTTPS oauth cookie error=%v, want ErrNoCookie", err)
 
 	req.AddCookie(&http.Cookie{Name: oauthFlowHostCookieName, Value: "host-binding-token"})
 	cookie, err := oauthFlowCookie(req, "https://omnara.test")
-	if err != nil {
-		t.Fatalf("host HTTPS oauth cookie: %v", err)
-	}
-	if cookie.Value != "host-binding-token" {
-		t.Fatalf("host HTTPS oauth cookie value=%q", cookie.Value)
-	}
+	require.NoError(t, err, "host HTTPS oauth cookie")
+	require.Equal(t, "host-binding-token", cookie.Value, "host HTTPS oauth cookie value")
 }
 
 func TestSameOriginUsesPublicURLHostWhenConfigured(t *testing.T) {
@@ -93,14 +75,11 @@ func TestSameOriginUsesPublicURLHostWhenConfigured(t *testing.T) {
 	req.Host = "internal:8080"
 	req.Header.Set("Origin", "https://omnara.example")
 
-	if !SameOrigin("https://omnara.example", req) {
-		t.Fatal("expected public URL origin to match despite internal request host")
-	}
+	require.True(t, SameOrigin("https://omnara.example", req),
+		"expected public URL origin to match despite internal request host")
 
 	req.Header.Set("Origin", "https://evil.example")
-	if SameOrigin("https://omnara.example", req) {
-		t.Fatal("expected different origin host to fail")
-	}
+	require.False(t, SameOrigin("https://omnara.example", req), "expected different origin host to fail")
 }
 
 func TestSameOriginCanonicalizesHosts(t *testing.T) {
@@ -119,9 +98,7 @@ func TestSameOriginCanonicalizesHosts(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req.Header.Set("Origin", tc.origin)
-			if !SameOrigin(tc.publicURL, req) {
-				t.Fatalf("expected %q to match %q", tc.origin, tc.publicURL)
-			}
+			require.True(t, SameOrigin(tc.publicURL, req), "expected %q to match %q", tc.origin, tc.publicURL)
 		})
 	}
 }
@@ -130,7 +107,5 @@ func TestSameOriginFallsBackToRequestHostWithoutPublicURL(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "http://omnara.test/api/auth/login", nil)
 	req.Header.Set("Referer", "http://omnara.test/settings")
 
-	if !SameOrigin("", req) {
-		t.Fatal("expected request host referer to match without public URL")
-	}
+	require.True(t, SameOrigin("", req), "expected request host referer to match without public URL")
 }

@@ -36,7 +36,7 @@ func prepareToolWorkTx(
 	result := &PreparedToolWork{Context: model, Config: agentConfigRecordFromSQLC(config)}
 	if databaseTools {
 		rows, err := q.ListClaimToolCalls(ctx, dbsqlc.ListClaimToolCallsParams{
-			ProjectID: projectID, AgentID: agentID, ModelOutputID: work.ModelOutputID,
+			ProjectID: projectID, AgentID: agentID, ModelOutputID: &work.ModelOutputID,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("load claimed tool batch: %w", err)

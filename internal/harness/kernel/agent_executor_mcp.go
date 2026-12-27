@@ -63,6 +63,7 @@ func (e AgentExecutor) ensureMCPConnections(
 		Execution:            e.Store.Execution(),
 		Secrets:              e.Store.Secrets(),
 		Client:               e.MCP,
+		DeferLegacySessions:  e.DeferMCPSessions,
 		Backoff:              e.MCPInitializationBackoff,
 		SigV4CredentialCache: e.SigV4CredentialCache,
 		OAuthHTTPClient:      e.MCPAuthHTTPClient,

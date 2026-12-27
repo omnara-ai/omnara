@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"strings"
 	"testing"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/stretchr/testify/require"
 )
 
 type probeClient struct {
@@ -125,23 +125,16 @@ func TestProbeServerClassifiesResponses(t *testing.T) {
 				t.Fatalf("error = %v, want %v", err, tt.wantErr)
 			}
 			if tt.wantErrText != "" {
-				if err == nil || !strings.Contains(err.Error(), tt.wantErrText) {
-					t.Fatalf("error = %v, want text %q", err, tt.wantErrText)
-				}
+				require.Error(t, err, "error")
+				require.Contains(t, err.Error(), tt.wantErrText, "error")
 				return
 			}
 			if tt.wantErr != nil {
 				return
 			}
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-			if probe.Stateless != tt.wantStateless {
-				t.Fatalf("stateless = %t, want %t", probe.Stateless, tt.wantStateless)
-			}
-			if client.versions[0] != StatelessProtocolVersion {
-				t.Fatalf("probe used version %q", client.versions[0])
-			}
+			require.NoError(t, err, "unexpected error")
+			require.Equal(t, tt.wantStateless, probe.Stateless, "stateless")
+			require.Equal(t, StatelessProtocolVersion, client.versions[0], "probe used version")
 		})
 	}
 }
@@ -155,9 +148,8 @@ func TestDropToolsWithInvalidHeaders(t *testing.T) {
 		nil,
 	}
 	kept := dropToolsWithInvalidHeaders(context.Background(), tools)
-	if len(kept) != 1 || kept[0].Name != "ok" {
-		t.Fatalf("kept = %+v", kept)
-	}
+	require.Len(t, kept, 1, "kept")
+	require.Equal(t, "ok", kept[0].Name, "kept")
 }
 
 func TestListAllToolsMergesCacheHints(t *testing.T) {
@@ -166,10 +158,7 @@ func TestListAllToolsMergesCacheHints(t *testing.T) {
 		{Tools: []*sdkmcp.Tool{{Name: "b"}}, TTLMs: 5_000, CacheScope: "private"},
 	}}
 	listing, err := listAllTools(context.Background(), client, Conn{}, sequentialRequestIDs())
-	if err != nil {
-		t.Fatalf("list tools: %v", err)
-	}
-	if listing.Cache.TTLMs != 5_000 || listing.Cache.CacheScope != "private" {
-		t.Fatalf("merged cache hint = %+v", listing.Cache)
-	}
+	require.NoError(t, err, "list tools")
+	require.Equal(t, 5_000, listing.Cache.TTLMs, "merged cache hint = %+v", listing.Cache)
+	require.Equal(t, "private", listing.Cache.CacheScope, "merged cache hint = %+v", listing.Cache)
 }

@@ -54,7 +54,7 @@ func TestToolBatchRetainsDeferredAndAsyncOwnership(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, finished)
 	require.NoError(t, u.Commit(t.Context(), "async dispatch"))
-	renewal, err := agentexecution.BeginTestUnit(t.Context(), agentexecution.NewCell(f.pool, nil, nil))
+	renewal, err := agentexecution.BeginTestUnit(t.Context(), agentexecution.NewCell(f.pool, nil, nil, nil))
 	require.NoError(t, err)
 	_, err = renewal.RenewRuntime(
 		t.Context(), agentexecution.AgentRoute{ProjectID: f.project, AgentID: a}, work.RuntimeID, time.Minute)

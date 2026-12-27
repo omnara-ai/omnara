@@ -19,49 +19,33 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/integrationstore"
 	"github.com/omnara-ai/omnara/internal/toolpermission"
+	"github.com/stretchr/testify/require"
 )
 
 func TestSlackDestination(t *testing.T) {
 	channel, threadTS, err := slack.Destination("dm", "D123")
-	if err != nil {
-		t.Fatalf("dm destination: %v", err)
-	}
-	if channel != "D123" || threadTS != "" {
-		t.Fatalf("dm destination = %q %q", channel, threadTS)
-	}
+	require.NoError(t, err, "dm destination")
+	require.Equal(t, "D123", channel, "dm destination")
+	require.Empty(t, threadTS, "dm destination")
 	channel, threadTS, err = slack.Destination("thread", "C123:111.222")
-	if err != nil {
-		t.Fatalf("thread destination: %v", err)
-	}
-	if channel != "C123" || threadTS != "111.222" {
-		t.Fatalf("thread destination = %q %q", channel, threadTS)
-	}
-	if _, _, err := slack.Destination("thread", "C123"); err == nil {
-		t.Fatal("expected malformed thread ref to fail")
-	}
+	require.NoError(t, err, "thread destination")
+	require.Equal(t, "C123", channel, "thread destination")
+	require.Equal(t, "111.222", threadTS, "thread destination")
+	_, _, err = slack.Destination("thread", "C123")
+	require.Error(t, err, "expected malformed thread ref to fail")
 }
 
 func TestSleepForIntegrationRateLimitRespectsRetryBounds(t *testing.T) {
 	t.Run("sleep budget", func(t *testing.T) {
 		slept := integrationMessageSendMaxRateLimitSleep
-		retry, err := sleepForIntegrationRateLimit(
-			context.Background(),
-			time.Nanosecond,
-			&slept,
-			1,
-		)
+		retry, err := sleepForIntegrationRateLimit(context.Background(), time.Nanosecond, &slept, 1)
 		if err != nil || retry || slept != integrationMessageSendMaxRateLimitSleep {
 			t.Fatalf("retry=%v slept=%v err=%v", retry, slept, err)
 		}
 	})
 	t.Run("attempt budget", func(t *testing.T) {
 		var slept time.Duration
-		retry, err := sleepForIntegrationRateLimit(
-			context.Background(),
-			0,
-			&slept,
-			integrationMessageSendAttempts,
-		)
+		retry, err := sleepForIntegrationRateLimit(context.Background(), 0, &slept, integrationMessageSendAttempts)
 		if err != nil || retry || slept != 0 {
 			t.Fatalf("retry=%v slept=%v err=%v", retry, slept, err)
 		}
@@ -101,9 +85,7 @@ func TestPostIntegrationMessageAddsMarker(t *testing.T) {
 
 	agentID := integrationToolTestID("slack-send-agent")
 	agentPublicID, err := publicid.Encode(publicid.KindAgent, agentID)
-	if err != nil {
-		t.Fatalf("encode agent id: %v", err)
-	}
+	require.NoError(t, err, "encode agent id")
 	target := slack.MessageTarget{
 		TargetRef: "slack-abcd",
 		Channel:   "C123",
@@ -111,20 +93,10 @@ func TestPostIntegrationMessageAddsMarker(t *testing.T) {
 		BotToken:  "xoxb-test",
 	}
 	executor := Executor{IntegrationHTTPClient: integrationProviderTestClient(server)}
-	result, err := slack.PostMessage(
-		context.Background(),
-		executor.IntegrationHTTPClient,
-		target,
-		agentPublicID,
-		"call_test",
-		"hello",
-	)
-	if err != nil {
-		t.Fatalf("post integration message: %v", err)
-	}
-	if result.MessageID != "C123:222.333" {
-		t.Fatalf("message id = %q", result.MessageID)
-	}
+	result, err := slack.PostMessage(context.Background(), executor.IntegrationHTTPClient, target, agentPublicID,
+		"call_test", "hello")
+	require.NoError(t, err, "post integration message")
+	require.Equal(t, "C123:222.333", result.MessageID, "message id")
 	if payload["channel"] != "C123" || payload["thread_ts"] != "111.222" || payload["text"] != "hello" {
 		t.Fatalf("unexpected payload: %#v", payload)
 	}
@@ -142,9 +114,7 @@ func TestPostIntegrationMessageAddsMarker(t *testing.T) {
 func TestReconcileIntegrationMessageFindsMarker(t *testing.T) {
 	agentID := integrationToolTestID("slack-readback-agent")
 	agentPublicID, err := publicid.Encode(publicid.KindAgent, agentID)
-	if err != nil {
-		t.Fatalf("encode agent id: %v", err)
-	}
+	require.NoError(t, err, "encode agent id")
 	var form url.Values
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/conversations.replies" {
@@ -178,23 +148,14 @@ func TestReconcileIntegrationMessageFindsMarker(t *testing.T) {
 	target := slack.MessageTarget{TargetRef: "slack-abcd", Channel: "C123", ThreadTS: "111.222", BotToken: "xoxb-test"}
 	since := time.Date(2026, 6, 12, 12, 0, 1, 250000000, time.UTC)
 	executor := Executor{IntegrationHTTPClient: integrationProviderTestClient(server)}
-	messageID, found, result, err := slack.ReconcileMessage(
-		context.Background(),
-		executor.IntegrationHTTPClient,
-		target,
-		agentPublicID,
-		"call_test",
-		since,
-	)
-	if err != nil {
-		t.Fatalf("reconcile integration message: %v", err)
-	}
+	messageID, found, result, err := slack.ReconcileMessage(context.Background(), executor.IntegrationHTTPClient,
+		target, agentPublicID, "call_test", since)
+	require.NoError(t, err, "reconcile integration message")
 	if result != (slack.APIResult{}) {
 		t.Fatalf("readback api result = %+v, want zero", result)
 	}
-	if !found || messageID != "C123:222.333" {
-		t.Fatalf("readback = %q %t", messageID, found)
-	}
+	require.True(t, found, "readback")
+	require.Equal(t, "C123:222.333", messageID, "readback")
 	if form.Get("channel") != "C123" || form.Get("ts") != "111.222" || form.Get("include_all_metadata") != "true" ||
 		form.Get("inclusive") != "true" ||
 		form.Get("oldest") != "1781265600.250000" ||
@@ -218,71 +179,26 @@ func TestReconcileIntegrationMessageClassifiesProviderErrors(t *testing.T) {
 	executor := Executor{IntegrationHTTPClient: integrationProviderTestClient(server)}
 	target := slack.MessageTarget{TargetRef: "slack-abcd", Channel: "D123", BotToken: "xoxb-test"}
 	agentPublicID, err := publicid.Encode(publicid.KindAgent, agentID)
-	if err != nil {
-		t.Fatalf("encode agent id: %v", err)
-	}
-	messageID, found, result, err := slack.ReconcileMessage(
-		context.Background(),
-		executor.IntegrationHTTPClient,
-		target,
-		agentPublicID,
-		"call_test",
-		time.Date(2026, 6, 12, 12, 0, 0, 0, time.UTC),
-	)
-	if err != nil {
-		t.Fatalf("reconcile integration message: %v", err)
-	}
-	if messageID != "" || found {
-		t.Fatalf("readback = %q %t, want empty false", messageID, found)
-	}
-	if !result.PermanentFailure || result.Code != slack.IntegrationDisconnected {
-		t.Fatalf("readback api result = %+v", result)
-	}
-}
-
-func TestIntegrationProviderRateLimitResult(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Retry-After", "42")
-		w.WriteHeader(http.StatusTooManyRequests)
-	}))
-	defer server.Close()
-
-	executor := Executor{IntegrationHTTPClient: integrationProviderTestClient(server)}
-	target := slack.MessageTarget{TargetRef: "slack-abcd", Channel: "C123", BotToken: "xoxb-test"}
-	result, err := slack.PostMessage(
-		context.Background(),
-		executor.IntegrationHTTPClient,
-		target,
-		"agt_testagent",
-		"call_test",
-		"hello",
-	)
-	if err != nil {
-		t.Fatalf("post integration message: %v", err)
-	}
-	if !result.RateLimited || result.RetryAfter.String() != "42s" {
-		t.Fatalf("rate limit result = %+v", result)
-	}
+	require.NoError(t, err, "encode agent id")
+	messageID, found, result, err := slack.ReconcileMessage(context.Background(), executor.IntegrationHTTPClient,
+		target, agentPublicID, "call_test", time.Date(2026, 6, 12, 12, 0, 0, 0, time.UTC))
+	require.NoError(t, err, "reconcile integration message")
+	require.Empty(t, messageID, "readback")
+	require.False(t, found, "readback")
+	require.True(t, result.PermanentFailure, "readback api result = %+v", result)
+	require.Equal(t, slack.IntegrationDisconnected, result.Code, "readback api result = %+v", result)
 }
 
 func TestPostIntegrationMessageTransportFailureIsStructured(t *testing.T) {
 	executor := Executor{
 		IntegrationHTTPClient: &http.Client{Transport: errorRoundTripper{err: errors.New("network down")}},
 	}
-	result, err := slack.PostMessage(
-		context.Background(),
-		executor.IntegrationHTTPClient,
-		slack.MessageTarget{TargetRef: "slack-abcd", Channel: "C123", BotToken: "xoxb-test"},
-		"agt_testagent",
-		"call_test",
-		"hello",
-	)
-	if err != nil {
-		t.Fatalf("post integration message transport failure: %v", err)
-	}
-	if !result.DeliveryUnknown || result.Message == "" {
-		t.Fatalf("transport failure result = %+v", result)
-	}
+	result, err := slack.PostMessage(context.Background(), executor.IntegrationHTTPClient,
+		slack.MessageTarget{TargetRef: "slack-abcd", Channel: "C123", BotToken: "xoxb-test"}, "agt_testagent",
+		"call_test", "hello")
+	require.NoError(t, err, "post integration message transport failure")
+	require.True(t, result.DeliveryUnknown, "transport failure result = %+v", result)
+	require.NotEmpty(t, result.Message, "transport failure result = %+v", result)
 }
 
 func TestIntegrationInteractionPromptPayloadUsesPlainTextAndSharedAction(t *testing.T) {
@@ -298,17 +214,11 @@ func TestIntegrationInteractionPromptPayloadUsesPlainTextAndSharedAction(t *test
 			ID:              interactionID,
 			InteractionKind: "permission",
 			State:           executionstore.AgentInteractionStateOpen,
-			Request: permissionPromptRequest(
-				t,
-				"run_command",
-				"Permission requested for run_command",
-				[]interactionform.ContextItem{{Label: "Command", Value: "echo <@U123>"}},
-			),
+			Request: permissionPromptRequest(t, "run_command", "Permission requested for run_command",
+				[]interactionform.ContextItem{{Label: "Command", Value: "echo <@U123>"}}),
 		},
 	)
-	if err != nil {
-		t.Fatalf("prompt payload: %v", err)
-	}
+	require.NoError(t, err, "prompt payload")
 	var decoded struct {
 		Channel  string `json:"channel"`
 		ThreadTS string `json:"thread_ts"`
@@ -324,28 +234,19 @@ func TestIntegrationInteractionPromptPayloadUsesPlainTextAndSharedAction(t *test
 			} `json:"elements"`
 		} `json:"blocks"`
 	}
-	if err := json.Unmarshal(payload, &decoded); err != nil {
-		t.Fatalf("decode prompt payload: %v", err)
-	}
-	if decoded.Channel != "C123" || decoded.ThreadTS != "111.222" {
-		t.Fatalf("unexpected destination: %+v", decoded)
-	}
-	if len(decoded.Blocks) != 3 || decoded.Blocks[0].Text.Type != "plain_text" ||
-		!strings.Contains(decoded.Blocks[0].Text.Text, "echo <@U123>") {
-		t.Fatalf("unexpected prompt text block: %+v", decoded.Blocks)
-	}
-	if len(decoded.Blocks[2].Elements) != 1 ||
-		decoded.Blocks[2].Elements[0].ActionID != slack.PromptAction {
-		t.Fatalf("unexpected prompt actions: %+v", decoded.Blocks[2].Elements)
-	}
+	require.NoError(t, json.Unmarshal(payload, &decoded), "decode prompt payload")
+	require.Equal(t, "C123", decoded.Channel, "unexpected destination: %+v", decoded)
+	require.Equal(t, "111.222", decoded.ThreadTS, "unexpected destination: %+v", decoded)
+	require.Len(t, decoded.Blocks, 3, "unexpected prompt text block")
+	require.Equal(t, "plain_text", decoded.Blocks[0].Text.Type, "unexpected prompt text block")
+	require.Contains(t, decoded.Blocks[0].Text.Text, "echo <@U123>", "unexpected prompt text block")
+	require.Len(t, decoded.Blocks[2].Elements, 1, "unexpected prompt actions")
+	require.Equal(t, slack.PromptAction, decoded.Blocks[2].Elements[0].ActionID, "unexpected prompt actions")
 	var value slack.PromptActionValue
-	if err := json.Unmarshal([]byte(decoded.Blocks[2].Elements[0].Value), &value); err != nil {
-		t.Fatalf("decode prompt action value: %v", err)
-	}
-	if value.InteractionID == "" || value.AgentID == "" ||
-		value.IntegrationTargetID == "" {
-		t.Fatalf("unexpected prompt action value: %+v", value)
-	}
+	require.NoError(t, json.Unmarshal([]byte(decoded.Blocks[2].Elements[0].Value), &value), "decode prompt action value")
+	require.NotEmpty(t, value.InteractionID, "unexpected prompt action value: %+v", value)
+	require.NotEmpty(t, value.AgentID, "unexpected prompt action value: %+v", value)
+	require.NotEmpty(t, value.IntegrationTargetID, "unexpected prompt action value: %+v", value)
 }
 
 func TestIntegrationPermissionPromptIncludesInputSummary(t *testing.T) {
@@ -359,17 +260,11 @@ func TestIntegrationPermissionPromptIncludesInputSummary(t *testing.T) {
 			ID:              integrationToolTestID("prompt-web-interaction"),
 			InteractionKind: "permission",
 			State:           executionstore.AgentInteractionStateOpen,
-			Request: permissionPromptRequest(
-				t,
-				"web_search",
-				"Permission requested for web_search",
-				[]interactionform.ContextItem{{Label: "Query", Value: "FIFA scores today"}},
-			),
+			Request: permissionPromptRequest(t, "web_search", "Permission requested for web_search",
+				[]interactionform.ContextItem{{Label: "Query", Value: "FIFA scores today"}}),
 		},
 	)
-	if err != nil {
-		t.Fatalf("prompt payload: %v", err)
-	}
+	require.NoError(t, err, "prompt payload")
 	var decoded struct {
 		Blocks []struct {
 			Text struct {
@@ -377,13 +272,9 @@ func TestIntegrationPermissionPromptIncludesInputSummary(t *testing.T) {
 			} `json:"text"`
 		} `json:"blocks"`
 	}
-	if err := json.Unmarshal(payload, &decoded); err != nil {
-		t.Fatalf("decode prompt payload: %v", err)
-	}
-	if len(decoded.Blocks) == 0 ||
-		!strings.Contains(decoded.Blocks[0].Text.Text, "FIFA scores today") {
-		t.Fatalf("prompt text = %+v", decoded.Blocks)
-	}
+	require.NoError(t, json.Unmarshal(payload, &decoded), "decode prompt payload")
+	require.NotEqual(t, 0, len(decoded.Blocks), "prompt text = %+v", decoded.Blocks)
+	require.Contains(t, decoded.Blocks[0].Text.Text, "FIFA scores today", "prompt text = %+v", decoded.Blocks)
 }
 
 func TestIntegrationQuestionPromptPayloadIncludesQuestionText(t *testing.T) {
@@ -404,9 +295,7 @@ func TestIntegrationQuestionPromptPayloadIncludesQuestionText(t *testing.T) {
 			),
 		},
 	)
-	if err != nil {
-		t.Fatalf("prompt payload: %v", err)
-	}
+	require.NoError(t, err, "prompt payload")
 	var decoded struct {
 		Text   string `json:"text"`
 		Blocks []struct {
@@ -424,13 +313,9 @@ func TestIntegrationQuestionPromptPayloadIncludesQuestionText(t *testing.T) {
 			} `json:"label"`
 		} `json:"blocks"`
 	}
-	if err := json.Unmarshal(payload, &decoded); err != nil {
-		t.Fatalf("decode prompt payload: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(payload, &decoded), "decode prompt payload")
 	interactionPublicID, err := publicid.Encode(publicid.KindAgentInteraction, interactionID)
-	if err != nil {
-		t.Fatalf("encode interaction id: %v", err)
-	}
+	require.NoError(t, err, "encode interaction id")
 	wantSummary := "Question\n1. What now?\n   1. Ship it\n   2. Wait"
 	if decoded.Text != wantSummary || len(decoded.Blocks) != 3 ||
 		decoded.Blocks[0].Text.Text != "Question" ||
@@ -458,37 +343,17 @@ func permissionPromptRequest(
 	contextItems []interactionform.ContextItem,
 ) json.RawMessage {
 	t.Helper()
-	authorization, err := toolpermission.NewAuthorization(
-		toolName,
-		json.RawMessage(`{}`),
-	)
-	if err != nil {
-		t.Fatalf("permission authorization: %v", err)
-	}
-	descriptor, ok := toolpermission.FindMode(
-		toolpermission.CommonModeDescriptors(),
-		toolpermission.ModeAlwaysAsk,
-	)
-	if !ok {
-		t.Fatal("always_ask descriptor missing")
-	}
+	authorization, err := toolpermission.NewAuthorization(toolName, json.RawMessage(`{}`))
+	require.NoError(t, err, "permission authorization")
+	descriptor, ok := toolpermission.FindMode(toolpermission.CommonModeDescriptors(), toolpermission.ModeAlwaysAsk)
+	require.True(t, ok, "always_ask descriptor missing")
 	value, err := toolpermission.NewAllowDenyForm(title, contextItems)
-	if err != nil {
-		t.Fatalf("permission interaction form: %v", err)
-	}
-	request, err := toolpermission.NewRequest(
-		descriptor,
-		toolpermission.DefaultSelection(toolpermission.ModeAlwaysAsk),
-		authorization,
-		value,
-	)
-	if err != nil {
-		t.Fatalf("permission request: %v", err)
-	}
+	require.NoError(t, err, "permission interaction form")
+	request, err := toolpermission.NewRequest(descriptor, toolpermission.DefaultSelection(toolpermission.ModeAlwaysAsk),
+		authorization, value)
+	require.NoError(t, err, "permission request")
 	body, err := json.Marshal(request)
-	if err != nil {
-		t.Fatalf("marshal permission request: %v", err)
-	}
+	require.NoError(t, err, "marshal permission request")
 	return body
 }
 

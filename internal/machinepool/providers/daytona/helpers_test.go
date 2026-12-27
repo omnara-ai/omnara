@@ -6,25 +6,17 @@ import (
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/testutil"
 )
 
 const testStartupScriptEnvVar = "OMNARA_STARTUP_SCRIPT_PAYLOAD"
 
-func mustRawJSON(t *testing.T, value any) json.RawMessage {
-	t.Helper()
-	raw, err := json.Marshal(value)
-	if err != nil {
-		t.Fatalf("marshal json: %v", err)
-	}
-	return raw
-}
-
 func testOptions(t *testing.T, snapshot, target, startupScript string) map[string]json.RawMessage {
 	t.Helper()
 	return map[string]json.RawMessage{
-		"snapshot":       mustRawJSON(t, snapshot),
-		"target":         mustRawJSON(t, target),
-		"startup_script": mustRawJSON(t, startupScript),
+		"snapshot":       testutil.MustRawJSON(t, snapshot),
+		"target":         testutil.MustRawJSON(t, target),
+		"startup_script": testutil.MustRawJSON(t, startupScript),
 	}
 }
 
@@ -43,10 +35,7 @@ func testMachineProvisioning(
 }
 
 func newTestProvider(api apiClient) *provider {
-	return &provider{
-		api:          api,
-		omnaraAPIURL: "https://api.omnara.test/v1",
-	}
+	return &provider{api: api, omnaraAPIURL: "https://api.omnara.test/v1"}
 }
 
 type fakeAPI struct {
@@ -74,6 +63,12 @@ type fakeAPI struct {
 	deleteCalls        int
 	deletedResourceID  string
 	missingSandboxIDs  map[string]bool
+	secretRequests     []createSecretRequest
+	secretErr          error
+	secretIDs          map[string]string
+	findSecretErr      error
+	deletedSecretIDs   []string
+	calls              []string
 }
 
 func (a *fakeAPI) GetSnapshot(context.Context, string) (snapshot, error) {
@@ -97,6 +92,7 @@ func (a *fakeAPI) CreateSandbox(
 	_ context.Context,
 	request createSandboxRequest,
 ) (sandbox, error) {
+	a.calls = append(a.calls, "create-sandbox")
 	a.createRequest = request
 	if a.sandbox.Name == "" {
 		a.sandbox.Name = request.Name
@@ -142,7 +138,36 @@ func (a *fakeAPI) GetSandbox(_ context.Context, resourceID string) (sandbox, boo
 	return a.sandbox, true, nil
 }
 
+func (a *fakeAPI) CreateSecret(_ context.Context, request createSecretRequest) error {
+	a.calls = append(a.calls, "create-secret")
+	a.secretRequests = append(a.secretRequests, request)
+	if a.secretErr != nil {
+		return a.secretErr
+	}
+	if a.secretIDs == nil {
+		a.secretIDs = map[string]string{}
+	}
+	a.secretIDs[request.Name] = "secret-" + request.Name
+	return nil
+}
+
+func (a *fakeAPI) FindSecret(_ context.Context, name string) (string, bool, error) {
+	a.calls = append(a.calls, "find-secret")
+	if a.findSecretErr != nil {
+		return "", false, a.findSecretErr
+	}
+	id, ok := a.secretIDs[name]
+	return id, ok, nil
+}
+
+func (a *fakeAPI) DeleteSecret(_ context.Context, id string) error {
+	a.calls = append(a.calls, "delete-secret")
+	a.deletedSecretIDs = append(a.deletedSecretIDs, id)
+	return nil
+}
+
 func (a *fakeAPI) DeleteSandbox(_ context.Context, resourceID string) error {
+	a.calls = append(a.calls, "delete-sandbox")
 	a.deleteCalls++
 	a.deletedResourceID = resourceID
 	return nil

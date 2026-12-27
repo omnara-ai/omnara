@@ -6,7 +6,6 @@ import {
   registryServerEntries,
   registryServerIconCandidates,
   registryServerIconSrc,
-  registryServerRemoteUrl,
   registryServerSearchFilters,
   registryServerShortName,
   registryServerSuggestedName,
@@ -30,22 +29,6 @@ describe('registryServerSuggestedName', () => {
     expect(
       registryServerSuggestedName({ name: `ai.example/${'a'.repeat(40)}-tail` }).length,
     ).toBeLessThanOrEqual(32)
-  })
-})
-
-describe('registryServerRemoteUrl', () => {
-  it('only considers streamable-http remotes', () => {
-    expect(
-      registryServerRemoteUrl({
-        remotes: [
-          { type: 'sse', url: 'https://a.example/sse' },
-          { type: 'streamable-http', url: 'https://a.example/mcp' },
-        ],
-      }),
-    ).toBe('https://a.example/mcp')
-    expect(
-      registryServerRemoteUrl({ remotes: [{ type: 'sse', url: 'https://a.example/sse' }] }),
-    ).toBe('')
   })
 })
 

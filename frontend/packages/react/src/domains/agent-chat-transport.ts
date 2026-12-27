@@ -1,23 +1,13 @@
 import {
   type AgentInput,
   ApiError,
+  type CreateAgentInputContentBlock,
   type OmnaraClient,
   openAgentEventStream,
   sdk,
 } from '@omnara/sdk'
 
-import type {
-  AgentChatMessageInput,
-  AgentChatSource,
-  AgentChatTransport,
-  LocalAgentInput,
-} from './agent-chat-types'
-
-const sourceLabels: Record<AgentChatSource, string> = { web: 'web app', cli: 'CLI' }
-
-export function sourceHint(source: AgentChatSource): string {
-  return `This message came from the Omnara ${sourceLabels[source]}. Reply with normal assistant text unless explicitly asked to send a message through an integration.`
-}
+import type { AgentChatMessageInput, AgentChatScope, AgentChatTransport } from './agent-chat-types'
 
 export const sdkAgentChatTransport: AgentChatTransport = {
   openAgentEventStream,
@@ -29,15 +19,60 @@ export function isDefiniteSendFailure(error: Error): boolean {
   return error.status >= 400 && error.status < 500 && ![408, 429].includes(error.status)
 }
 
-export function sameMessage(
-  previous: LocalAgentInput,
+interface FailedSend {
+  id: string
+  scope: AgentChatScope
+  message: Required<AgentChatMessageInput>
+  context: readonly CreateAgentInputContentBlock[]
+}
+
+export class AgentChatRetry {
+  private failed?: FailedSend
+  private latest?: { id: string; confirmed: boolean }
+
+  begin(scope: AgentChatScope, message: Required<AgentChatMessageInput>) {
+    const previous = this.failed
+    this.failed = undefined
+    const retry =
+      previous?.scope.orgID === scope.orgID &&
+      previous.scope.projectID === scope.projectID &&
+      previous.scope.agentID === scope.agentID &&
+      sameMessage(previous.message, message)
+        ? previous
+        : undefined
+    const id = retry?.id ?? crypto.randomUUID()
+    const attempt = { id, confirmed: false }
+    this.latest = attempt
+    return {
+      id,
+      context: retry?.context,
+      confirmed: () => attempt.confirmed,
+      remember: (context: readonly CreateAgentInputContentBlock[]) => {
+        if (this.latest === attempt) this.failed = { id, scope, message, context }
+      },
+    }
+  }
+
+  confirm(id: string | undefined) {
+    if (id == null || id !== this.latest?.id) return false
+    this.latest.confirmed = true
+    const recovered = this.failed != null
+    this.failed = undefined
+    return recovered
+  }
+}
+
+function sameMessage(
+  previous: Required<AgentChatMessageInput>,
   message: Required<AgentChatMessageInput>,
 ): boolean {
-  const previousAttachments = previous.attachments ?? []
-  if (previous.text !== message.text || previousAttachments.length !== message.attachments.length) {
+  if (
+    previous.text !== message.text ||
+    previous.attachments.length !== message.attachments.length
+  ) {
     return false
   }
-  return previousAttachments.every((attachment, index) => {
+  return previous.attachments.every((attachment, index) => {
     const candidate = message.attachments[index]
     return (
       attachment.data === candidate?.data &&
@@ -50,11 +85,10 @@ export function sameMessage(
 export async function createAgentChatInput(
   transport: AgentChatTransport,
   client: OmnaraClient,
-  path: { orgID: string; projectID: string; agentID: string },
+  path: AgentChatScope,
   id: string,
   message: Required<AgentChatMessageInput>,
-  hint: string | undefined,
-  signal?: AbortSignal,
+  context: readonly CreateAgentInputContentBlock[],
 ): Promise<AgentInput> {
   const { data } = await transport.createAgentInput({
     client,
@@ -62,9 +96,7 @@ export async function createAgentChatInput(
     headers: { 'Idempotency-Key': id },
     body: {
       content_blocks: [
-        ...(hint == null
-          ? []
-          : [{ type: 'text' as const, text: hint, metadata: { omnara_hidden: 'true' } }]),
+        ...context,
         ...(message.text === '' ? [] : [{ type: 'text' as const, text: message.text }]),
         ...message.attachments.map((attachment) => ({
           type: 'media' as const,
@@ -74,7 +106,6 @@ export async function createAgentChatInput(
         })),
       ],
     },
-    signal,
   })
   return data.agent_input
 }

@@ -31,21 +31,5 @@ FROM payload CROSS JOIN jsonb_to_recordset(sqlc.arg(parts)::jsonb) AS p(ordinal 
  artifact_id uuid,tool_id uuid,exclude boolean,metadata jsonb) RETURNING 1
 ) SELECT count(*)::bigint FROM inserted;
 
--- name: QueueExecutionSuccess :batchone
-UPDATE model_call_contexts c SET state=sqlc.arg(state),recovery_kind=sqlc.narg(recovery),
- retry_at=CASE WHEN sqlc.narg(retry_microseconds)::bigint IS NULL THEN NULL
- ELSE statement_timestamp()+sqlc.narg(retry_microseconds)::bigint*interval '1 microsecond' END,
- api_format=sqlc.arg(api_format),api_variant=sqlc.arg(api_variant),provider_request_id=sqlc.arg(request_id),
- provider_response_id=sqlc.arg(response_id),error_kind=sqlc.arg(error_kind),error_code=sqlc.arg(error_code),
- error_message=sqlc.arg(error_message),error_details=sqlc.arg(error_details)::jsonb,
- input_tokens_total=sqlc.narg(input_tokens)::integer,uncached_input_tokens=sqlc.narg(uncached_tokens)::integer,
- cache_read_input_tokens=sqlc.narg(cache_read_tokens)::integer,cache_write_input_tokens=sqlc.narg(cache_write_tokens)::integer,
- output_tokens_total=sqlc.narg(output_tokens)::integer,reasoning_output_tokens=sqlc.narg(reasoning_tokens)::integer,
- provider_reported_cost_usd=sqlc.narg(cost)::text::numeric,provider_metadata=sqlc.arg(provider_metadata)::jsonb,
- input_fingerprint=sqlc.narg(input_fingerprint)::text,completed_at=statement_timestamp()
-WHERE c.agent_id=sqlc.arg(agent_id) AND c.id=sqlc.arg(id) AND c.state='started' AND c.runtime_lock_id=sqlc.arg(runtime_id)
- AND EXISTS(SELECT 1 FROM agent_runtime_locks r WHERE r.agent_id=c.agent_id
- AND r.id=sqlc.arg(runtime_id) AND r.cancel_requested_at IS NULL AND r.lease_expires_at>statement_timestamp()) RETURNING c.id;
-
 -- name: QueueExecutionRelease :batchone
 DELETE FROM agent_runtime_locks WHERE agent_id=sqlc.arg(agent_id) AND id=sqlc.arg(id) RETURNING id;

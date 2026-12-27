@@ -69,6 +69,7 @@ func TestExecutionHeadSampleBoundedHistory(t *testing.T) {
 }
 
 func TestExecutionHeadSamplerDriftAndNoLocks(t *testing.T) {
+	t.Parallel()
 	f := releasedExecutionFixture(t)
 	clean := sampleHistory(t, f, 3)
 	corrupt := sampleHistory(t, f, 2)
@@ -103,6 +104,7 @@ SET stop_sequence=stop_sequence+1,normal_context_id=NULL WHERE agent_id=$1`, cor
 }
 
 func TestExecutionHeadSamplerTimeoutIsolation(t *testing.T) {
+	t.Parallel()
 	f := releasedExecutionFixture(t)
 	slow := sampleHistory(t, f, 1)
 	clean := sampleHistory(t, f, 1)
@@ -182,6 +184,7 @@ EXECUTE sample_plan('00000000-0000-0000-0000-000000000000',10)`).Scan(&plan))
 }
 
 func TestExecutionHeadSampleBoundedTurnOutputs(t *testing.T) {
+	t.Parallel()
 	f := releasedExecutionFixture(t)
 	agents := make([]uuid.UUID, 2)
 	for i, outputs := range []int{1, 100} {
@@ -213,6 +216,7 @@ func TestExecutionHeadSampleBoundedTurnOutputs(t *testing.T) {
 }
 
 func TestExecutionHeadSampleIneligibleIsDistinctFromMissingFacts(t *testing.T) {
+	t.Parallel()
 	f := migratedExecutionFixture(t)
 	agent := f.create(t, uuid.New(), uuid.Nil)
 	_, err := f.pool.Exec(t.Context(), "UPDATE agents SET state='archived',archived_at=now() WHERE id=$1", agent)
@@ -230,6 +234,7 @@ func TestExecutionHeadSampleIneligibleIsDistinctFromMissingFacts(t *testing.T) {
 }
 
 func TestExecutionHeadSamplerMissingHead(t *testing.T) {
+	t.Parallel()
 	f := migratedExecutionFixture(t)
 	agent := f.create(t, uuid.New(), uuid.Nil)
 	_, err := f.pool.Exec(t.Context(), "DELETE FROM agent_execution_state WHERE agent_id=$1", agent)
@@ -243,8 +248,10 @@ func TestExecutionHeadSamplerMissingHead(t *testing.T) {
 }
 
 func TestExecutionHeadSamplerMissingReadiness(t *testing.T) {
+	t.Parallel()
 	for _, work := range []string{"input", "tool"} {
 		t.Run(work, func(t *testing.T) {
+			t.Parallel()
 			var f executionFixture
 			var agent uuid.UUID
 			if work == "input" {
@@ -285,8 +292,10 @@ func TestExecutionHeadSamplerMissingReadiness(t *testing.T) {
 }
 
 func TestExecutionHeadSamplesRotateActiveAgents(t *testing.T) {
+	t.Parallel()
 	for _, active := range []int{0, 3, 23} {
 		t.Run(fmt.Sprint(active), func(t *testing.T) {
+			t.Parallel()
 			f := migratedExecutionFixture(t)
 			ids := make([]uuid.UUID, max(1, active)*100)
 			for i := range ids {

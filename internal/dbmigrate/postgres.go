@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"fmt"
 	"io/fs"
+	"regexp"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -18,9 +21,10 @@ const (
 	postgresMigrationLockID int64 = 0x4f4d4e415241
 	minimumPostgresVersion  int   = 180000
 
-	defaultLockTimeout      = "30s"
-	defaultStatementTimeout = "15min"
-	migrationUnlockTimeout  = 5 * time.Second
+	defaultLockTimeout       = "30s"
+	transactionalLockTimeout = "3s"
+	defaultStatementTimeout  = "15min"
+	migrationUnlockTimeout   = 5 * time.Second
 )
 
 // RunPostgres applies migrations over a direct connection; transaction poolers
@@ -51,11 +55,11 @@ func RunPostgres(
 }
 
 func OpenPostgres(ctx context.Context, databaseURL string) (*sql.DB, error) {
-	config, err := parsePostgresConfig(databaseURL)
+	config, useLocalTimeout, err := parsePostgresConfig(databaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("parse database url: %w", err)
 	}
-	db := stdlib.OpenDB(*config)
+	db := sql.OpenDB(migrationConnector{Connector: stdlib.GetConnector(*config), useLocalTimeout: useLocalTimeout})
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("ping database: %w", err)
@@ -63,19 +67,20 @@ func OpenPostgres(ctx context.Context, databaseURL string) (*sql.DB, error) {
 	return db, nil
 }
 
-func parsePostgresConfig(databaseURL string) (*pgx.ConnConfig, error) {
+func parsePostgresConfig(databaseURL string) (*pgx.ConnConfig, bool, error) {
 	// pgxpool strips pool_* settings before ConnConfig is passed to database/sql.
 	config, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if config.ConnConfig.Config.RuntimeParams == nil {
 		config.ConnConfig.Config.RuntimeParams = make(map[string]string)
 	}
-	setDefaultRuntimeParam(config.ConnConfig.Config.RuntimeParams, "application_name", "omnara-migrate")
-	setDefaultRuntimeParam(config.ConnConfig.Config.RuntimeParams, "lock_timeout", defaultLockTimeout)
-	setDefaultRuntimeParam(config.ConnConfig.Config.RuntimeParams, "statement_timeout", defaultStatementTimeout)
-	return config.ConnConfig, nil
+	params := config.ConnConfig.RuntimeParams
+	useLocalTimeout := setDefaultRuntimeParam(params, "lock_timeout", defaultLockTimeout)
+	setDefaultRuntimeParam(params, "application_name", "omnara-migrate")
+	setDefaultRuntimeParam(params, "statement_timeout", defaultStatementTimeout)
+	return config.ConnConfig, useLocalTimeout, nil
 }
 
 func ApplyPostgres(
@@ -102,7 +107,7 @@ func ApplyPostgres(
 		goose.DialectPostgres,
 		db,
 		migrations,
-		goose.WithSessionLocker(boundedLocker),
+		goose.WithSessionLocker(&boundedLocker),
 		goose.WithDisableGlobalRegistry(true),
 		goose.WithGoMigrations(goMigrations...),
 	)
@@ -116,7 +121,7 @@ func ApplyPostgres(
 	if current > target {
 		return newerDatabaseVersionError(current, target)
 	}
-	if _, err := provider.Up(ctx); err != nil {
+	if err := applyWithLockRetry(ctx, provider, &boundedLocker); err != nil {
 		return fmt.Errorf("apply PostgreSQL migrations: %w", err)
 	}
 	current, target, err = provider.GetVersions(ctx)
@@ -139,18 +144,31 @@ func ApplyPostgres(
 // Goose removes cancellation before SessionUnlock; restore a deadline so cleanup cannot hang.
 // See https://github.com/pressly/goose/blob/v3.27.3/provider_run.go#L300-L306.
 type deadlineSessionLocker struct {
-	delegate lock.SessionLocker
-	timeout  time.Duration
+	delegate   lock.SessionLocker
+	timeout    time.Duration
+	rolledBack atomic.Bool
 }
 
-func (locker deadlineSessionLocker) SessionLock(ctx context.Context, conn *sql.Conn) error {
+func (locker *deadlineSessionLocker) SessionLock(ctx context.Context, conn *sql.Conn) error {
+	if err := conn.Raw(func(raw any) error {
+		if c, ok := raw.(*migrationConn); ok {
+			c.locker = locker
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
 	return locker.delegate.SessionLock(ctx, conn)
 }
 
-func (locker deadlineSessionLocker) SessionUnlock(ctx context.Context, conn *sql.Conn) error {
+func (locker *deadlineSessionLocker) SessionUnlock(ctx context.Context, conn *sql.Conn) error {
 	unlockCtx, cancel := context.WithTimeout(ctx, locker.timeout)
 	defer cancel()
-	return locker.delegate.SessionUnlock(unlockCtx, conn)
+	err := locker.delegate.SessionUnlock(unlockCtx, conn)
+	if err != nil {
+		locker.rolledBack.Store(false)
+	}
+	return err
 }
 
 func requirePostgresCapabilities(ctx context.Context, db *sql.DB) error {
@@ -198,8 +216,19 @@ func newerDatabaseVersionError(current, target int64) error {
 	)
 }
 
-func setDefaultRuntimeParam(params map[string]string, name, value string) {
-	if _, ok := params[name]; !ok {
-		params[name] = value
+var startupOption = regexp.MustCompile(`(?:^|\s)(?:-c\s*|--)([\w-]+)=`)
+
+func setDefaultRuntimeParam(params map[string]string, name, value string) bool {
+	for key := range params {
+		if strings.EqualFold(key, name) {
+			return false
+		}
 	}
+	for _, option := range startupOption.FindAllStringSubmatch(params["options"], -1) {
+		if strings.EqualFold(strings.ReplaceAll(option[1], "-", "_"), name) {
+			return false
+		}
+	}
+	params[name] = value
+	return true
 }

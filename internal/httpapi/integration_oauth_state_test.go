@@ -25,11 +25,8 @@ func TestIntegrationOAuthStateScopeAndBounds(t *testing.T) {
 		SigningSecret:     "signing",
 		ExpiresAt:         now.Add(integrationOAuthStateTTL),
 	}
-	require.Error(
-		t,
-		validateIntegrationOAuthState(state, now),
-		"missing integration must not infer another setup scope",
-	)
+	require.Error(t, validateIntegrationOAuthState(state, now),
+		"missing integration must not infer another setup scope")
 	state.IntegrationID = uuid.New()
 	require.Error(t, validateIntegrationOAuthState(state, now), "setup revision is required")
 	state.SetupRevision = 1
@@ -43,10 +40,7 @@ func TestIntegrationOAuthStateScopeAndBounds(t *testing.T) {
 	require.Error(t, err)
 	require.NotErrorIs(t, err, errIntegrationOAuthStateExpired)
 
-	wrapper, err := secrets.NewLocalKeyWrapper(
-		"test",
-		map[string][]byte{"test": bytes.Repeat([]byte{1}, 32)},
-	)
+	wrapper, err := secrets.NewLocalKeyWrapper("test", map[string][]byte{"test": bytes.Repeat([]byte{1}, 32)})
 	require.NoError(t, err)
 	server := &Server{secretKeyWrapper: wrapper}
 	state.ReturnTo = "/projects/proj_example/integrations/new/slack"
@@ -57,14 +51,8 @@ func TestIntegrationOAuthStateScopeAndBounds(t *testing.T) {
 	decoded, err := server.decodeIntegrationOAuthState(t.Context(), token)
 	require.NoError(t, err)
 	require.Equal(t, state, decoded)
-	legacy, err := secrets.SealToken(
-		t.Context(),
-		wrapper,
-		integrationOAuthStatePurpose,
-		[]byte(
-			`{"agent_profile_id":"00000000-0000-0000-0000-000000000000"}`,
-		),
-	)
+	legacy, err := secrets.SealToken(t.Context(), wrapper, integrationOAuthStatePurpose,
+		[]byte(`{"agent_profile_id":"00000000-0000-0000-0000-000000000000"}`))
 	require.NoError(t, err)
 	_, err = server.decodeIntegrationOAuthState(t.Context(), legacy)
 	require.Error(t, err, "removed setup scopes are not silently reinterpreted")

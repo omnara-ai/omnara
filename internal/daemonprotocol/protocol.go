@@ -33,6 +33,9 @@ const (
 	MessageRuntimeEnded     MessageType = "runtime_ended"
 	MessageSkillOffer       MessageType = "skill_offer"
 	MessageSkillReport      MessageType = "skill_report"
+	MessageToolCallOffer    MessageType = "tool_call_offer"
+	MessageToolCallReport   MessageType = "tool_call_report"
+	MessageToolCallCancel   MessageType = "tool_call_cancel"
 )
 
 type AckStatus string
@@ -43,22 +46,31 @@ const (
 	MaxFileDownloadBytes = 48 * 1024 * 1024
 	FileDigestHeader     = "X-Omnara-File-Digest"
 
+	ProviderInjectedMachineToken     = "provider-injected"
+	MachineTokenHeader               = "X-Omnara-Machine-Token"
+	ErrorCodeMachineTokenNotInjected = "machine_token_not_injected"
+	ProviderEnvVar                   = "OMNARA_DAEMON_PROVIDER_ENV"
+
 	AckStatusCommitted       AckStatus = "committed"
 	AckStatusCleanupOnly     AckStatus = "cleanup_only"
 	AckStatusPermanentReject AckStatus = "permanent_reject"
 	AckStatusTransientError  AckStatus = "transient_error"
 
-	ErrorCodeInvalidRuntime          = "invalid_runtime"
-	ErrorCodeValidationFailed        = "validation_failed"
-	ErrorCodeIdempotencyConflict     = "idempotency_conflict"
-	ErrorCodeProcessOfferUnavailable = "process_offer_unavailable"
-	ErrorCodeActionOfferUnavailable  = "action_offer_unavailable"
-	ErrorCodeProcessActionBlocked    = "process_action_blocked"
-	ErrorCodeStorageUnavailable      = "storage_unavailable"
-	ErrorCodePresenceReplaced        = "presence_replaced"
-	ErrorCodeMachineDecommissioned   = "machine_decommissioned"
-	ErrorCodeAuthorizationRevoked    = "authorization_revoked"
-	ErrorCodeInternal                = "internal_error"
+	ErrorCodeInvalidRuntime            = "invalid_runtime"
+	ErrorCodeValidationFailed          = "validation_failed"
+	ErrorCodeIdempotencyConflict       = "idempotency_conflict"
+	ErrorCodeProcessOfferUnavailable   = "process_offer_unavailable"
+	ErrorCodeActionOfferUnavailable    = "action_offer_unavailable"
+	ErrorCodeProcessActionBlocked      = "process_action_blocked"
+	ErrorCodeStorageUnavailable        = "storage_unavailable"
+	ErrorCodePresenceReplaced          = "presence_replaced"
+	ErrorCodeMachineDecommissioned     = "machine_decommissioned"
+	ErrorCodeAuthorizationRevoked      = "authorization_revoked"
+	ErrorCodeToolCallUnavailable       = "tool_call_unavailable"
+	ErrorCodeToolCallLimitReached      = "tool_call_limit_reached"
+	ErrorCodeToolCallNotReady          = "tool_call_not_ready"
+	ErrorCodeToolCallResultUnavailable = "tool_call_result_unavailable"
+	ErrorCodeInternal                  = "internal_error"
 )
 
 // Message is the in-process normalized form for daemon websocket messages. The
@@ -74,6 +86,9 @@ type Message struct {
 	ActionGrant          *ActionGrant
 	SkillOffer           *SkillOffer
 	SkillReport          *SkillReport
+	ToolCallOffer        *ToolCallOffer
+	ToolCallReport       *ToolCallReport
+	ToolCallCancel       *ToolCallCancel
 	Event                *ReportedEvent
 	DaemonInstanceID     uuid.UUID
 	ObservedPlatform     json.RawMessage
@@ -201,6 +216,21 @@ func (m Message) payloadForType() (json.RawMessage, error) {
 			return nil, errors.New("skill_report payload is required")
 		}
 		payload = m.SkillReport
+	case MessageToolCallOffer:
+		if m.ToolCallOffer == nil {
+			return nil, errors.New("tool_call_offer payload is required")
+		}
+		payload = m.ToolCallOffer
+	case MessageToolCallReport:
+		if m.ToolCallReport == nil {
+			return nil, errors.New("tool_call_report payload is required")
+		}
+		payload = m.ToolCallReport
+	case MessageToolCallCancel:
+		if m.ToolCallCancel == nil {
+			return nil, errors.New("tool_call_cancel payload is required")
+		}
+		payload = m.ToolCallCancel
 	default:
 		return nil, fmt.Errorf("unsupported daemon protocol message type %q", m.Type)
 	}
@@ -330,6 +360,26 @@ func messageFromEnvelope(env envelope) (Message, error) {
 			return Message{}, err
 		}
 		msg.SkillReport = &payload
+	case MessageToolCallOffer:
+		var payload ToolCallOffer
+		if err := decodeEnvelope(env.Payload, &payload); err != nil {
+			return Message{}, err
+		}
+		msg.ProcessID = payload.ProcessID
+		msg.ToolCallOffer = &payload
+	case MessageToolCallReport:
+		var payload ToolCallReport
+		if err := decodeEnvelope(env.Payload, &payload); err != nil {
+			return Message{}, err
+		}
+		msg.ProcessID = payload.ProcessID
+		msg.ToolCallReport = &payload
+	case MessageToolCallCancel:
+		var payload ToolCallCancel
+		if err := decodeEnvelope(env.Payload, &payload); err != nil {
+			return Message{}, err
+		}
+		msg.ToolCallCancel = &payload
 	default:
 		return msg, nil
 	}
@@ -357,14 +407,25 @@ type GitCredentials struct {
 }
 
 type ProcessOffer struct {
-	GitCredentials   bool                     `json:"git_credentials,omitempty"`
-	ExecutionSpec    processcmd.ExecutionSpec `json:"execution_spec,omitzero"`
-	ProcessID        string                   `json:"process_id"`
-	PreparationError string                   `json:"preparation_error,omitempty"`
-	Cwd              string                   `json:"cwd"`
-	Env              map[string]string        `json:"env,omitempty"`
-	WaitMs           int                      `json:"wait_ms,omitempty"`
-	TimeoutSeconds   int                      `json:"timeout_seconds"`
+	GitCredentials        bool                     `json:"git_credentials,omitempty"`
+	ProgrammaticToolCalls bool                     `json:"programmatic_tool_calls,omitempty"`
+	ExecutionSpec         processcmd.ExecutionSpec `json:"execution_spec,omitzero"`
+	ProcessID             string                   `json:"process_id"`
+	PreparationError      string                   `json:"preparation_error,omitempty"`
+	Cwd                   string                   `json:"cwd"`
+	Env                   map[string]string        `json:"env,omitempty"`
+	WaitMs                int                      `json:"wait_ms,omitempty"`
+	TimeoutSeconds        int                      `json:"timeout_seconds"`
+	OutputBytes           int                      `json:"output_bytes,omitempty"`
+	processaction.OutputWait
+}
+
+type OutputMatchResult struct {
+	WatchID string   `json:"watch_id"`
+	Pattern string   `json:"pattern"`
+	Lines   []string `json:"lines"`
+	Dropped int      `json:"dropped,omitempty"`
+	Expired bool     `json:"expired,omitempty"`
 }
 
 type FileTransferResult struct {
@@ -469,6 +530,7 @@ type ReportedEvent struct {
 	StartedAt          time.Time         `json:"started_at,omitempty"`
 	EndedAt            time.Time         `json:"ended_at,omitempty"`
 	ObservedAt         time.Time         `json:"observed_at,omitempty"`
+	Sequence           int64             `json:"sequence,omitempty"`
 }
 
 type ProcessActionKind = processaction.Kind
@@ -478,6 +540,7 @@ const (
 	ProcessActionRead      = processaction.KindRead
 	ProcessActionInterrupt = processaction.KindInterrupt
 	ProcessActionTerminate = processaction.KindTerminate
+	ProcessActionWatch     = processaction.KindWatch
 )
 
 type ProcessState string
@@ -519,6 +582,7 @@ const (
 	EventProcessActionApplied ReportedEventType = "process_action_applied"
 	EventProcessActionFailed  ReportedEventType = "process_action_failed"
 	EventProcessActionUnknown ReportedEventType = "process_action_unknown"
+	EventProcessOutputMatched ReportedEventType = "process_output_matched"
 )
 
 const (
@@ -530,7 +594,6 @@ const (
 	ProcessActionReasonInvalidPayload         = "invalid_payload"
 	ProcessActionReasonOutputUnavailable      = "output_unavailable"
 	ProcessActionReasonStdinWriteUnknown      = "stdin_write_unknown"
-	ProcessActionReasonStdinCloseUnknown      = "stdin_close_unknown"
 	ProcessActionReasonNotSupported           = "not_supported"
 	ProcessActionReasonInterruptUnknown       = "interrupt_unknown"
 	ProcessActionReasonTerminateUnknown       = "terminate_unknown"

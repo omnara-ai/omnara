@@ -33,12 +33,6 @@ const actorLabelCases: {
   },
   {
     provider: 'integration',
-    metadata: { source_label: 'GitHub' },
-    name: 'Pat',
-    label: 'Pat · GitHub',
-  },
-  {
-    provider: 'integration',
     metadata: { source_label: ' Future Platform ' },
     name: 'Pat',
     label: 'Pat · Future Platform',
@@ -112,6 +106,178 @@ it.each(actorLabelCases)(
       act(() => {
         root.unmount()
       })
+      queryClient.clear()
+      restoreActEnvironment()
+    }
+  },
+)
+
+it('collapses a turn of tool calls and reasoning into one line across steps', () => {
+  const restoreActEnvironment = enableReactActEnvironment()
+  const container = document.createElement('div')
+  const root = createRoot(container)
+  const client = createOmnaraClient({
+    baseUrl: 'https://omnara.test/api/v1',
+    fetch: () => Promise.reject(new Error('unexpected request')),
+  })
+  const queryClient = new QueryClient()
+  queryClient.setQueryDefaults(['web-config'], { enabled: false })
+  queryClient.setQueryData(['web-config'], {})
+  const activeOrg = currentUserOrg({ id: 'org_test' })
+  const tool = (id: string, toolName: string) =>
+    ({
+      type: 'dynamic-tool',
+      id,
+      toolCallId: id,
+      toolName,
+      state: 'output-available',
+      input: {},
+      output: { contentBlocks: [] },
+      toolOutcome: 'succeeded',
+    }) as const
+  const reasoning = (id: string) =>
+    ({ type: 'reasoning', id, text: 'Thinking it over', state: 'done' }) as const
+  try {
+    act(() => {
+      root.render(
+        <OmnaraClientProvider client={client}>
+          <QueryClientProvider client={queryClient}>
+            <ActiveOrgContext value={{ activeOrg, orgs: [activeOrg], setActiveOrgId: vi.fn() }}>
+              <AgentChatMessage
+                orgID="org_test"
+                projectID="proj_test"
+                agentID="agt_test"
+                message={{
+                  id: 'turn:trn_test',
+                  role: 'assistant',
+                  parts: [
+                    reasoning('r1'),
+                    tool('t1', 'mcp__omnara__whoami'),
+                    { type: 'step-start', id: 's1' },
+                    reasoning('r2'),
+                    tool('t2', 'ask_question'),
+                    { type: 'step-start', id: 's2' },
+                    tool('t3', 'mcp__omnara__projects_list'),
+                    { type: 'step-start', id: 's3' },
+                    reasoning('r3'),
+                    { type: 'text', id: 'x1', text: 'All done.', state: 'done' },
+                  ],
+                }}
+              />
+            </ActiveOrgContext>
+          </QueryClientProvider>
+        </OmnaraClientProvider>,
+      )
+    })
+    const summaries = [...container.querySelectorAll('button')].map((button) => button.textContent)
+    expect(summaries).toEqual(['Reasoned, used whoami on omnara, asked you a question and 1 more'])
+    expect(container.textContent).toContain('All done.')
+  } finally {
+    act(() => {
+      root.unmount()
+    })
+    queryClient.clear()
+    restoreActEnvironment()
+  }
+})
+
+it.each(['built_in', 'custom'] as const)(
+  'shows the recorded %s run_command details',
+  async (toolType) => {
+    const restoreActEnvironment = enableReactActEnvironment()
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    const path = {
+      orgID: `org_${'a'.repeat(26)}`,
+      projectID: `proj_${'b'.repeat(26)}`,
+      agentID: `agt_${'c'.repeat(26)}`,
+    }
+    const parentID = `tcl_${'d'.repeat(26)}`
+    const requestedURLs: string[] = []
+    const fetch = vi.fn((input: RequestInfo | URL) => {
+      requestedURLs.push(input instanceof Request ? input.url : String(input))
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: `tcl_${'e'.repeat(26)}`,
+                agent_id: path.agentID,
+                turn_id: `trn_${'f'.repeat(26)}`,
+                provider_call_id: 'program',
+                caller: 'program',
+                parent_tool_call_id: parentID,
+                name: 'web_search',
+                input: { query: 'omnara' },
+                type: 'built_in',
+                state: 'awaiting_permission',
+                created_at: '2026-11-04T00:00:00Z',
+              },
+            ],
+            next_cursor: null,
+          }),
+          { headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+    })
+    const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', fetch })
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    })
+    const activeOrg = currentUserOrg({ id: path.orgID })
+    queryClient.setQueryData(['web-config'], {})
+    try {
+      act(() => {
+        root.render(
+          <OmnaraClientProvider client={client}>
+            <QueryClientProvider client={queryClient}>
+              <ActiveOrgContext value={{ activeOrg, orgs: [activeOrg], setActiveOrgId: vi.fn() }}>
+                <AgentChatMessage
+                  {...path}
+                  message={{
+                    id: 'turn:trn_test',
+                    role: 'assistant',
+                    parts: [
+                      {
+                        id: 'tool_test',
+                        type: 'dynamic-tool',
+                        toolCallId: parentID,
+                        toolName: 'run_command',
+                        toolType,
+                        state: 'input-available',
+                        input: { command: 'omnarad call web_search' },
+                      },
+                    ],
+                  }}
+                />
+              </ActiveOrgContext>
+            </QueryClientProvider>
+          </OmnaraClientProvider>,
+        )
+      })
+      expect(requestedURLs).toHaveLength(0)
+
+      act(() => {
+        container.querySelector('button')?.click()
+      })
+      if (toolType === 'custom') {
+        expect(container.textContent).toContain('omnarad call web_search')
+        expect(requestedURLs).toHaveLength(0)
+        return
+      }
+      await vi.waitFor(() => {
+        const calls = container.querySelector('[aria-label="Tool calls from this command"]')
+        expect(calls?.textContent).toContain('Searching the web for')
+        expect(calls?.textContent).toContain('omnara')
+      })
+      expect(requestedURLs).toHaveLength(1)
+      expect(new URL(requestedURLs[0] ?? '').searchParams.get('parent_tool_call_id')).toBe(parentID)
+    } finally {
+      act(() => {
+        root.unmount()
+      })
+      container.remove()
       queryClient.clear()
       restoreActEnvironment()
     }

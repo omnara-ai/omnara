@@ -123,6 +123,12 @@ func (u *Unit) publishExecution(ctx context.Context) error {
 	return errors.Join(failure, published.Close())
 }
 
+func (u *Unit) abortOnCommandError(err *error) {
+	if *err != nil {
+		u.aborted = true
+	}
+}
+
 func executeCommand[T any](
 	ctx context.Context,
 	h *Handle,
@@ -132,11 +138,7 @@ func executeCommand[T any](
 	if err != nil {
 		return result, err
 	}
-	defer func() {
-		if err != nil {
-			h.unit.aborted = true
-		}
-	}()
+	defer h.unit.abortOnCommandError(&err)
 	return run(m)
 }
 

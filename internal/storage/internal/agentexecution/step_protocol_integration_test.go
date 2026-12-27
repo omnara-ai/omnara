@@ -37,7 +37,7 @@ func claimPreparedStep(
 	t *testing.T, f executionFixture,
 ) (*agentexecution.Unit, *agentexecution.Handle, agentexecution.ClaimedWork, agentexecution.PreparedModel) {
 	t.Helper()
-	u, err := agentexecution.BeginTestUnit(t.Context(), agentexecution.NewCell(f.pool, nil, nil))
+	u, err := agentexecution.BeginTestUnit(t.Context(), agentexecution.NewCell(f.pool, nil, nil, nil))
 	require.NoError(t, err)
 	route, err := u.ClaimAgent(t.Context())
 	require.NoError(t, err)
@@ -228,7 +228,7 @@ func TestStepCancellationCompletionLockOrders(t *testing.T) {
 			}
 			require.NoError(t, run(cancelFirst, h))
 			go func() {
-				other, err := agentexecution.BeginTestUnit(t.Context(), agentexecution.NewCell(f.pool, nil, nil))
+				other, err := agentexecution.BeginTestUnit(t.Context(), agentexecution.NewCell(f.pool, nil, nil, nil))
 				if err != nil {
 					done <- err
 					return
@@ -272,7 +272,7 @@ func TestRenewalWaitsForSuccessfulStepRelease(t *testing.T) {
 	require.NoError(t, u.DB().QueryRow(t.Context(), `SELECT pg_backend_pid()`).Scan(&pid))
 	done := make(chan error, 1)
 	go func() {
-		other, err := agentexecution.BeginTestUnit(t.Context(), agentexecution.NewCell(f.pool, nil, nil))
+		other, err := agentexecution.BeginTestUnit(t.Context(), agentexecution.NewCell(f.pool, nil, nil, nil))
 		if err != nil {
 			done <- err
 			return

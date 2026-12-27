@@ -35,8 +35,10 @@ func (s *integrationConversationAuthorityCounter) CheckInboxConversationAuthorit
 }
 
 func TestIntegrationDiscordFrozenArchivedRecipientsDoNotRequirePreparation(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"archived only with file", "active sibling with file", "revoked sibling"} {
 		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
 			ctx := t.Context()
 			_, store, ids, integrationID := integrationProviderFixture(t, "discord", "11", "22")
 			integration, err := store.Integrations().GetIntegration(ctx, ids.ProjectID, integrationID)
@@ -55,14 +57,7 @@ func TestIntegrationDiscordFrozenArchivedRecipientsDoNotRequirePreparation(t *te
 				})
 				require.NoError(t, err)
 				agents = append(agents, launched.Agent.ID)
-				createTestIntegrationSubscription(
-					t,
-					store,
-					integration,
-					launched.Agent.ID,
-
-					`{"channel_id":"300"}`,
-				)
+				createTestIntegrationSubscription(t, store, integration, launched.Agent.ID, `{"channel_id":"300"}`)
 			}
 			f, provider := newDiscordInboxFixture(t)
 			f.integrationSetup, provider.integrations = integration, store.Integrations()

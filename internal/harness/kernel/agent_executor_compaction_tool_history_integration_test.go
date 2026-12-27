@@ -13,22 +13,15 @@ import (
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
+	"github.com/stretchr/testify/require"
 )
 
 func TestAgentExecutorCompactionAbsorbsCompletedHistoricalToolGroup(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
-	agentID, userID := fixture.createAgentWithModelOptions(
-		t,
-		ctx,
-		"openai/kernel-tool-history",
-		fixture.Now,
-		kernelConfiguredModelOptions{
-			ContextWindowTokens: new(1600),
-			MaxOutputTokens:     new(64),
-		},
-		"run_command",
-	)
+	agentID, userID := fixture.createAgentWithModelOptions(t, ctx, "openai/kernel-tool-history", fixture.Now,
+		kernelConfiguredModelOptions{ContextWindowTokens: new(1600), MaxOutputTokens: new(64)}, "run_command")
 
 	const (
 		oldInputNeedle = "HISTORICAL_TOOL_INPUT_8A2C"
@@ -41,10 +34,7 @@ func TestAgentExecutorCompactionAbsorbsCompletedHistoricalToolGroup(t *testing.T
 	oldInput := oldInputNeedle + " " + strings.Repeat("old compactable detail ", 120)
 	oldModel := &sequenceKernelModel{
 		providerModelSlug: "kernel-tool-history",
-		capabilities: model.Capabilities{
-			ContextWindowTokens: 10000,
-			MaxOutputTokens:     new(64),
-		},
+		capabilities:      model.Capabilities{ContextWindowTokens: 10000, MaxOutputTokens: new(64)},
 		responses: []model.Response{
 			{
 				ID:         "resp_historical_tool_call",
@@ -62,41 +52,24 @@ func TestAgentExecutorCompactionAbsorbsCompletedHistoricalToolGroup(t *testing.T
 			},
 		},
 	}
-	oldTurn := fixture.admitContentInputTurn(
-		t,
-		ctx,
-		agentID,
-		userID,
-		oldInput,
-		fixture.Now.Add(time.Second),
-	)
+	oldTurn := fixture.admitContentInputTurn(t, ctx, agentID, userID, oldInput, fixture.Now.Add(time.Second))
 	oldExecutor := AgentExecutor{
 		Store:         fixture.Store,
 		ModelResolver: liveTestModelResolver(fixture.Store, oldModel),
 		ToolExecutor:  tools.Executor{Store: fixture.Store},
 		Now:           func() time.Time { return fixture.Now.Add(2 * time.Second) },
 	}
-	if err := oldExecutor.ExecuteModelWork(ctx, oldTurn); err != nil {
-		t.Fatalf("execute historical tool call: %v", err)
-	}
+	require.NoError(t, oldExecutor.ExecuteModelWork(ctx, oldTurn), "execute historical tool call")
 	scope := executeNextToolWork(t, ctx, fixture, oldExecutor, oldTurn)
 	select {
 	case <-scope.Done():
 	case <-time.After(15 * time.Second):
 		t.Fatal("historical tool execution did not finish")
 	}
-	if err := scope.Err(); err != nil {
-		t.Fatalf("execute historical tool: %v", err)
-	}
+	require.NoError(t, scope.Err(), "execute historical tool")
 	oldContinuation := executeNextModelWork(t, ctx, fixture, oldExecutor, oldTurn)
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		oldContinuation.ProjectID,
-		oldContinuation.AgentID,
-		oldContinuation.RuntimeLockID,
-	); err != nil {
-		t.Fatalf("release historical tool turn runtime: %v", err)
-	}
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, oldContinuation.ProjectID,
+		oldContinuation.AgentID, oldContinuation.RuntimeLockID), "release historical tool turn runtime")
 
 	compactingModel := &sequenceKernelModel{
 		providerModelSlug: "kernel-tool-history",
@@ -106,10 +79,7 @@ func TestAgentExecutorCompactionAbsorbsCompletedHistoricalToolGroup(t *testing.T
 			}
 			return 2_000
 		},
-		capabilities: model.Capabilities{
-			ContextWindowTokens: 1600,
-			MaxOutputTokens:     new(64),
-		},
+		capabilities: model.Capabilities{ContextWindowTokens: 1600, MaxOutputTokens: new(64)},
 		responses: []model.Response{
 			{
 				ID:         "resp_historical_tool_summary",
@@ -123,90 +93,47 @@ func TestAgentExecutorCompactionAbsorbsCompletedHistoricalToolGroup(t *testing.T
 			},
 		},
 	}
-	currentTurn := fixture.admitContentInputTurn(
-		t,
-		ctx,
-		agentID,
-		userID,
-		currentInput,
-		fixture.Now.Add(8*time.Second),
-	)
+	currentTurn := fixture.admitContentInputTurn(t, ctx, agentID, userID, currentInput, fixture.Now.Add(8*time.Second))
 	executor := AgentExecutor{
 		Store:         fixture.Store,
 		ModelResolver: liveTestModelResolver(fixture.Store, compactingModel),
 		ToolExecutor:  tools.Executor{Store: fixture.Store},
 		Now:           func() time.Time { return fixture.Now.Add(9 * time.Second) },
 	}
-	if err := executor.ExecuteModelWork(ctx, currentTurn); err != nil {
-		t.Fatalf("execute historical-tool compaction: %v", err)
-	}
-	if compactingModel.respondedCount() != 1 {
-		t.Fatalf(
-			"historical-tool compaction provider calls = %d, want summary call",
-			compactingModel.respondedCount(),
-		)
-	}
-	finalTurn := continueTurnOnNewLeaseForKernelTest(
-		t,
-		ctx,
-		fixture,
-		currentTurn,
-		fixture.Now.Add(10*time.Second),
-	)
-	if err := executor.ExecuteModelWork(ctx, finalTurn); err != nil {
-		t.Fatalf("execute post-compaction historical-tool turn: %v", err)
-	}
-	if compactingModel.respondedCount() != 2 {
-		t.Fatalf(
-			"historical-tool compaction provider calls = %d, want summary and final calls",
-			compactingModel.respondedCount(),
-		)
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, currentTurn), "execute historical-tool compaction")
+	require.Equal(t, 1, compactingModel.respondedCount(), "historical-tool compaction provider calls")
+	finalTurn := continueTurnOnNewLeaseForKernelTest(t, ctx, fixture, currentTurn, fixture.Now.Add(10*time.Second))
+	require.NoError(t, executor.ExecuteModelWork(ctx, finalTurn), "execute post-compaction historical-tool turn")
+	require.Equal(t, 2, compactingModel.respondedCount(), "historical-tool compaction provider calls")
 
 	summaryRequest := string(compactingModel.responded[0].ProviderRequest)
-	for _, needle := range []string{
-		oldInputNeedle,
-		commandNeedle,
-		"no_active_agent_machine_binding",
-		oldFinalOutput,
-	} {
-		if !strings.Contains(summaryRequest, needle) {
-			t.Fatalf("compaction source omitted completed tool history %q: %s", needle, summaryRequest)
-		}
+	for _, needle := range []string{oldInputNeedle, commandNeedle, "no_active_agent_machine_binding", oldFinalOutput} {
+		require.Contains(t, summaryRequest, needle, "compaction source omitted completed tool history %q: %s",
+			needle, summaryRequest)
 	}
-	if strings.Contains(summaryRequest, currentInput) {
-		t.Fatalf("compaction source included the still-unanswered current input: %s", summaryRequest)
-	}
+	require.NotContains(t, summaryRequest, currentInput,
+		"compaction source included the still-unanswered current input: %s", summaryRequest)
 	retryRequest := string(compactingModel.responded[1].ProviderRequest)
-	if !strings.Contains(retryRequest, summaryText) ||
-		!strings.Contains(retryRequest, currentInput) {
-		t.Fatalf("post-compaction request omitted summary or current input: %s", retryRequest)
-	}
+	require.Contains(t, retryRequest, summaryText, "post-compaction request omitted summary or current input")
+	require.Contains(t, retryRequest, currentInput, "post-compaction request omitted summary or current input")
 	for _, rawNeedle := range []string{
 		oldInputNeedle,
 		commandNeedle,
 		"no_active_agent_machine_binding",
 		oldFinalOutput,
 	} {
-		if strings.Contains(retryRequest, rawNeedle) {
-			t.Fatalf(
-				"post-compaction request duplicated raw historical tool content %q: %s",
-				rawNeedle,
-				retryRequest,
-			)
-		}
+		require.NotContains(t, retryRequest, rawNeedle,
+			"post-compaction request duplicated raw historical tool content %q: %s", rawNeedle, retryRequest)
 	}
 
 	var summarizedThrough, oldFinalSequence, currentInputSequence int64
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT checkpoint.summarized_through_event_sequence
 FROM context_checkpoints checkpoint
 JOIN agents agent ON agent.id = checkpoint.agent_id
 WHERE agent.project_id = $1 AND checkpoint.agent_id = $2
-`, currentTurn.ProjectID, agentID).Scan(&summarizedThrough); err != nil {
-		t.Fatalf("load historical-tool checkpoint: %v", err)
-	}
-	if err := fixture.Pool.QueryRow(ctx, `
+`, currentTurn.ProjectID, agentID).Scan(&summarizedThrough), "load historical-tool checkpoint")
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT max(event.sequence)
 FROM agent_events event
 JOIN agents agent ON agent.id = event.agent_id
@@ -214,39 +141,27 @@ WHERE agent.project_id = $1
   AND event.agent_id = $2
   AND event.turn_id = $3
   AND event.event_kind = 'model_output'
-`, oldTurn.ProjectID, agentID, oldTurn.TurnID).Scan(&oldFinalSequence); err != nil {
-		t.Fatalf("load historical tool turn final sequence: %v", err)
-	}
-	if err := fixture.Pool.QueryRow(ctx, `
+`, oldTurn.ProjectID, agentID, oldTurn.TurnID).Scan(&oldFinalSequence), "load historical tool turn final sequence")
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT event.sequence
 FROM agent_events event
 JOIN agents agent ON agent.id = event.agent_id
 WHERE agent.project_id = $1
   AND event.agent_id = $2
   AND event.agent_input_id = $3
-`, currentTurn.ProjectID, agentID, currentTurn.InputIDs[0]).Scan(&currentInputSequence); err != nil {
-		t.Fatalf("load current input sequence: %v", err)
-	}
-	if summarizedThrough != oldFinalSequence || summarizedThrough >= currentInputSequence {
-		t.Fatalf(
-			"checkpoint summarized through %d, want completed tool turn %d before current input %d",
-			summarizedThrough,
-			oldFinalSequence,
-			currentInputSequence,
-		)
-	}
+`, currentTurn.ProjectID, agentID, currentTurn.InputIDs[0]).Scan(&currentInputSequence), "load current input sequence")
+	require.Equal(t, oldFinalSequence, summarizedThrough, "checkpoint summarized through")
+	require.Less(t, summarizedThrough, currentInputSequence, "checkpoint summarized through")
 
 	var canonicalToolCalls, canonicalToolResults int
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT count(*)
 FROM tool_call_read_projection
 WHERE project_id = $1
   AND agent_id = $2
   AND provider_call_id = 'call_historical_tool_for_compaction'
-`, currentTurn.ProjectID, agentID).Scan(&canonicalToolCalls); err != nil {
-		t.Fatalf("count canonical historical tool calls: %v", err)
-	}
-	if err := fixture.Pool.QueryRow(ctx, `
+`, currentTurn.ProjectID, agentID).Scan(&canonicalToolCalls), "count canonical historical tool calls")
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT count(*)
 FROM agent_events event
 JOIN agents agent ON agent.id = event.agent_id
@@ -260,14 +175,7 @@ WHERE agent.project_id = $1
   AND event.agent_id = $2
   AND event.event_kind = 'tool_result'
   AND call.provider_call_id = 'call_historical_tool_for_compaction'
-`, currentTurn.ProjectID, agentID).Scan(&canonicalToolResults); err != nil {
-		t.Fatalf("count canonical historical tool results: %v", err)
-	}
-	if canonicalToolCalls != 1 || canonicalToolResults != 1 {
-		t.Fatalf(
-			"compaction mutated canonical tool history calls=%d results=%d, want 1/1",
-			canonicalToolCalls,
-			canonicalToolResults,
-		)
-	}
+`, currentTurn.ProjectID, agentID).Scan(&canonicalToolResults), "count canonical historical tool results")
+	require.Equal(t, 1, canonicalToolCalls, "compaction mutated canonical tool history calls")
+	require.Equal(t, 1, canonicalToolResults, "compaction mutated canonical tool history calls")
 }

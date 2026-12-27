@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
 
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/model/anthropicmessages"
@@ -69,9 +70,7 @@ func conversationStates(systemPrompt string) []modelcontext.Bundle {
 		Role:               modelprotocol.RoleAssistant,
 		Sequence:           20,
 		ModelCallContextID: "mcc_1",
-		Content: json.RawMessage(
-			`[{"type":"text","text":"Running ls."},{"type":"tool_call","tool_call_id":"tcl_1"}]`,
-		),
+		Content:            json.RawMessage(`[{"type":"text","text":"Running ls."},{"type":"tool_call","tool_call_id":"tcl_1"}]`),
 	}
 	toolResult := modelcontext.ToolResultRef{
 		ToolCallID:          "tcl_1",
@@ -125,14 +124,10 @@ func TestPrefixCheckerDetectsVolatileSystemPrompt(t *testing.T) {
 		t.Run(route.name, func(t *testing.T) {
 			states := conversationStates("You are a careful assistant. Now: 12:00")
 			previous := modeltest.PreparePrefix(t, route.client, states[0])
-			next := modeltest.PreparePrefix(
-				t,
-				route.client,
-				conversationStates("You are a careful assistant. Now: 12:01")[1],
-			)
-			if modeltest.PrefixViolation(previous, next) == "" {
-				t.Fatal("a system prompt that changes between turns must be reported as a broken prefix")
-			}
+			next := modeltest.PreparePrefix(t, route.client,
+				conversationStates("You are a careful assistant. Now: 12:01")[1])
+			require.NotEmpty(t, modeltest.PrefixViolation(previous, next),
+				"a system prompt that changes between turns must be reported as a broken prefix")
 		})
 	}
 }

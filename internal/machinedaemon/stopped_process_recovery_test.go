@@ -21,25 +21,13 @@ func TestStoppedSupervisorRecoveryPreservesDurableOutput(
 	client, store, process, outputPath := stoppedRecoveryFixture(t)
 	const baseOffset = int64(7)
 	const durableOutput = "durable output before supervisor loss"
-	require.NoError(t, writeProcessOutputFile(
-		outputPath,
-		[]byte(durableOutput),
-		baseOffset,
-	))
+	require.NoError(t, writeProcessOutputFile(outputPath, []byte(durableOutput), baseOffset))
 
-	require.NoError(t, client.recoverStoppedReleasedProcess(
-		context.Background(),
-		process.ProcessID,
-		process.SupervisorInstanceID,
-		nil,
-	))
+	require.NoError(t, client.recoverStoppedReleasedProcess(context.Background(), process.ProcessID,
+		process.SupervisorInstanceID, nil))
 	event, result := recoveredTerminalResult(t, store, process.ProcessID)
-	if event.StateReasonCode != "local_process_unrecoverable" {
-		t.Fatalf("terminal reason = %q", event.StateReasonCode)
-	}
-	if !event.EndedAt.IsZero() {
-		t.Fatalf("unobserved physical end was reported as %s", event.EndedAt)
-	}
+	require.Equal(t, "local_process_unrecoverable", event.StateReasonCode, "terminal reason")
+	require.True(t, event.EndedAt.IsZero(), "unobserved physical end was reported as %s", event.EndedAt)
 	if result.Output != durableOutput ||
 		result.Cursor != baseOffset ||
 		result.NextCursor != baseOffset+int64(len(durableOutput)) ||
@@ -56,16 +44,10 @@ func TestStoppedSupervisorRecoveryMakesCorruptOutputExplicit(
 	client, store, process, outputPath := stoppedRecoveryFixture(t)
 	require.NoError(t, os.WriteFile(outputPath, []byte("not an output buffer"), 0o600))
 
-	require.NoError(t, client.recoverStoppedReleasedProcess(
-		context.Background(),
-		process.ProcessID,
-		process.SupervisorInstanceID,
-		nil,
-	))
+	require.NoError(t, client.recoverStoppedReleasedProcess(context.Background(), process.ProcessID,
+		process.SupervisorInstanceID, nil))
 	event, result := recoveredTerminalResult(t, store, process.ProcessID)
-	if event.StateReasonCode != "local_process_and_output_unrecoverable" {
-		t.Fatalf("terminal reason = %q", event.StateReasonCode)
-	}
+	require.Equal(t, "local_process_and_output_unrecoverable", event.StateReasonCode, "terminal reason")
 	if result.Output != "" || result.Cursor != 0 ||
 		result.NextCursor != 0 || !result.Truncated {
 		t.Fatalf("corrupt output observation = %+v", result)
@@ -80,16 +62,10 @@ func TestStoppedSupervisorRecoveryMakesMissingOutputExplicit(
 	client, store, process, outputPath := stoppedRecoveryFixture(t)
 	require.NoError(t, os.Remove(filepath.Dir(outputPath)))
 
-	require.NoError(t, client.recoverStoppedReleasedProcess(
-		context.Background(),
-		process.ProcessID,
-		process.SupervisorInstanceID,
-		nil,
-	))
+	require.NoError(t, client.recoverStoppedReleasedProcess(context.Background(), process.ProcessID,
+		process.SupervisorInstanceID, nil))
 	event, result := recoveredTerminalResult(t, store, process.ProcessID)
-	if event.StateReasonCode != "local_process_and_output_unrecoverable" {
-		t.Fatalf("terminal reason = %q", event.StateReasonCode)
-	}
+	require.Equal(t, "local_process_and_output_unrecoverable", event.StateReasonCode, "terminal reason")
 	if result.Output != "" || result.Cursor != 0 ||
 		result.NextCursor != 0 || !result.Truncated {
 		t.Fatalf("missing output observation = %+v", result)
@@ -110,18 +86,10 @@ func stoppedRecoveryFixture(
 		supervisorToken      = "supervisor-token-stopped-recovery"
 	)
 	client := New(Config{OmnaraHome: t.TempDir()}, nil, nil)
-	client.bootstrap = daemonBootstrap{
-		InstallationID: installationID,
-		MachineID:      machineID,
-	}
+	client.bootstrap = daemonBootstrap{InstallationID: installationID, MachineID: machineID}
 	machine, err := client.machineStore()
 	require.NoError(t, err)
-	store, err := statedb.Open(
-		ctx,
-		machine.StateDBPath(),
-		installationID,
-		machineID,
-	)
+	store, err := statedb.Open(ctx, machine.StateDBPath(), installationID, machineID)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 	client.state = store
@@ -134,26 +102,15 @@ func stoppedRecoveryFixture(
 	require.NoError(t, store.ReserveProcess(ctx, process))
 	require.NoError(t, store.MarkPrepared(ctx, processID, supervisorInstanceID))
 	require.NoError(t, store.MarkAccepted(ctx, processID, supervisorInstanceID))
-	supervisor, err := statedb.OpenSupervisor(
-		ctx,
-		machine.StateDBPath(),
-		installationID,
-		machineID,
-		processID,
-		supervisorInstanceID,
-		supervisorToken,
-	)
+	supervisor, err := statedb.OpenSupervisor(ctx, machine.StateDBPath(), installationID, machineID, processID,
+		supervisorInstanceID, supervisorToken)
 	require.NoError(t, err)
 	execute, err := supervisor.AuthorizeSpawnOnce(ctx)
 	if err != nil || !execute {
 		_ = supervisor.Close()
 		t.Fatalf("commit execution: execute=%t err=%v", execute, err)
 	}
-	if err := supervisor.RecordSpawned(
-		ctx,
-		"process_group",
-		"123",
-	); err != nil {
+	if err := supervisor.RecordSpawned(ctx, "process_group", "123"); err != nil {
 		_ = supervisor.Close()
 		t.Fatal(err)
 	}
@@ -189,15 +146,9 @@ func recoveredTerminalResult(
 ) {
 	t.Helper()
 
-	report, found, err := store.ReportBySlot(
-		context.Background(),
-		statedb.ReportProcessTerminal,
-		processID,
-		"",
-	)
-	if err != nil || !found {
-		t.Fatalf("recovered terminal report: found=%t err=%v", found, err)
-	}
+	report, found, err := store.ReportBySlot(context.Background(), statedb.ReportProcessTerminal, processID, "")
+	require.NoError(t, err, "recovered terminal report")
+	require.True(t, found, "recovered terminal report")
 	var event struct {
 		StateReasonCode string          `json:"state_reason_code"`
 		Result          json.RawMessage `json:"result"`

@@ -57,11 +57,8 @@ func TestCheckerRules(t *testing.T) {
 		{name: "ordinary column", command: "many", sql: "SELECT users FROM accounts"},
 		{name: "qualified column", command: "many", sql: "SELECT users.id FROM users"},
 		rejectOutput("returning wildcard", "one", "INSERT INTO users (id) VALUES (1) RETURNING users.*"),
-		rejectOutput(
-			"returning whole row",
-			"one",
-			"UPDATE users SET display_name = 'updated' WHERE id = 1 RETURNING users",
-		),
+		rejectOutput("returning whole row", "one",
+			"UPDATE users SET display_name = 'updated' WHERE id = 1 RETURNING users"),
 		{name: "aggregate star", command: "one", sql: "SELECT count(*) FROM users"},
 		{name: "multiplication", command: "many", sql: "SELECT quantity * price FROM line_items"},
 		rejectTime("now function", "one", "SELECT now()"),
@@ -92,11 +89,7 @@ func TestCheckerRules(t *testing.T) {
 			sql:     "SELECT id FROM jobs WHERE created_at < 'now'",
 		},
 		{name: "today label", command: "many", sql: "SELECT id FROM jobs WHERE label = 'today'"},
-		{
-			name:    "tomorrow JSON value",
-			command: "one",
-			sql:     "SELECT jsonb_build_object('schedule', 'tomorrow')",
-		},
+		{name: "tomorrow JSON value", command: "one", sql: "SELECT jsonb_build_object('schedule', 'tomorrow')"},
 		{
 			name:    "temporal conversion around text comparison",
 			command: "many",
@@ -119,21 +112,11 @@ func TestCheckerRules(t *testing.T) {
 		rejectTime("timestamp conversion of today string", "one", "SELECT timestamptz('today')"),
 		rejectTime("pg catalog date conversion", "one", "SELECT pg_catalog.date('today')"),
 		rejectTime("pg catalog date cast", "one", "SELECT 'tomorrow'::pg_catalog.date"),
-		rejectTime(
-			"date conversion of case result",
-			"one",
-			"SELECT date(CASE WHEN enabled THEN 'now' ELSE '2026-01-01' END)",
-		),
-		rejectTime(
-			"date conversion of case default",
-			"one",
-			"SELECT date(CASE WHEN enabled THEN '2026-01-01' ELSE 'today' END)",
-		),
-		rejectTime(
-			"date conversion of coalesced value",
-			"one",
-			"SELECT date(coalesce('now', '2026-01-01'))",
-		),
+		rejectTime("date conversion of case result", "one",
+			"SELECT date(CASE WHEN enabled THEN 'now' ELSE '2026-01-01' END)"),
+		rejectTime("date conversion of case default", "one",
+			"SELECT date(CASE WHEN enabled THEN '2026-01-01' ELSE 'today' END)"),
+		rejectTime("date conversion of coalesced value", "one", "SELECT date(coalesce('now', '2026-01-01'))"),
 		{name: "custom temporal conversion", command: "one", sql: "SELECT audit.date('today')"},
 		{name: "custom temporal type", command: "one", sql: "SELECT 'now'::audit.date"},
 		{name: "custom now function", command: "one", sql: "SELECT audit.now()"},
@@ -145,31 +128,19 @@ func TestCheckerRules(t *testing.T) {
 		rejectNowParameter("sqlc at now", "one", "SELECT @now"),
 		{name: "semantic timestamp parameter", command: "one", sql: "SELECT sqlc.arg(observed_at)"},
 		{name: "quoted semantic timestamp parameter", command: "one", sql: "SELECT sqlc.arg('observed_at')"},
-		rejectApplicationTime(
-			"update database time from renamed application parameter",
-			"exec",
-			"UPDATE jobs SET completed_at = sqlc.arg(completed_at)::timestamptz WHERE id = sqlc.arg(id)",
-		),
-		rejectApplicationTime(
-			"update database time from positional parameter",
-			"exec",
-			"UPDATE jobs SET updated_at = $1::timestamptz WHERE id = $2",
-		),
+		rejectApplicationTime("update database time from renamed application parameter", "exec",
+			"UPDATE jobs SET completed_at = sqlc.arg(completed_at)::timestamptz WHERE id = sqlc.arg(id)"),
+		rejectApplicationTime("update database time from positional parameter", "exec",
+			"UPDATE jobs SET updated_at = $1::timestamptz WHERE id = $2"),
 		rejectApplicationTime(
 			"update database time from nullable application branch",
 			"exec",
 			"UPDATE jobs SET completed_at = coalesce(sqlc.narg(completed_at)::timestamptz, completed_at) WHERE id = sqlc.arg(id)",
 		),
-		rejectApplicationTime(
-			"insert database time from application parameter",
-			"exec",
-			"INSERT INTO jobs (id, created_at) VALUES (sqlc.arg(id), sqlc.arg(created_at)::timestamptz)",
-		),
-		rejectApplicationTime(
-			"insert select database time from application parameter",
-			"exec",
-			"INSERT INTO jobs (id, created_at) SELECT sqlc.arg(id), sqlc.arg(created_at)::timestamptz",
-		),
+		rejectApplicationTime("insert database time from application parameter", "exec",
+			"INSERT INTO jobs (id, created_at) VALUES (sqlc.arg(id), sqlc.arg(created_at)::timestamptz)"),
+		rejectApplicationTime("insert select database time from application parameter", "exec",
+			"INSERT INTO jobs (id, created_at) SELECT sqlc.arg(id), sqlc.arg(created_at)::timestamptz"),
 		rejectApplicationTime(
 			"upsert database time from application parameter",
 			"exec",
@@ -223,12 +194,7 @@ func TestCheckerRules(t *testing.T) {
 			sql: "WITH locked AS (SELECT id FROM jobs WHERE id = sqlc.arg(id) FOR UPDATE) " +
 				"UPDATE jobs SET state = 'done' FROM locked WHERE jobs.id = locked.id",
 		},
-		reject(
-			"update without predicate",
-			"exec",
-			"UPDATE users SET display_name = 'updated'",
-			ruleMutationPredicate,
-		),
+		reject("update without predicate", "exec", "UPDATE users SET display_name = 'updated'", ruleMutationPredicate),
 		reject("delete without predicate", "exec", "DELETE FROM users", ruleMutationPredicate),
 		{
 			name:    "update with predicate",
@@ -237,12 +203,7 @@ func TestCheckerRules(t *testing.T) {
 		},
 		{name: "delete with predicate", command: "exec", sql: "DELETE FROM users WHERE id = 1"},
 		reject("implicit insert columns", "exec", "INSERT INTO users VALUES (1)", ruleExplicitInsertColumns),
-		reject(
-			"implicit insert select columns",
-			"exec",
-			"INSERT INTO users SELECT 1",
-			ruleExplicitInsertColumns,
-		),
+		reject("implicit insert select columns", "exec", "INSERT INTO users SELECT 1", ruleExplicitInsertColumns),
 		{name: "default values", command: "exec", sql: "INSERT INTO users DEFAULT VALUES"},
 		{name: "explicit insert columns", command: "exec", sql: "INSERT INTO users (id) VALUES (1)"},
 		reject("comma join", "many", "SELECT first.id FROM first, second", ruleExplicitJoins),
@@ -254,91 +215,56 @@ func TestCheckerRules(t *testing.T) {
 			sql:     "SELECT first.id FROM first JOIN second ON second.id = first.id",
 		},
 		{name: "join using", command: "many", sql: "SELECT first.id FROM first JOIN second USING (id)"},
-		reject(
-			"unaliased relation function",
-			"many",
-			"SELECT json_each FROM json_each('{\"a\": 1}'::json)",
-			ruleExplicitDerivedAliases,
-		),
+		reject("unaliased relation function", "many", "SELECT json_each FROM json_each('{\"a\": 1}'::json)",
+			ruleExplicitDerivedAliases),
 		{
 			name:    "aliased record relation function",
 			command: "many",
 			sql:     "SELECT entry.key FROM json_each('{\"a\": 1}'::json) AS entry(key, value)",
 		},
-		reject(
-			"unaliased scalar relation function",
-			"many",
-			"SELECT generate_series FROM generate_series(1, 10)",
-			ruleExplicitDerivedAliases,
-		),
+		reject("unaliased scalar relation function", "many", "SELECT generate_series FROM generate_series(1, 10)",
+			ruleExplicitDerivedAliases),
 		{
 			name:    "aliased scalar relation function",
 			command: "many",
 			sql:     "SELECT series.value FROM generate_series(1, 10) AS series(value)",
 		},
-		reject(
-			"unaliased rows from",
-			"many",
-			"SELECT value FROM ROWS FROM (generate_series(1, 10))",
-			ruleExplicitDerivedAliases,
-		),
+		reject("unaliased rows from", "many", "SELECT value FROM ROWS FROM (generate_series(1, 10))",
+			ruleExplicitDerivedAliases),
 		{
 			name:    "aliased rows from",
 			command: "many",
 			sql:     "SELECT series.value FROM ROWS FROM (generate_series(1, 10)) AS series(value)",
 		},
-		reject(
-			"unaliased XML table",
-			"many",
+		reject("unaliased XML table", "many",
 			"SELECT id FROM XMLTABLE('/rows/row' PASSING '<rows><row id=\"1\"/></rows>' COLUMNS id int PATH '@id')",
-			ruleExplicitDerivedAliases,
-		),
+			ruleExplicitDerivedAliases),
 		{
 			name:    "aliased XML table",
 			command: "many",
 			sql: "SELECT rows.id FROM XMLTABLE('/rows/row' PASSING '<rows><row id=\"1\"/></rows>' " +
 				"COLUMNS id int PATH '@id') AS rows",
 		},
-		reject(
-			"unaliased JSON table",
-			"many",
+		reject("unaliased JSON table", "many",
 			"SELECT id FROM JSON_TABLE('{\"id\": 1}'::jsonb, '$' COLUMNS (id int PATH '$.id'))",
-			ruleExplicitDerivedAliases,
-		),
+			ruleExplicitDerivedAliases),
 		{
 			name:    "aliased JSON table",
 			command: "many",
 			sql: "SELECT rows.id FROM JSON_TABLE('{\"id\": 1}'::jsonb, '$' " +
 				"COLUMNS (id int PATH '$.id')) AS rows",
 		},
-		reject(
-			"unaliased derived subquery",
-			"one",
-			"SELECT value FROM (SELECT 1 AS value)",
-			ruleExplicitDerivedAliases,
-		),
+		reject("unaliased derived subquery", "one", "SELECT value FROM (SELECT 1 AS value)",
+			ruleExplicitDerivedAliases),
 		{
 			name:    "aliased derived subquery",
 			command: "one",
 			sql:     "SELECT derived.value FROM (SELECT 1 AS value) AS derived",
 		},
-		reject(
-			"unordered limited collection",
-			"many",
-			"SELECT id FROM users LIMIT 10",
-			ruleLimitedCollectionOrder,
-		),
-		{
-			name:    "ordered limited collection",
-			command: "many",
-			sql:     "SELECT id FROM users ORDER BY id LIMIT 10",
-		},
-		reject(
-			"unordered limited batch collection",
-			"batchmany",
-			"SELECT id FROM users WHERE org_id = ANY($1::uuid[]) LIMIT 10",
-			ruleLimitedCollectionOrder,
-		),
+		reject("unordered limited collection", "many", "SELECT id FROM users LIMIT 10", ruleLimitedCollectionOrder),
+		{name: "ordered limited collection", command: "many", sql: "SELECT id FROM users ORDER BY id LIMIT 10"},
+		reject("unordered limited batch collection", "batchmany",
+			"SELECT id FROM users WHERE org_id = ANY($1::uuid[]) LIMIT 10", ruleLimitedCollectionOrder),
 		{
 			name:    "ordered limited batch collection",
 			command: "batchmany",
@@ -350,12 +276,7 @@ func TestCheckerRules(t *testing.T) {
 			command: "many",
 			sql:     "SELECT id FROM users WHERE EXISTS (SELECT 1 FROM projects LIMIT 1)",
 		},
-		reject(
-			"offset pagination",
-			"many",
-			"SELECT id FROM users ORDER BY id OFFSET 10",
-			ruleNoOffsetPagination,
-		),
+		reject("offset pagination", "many", "SELECT id FROM users ORDER BY id OFFSET 10", ruleNoOffsetPagination),
 		reject("utility statement", "exec", "TRUNCATE users", ruleProductDMLOnly),
 		reject("select into", "exec", "SELECT id INTO archived_users FROM users", ruleProductDMLOnly),
 		{
@@ -403,87 +324,39 @@ func TestOffsetPaginationExemptionIsPerQuery(t *testing.T) {
 	}
 }
 
-func TestBlockQueryAnnotation(t *testing.T) {
-	issues := checkSource("fixture.sql", []byte("/* name: Unsafe :many */\nSELECT * FROM users;\n"))
-	if len(issues) != 1 || issues[0].Rule != ruleExplicitOutputColumns {
-		t.Fatalf("issues = %+v, want %s", issues, ruleExplicitOutputColumns)
-	}
-}
-
-func TestUnicodeQueryAnnotation(t *testing.T) {
-	issues := checkSource("fixture.sql", []byte("-- name: Caf\u00e9 :many\nSELECT id FROM users LIMIT 1;\n"))
-	if len(issues) != 1 || issues[0].Rule != ruleLimitedCollectionOrder {
-		t.Fatalf("issues = %+v, want %s", issues, ruleLimitedCollectionOrder)
-	}
-}
-
-func TestIndentedQueryAnnotationIsNotAnOwner(t *testing.T) {
-	issues := checkSource("fixture.sql", []byte("  -- name: Indented :one\nSELECT 1;\n"))
-	if len(issues) != 1 || issues[0].Rule != ruleNamedQueryRequired || issues[0].Line != 2 {
-		t.Fatalf("issues = %+v, want a line 2 %s violation", issues, ruleNamedQueryRequired)
-	}
-}
-
-func TestAnnotationTextInsideDollarStringCannotDisagreeWithSQLC(t *testing.T) {
-	issues := checkSource("fixture.sql", []byte("SELECT $$\n-- name: Fake :one\n$$;\n"))
-	if len(issues) != 1 || issues[0].Rule != ruleQueryOwnership || issues[0].Line != 2 {
-		t.Fatalf("issues = %+v, want a line 2 %s violation", issues, ruleQueryOwnership)
-	}
-}
-
-func TestNestedLeadingBlockComment(t *testing.T) {
-	source := []byte("/* outer\n  /* nested */\n*/\n-- name: Real :one\nSELECT 1;\n")
-	if issues := checkSource("fixture.sql", source); len(issues) != 0 {
-		t.Fatalf("issues = %+v, want none", issues)
-	}
-}
-
-func TestAnnotationTextInsideNamedQueryBodyDoesNotSplitOwnership(t *testing.T) {
-	source := []byte("-- name: Real :one\nSELECT $$\n-- name: Fake :one\n$$;\n")
-	if issues := checkSource("fixture.sql", source); len(issues) != 0 {
-		t.Fatalf("issues = %+v, want none", issues)
-	}
-}
-
-func TestCheckerInspectsSQLBeforeFirstAnnotation(t *testing.T) {
-	source := []byte("SELECT perform_some_work();\n-- name: Safe :many\nSELECT id FROM users;\n")
-	issues := checkSource("fixture.sql", source)
-	if len(issues) != 1 || issues[0].Rule != ruleNamedQueryRequired || issues[0].Line != 1 {
-		t.Fatalf("issues = %+v, want a line 1 %s violation", issues, ruleNamedQueryRequired)
-	}
-}
-
-func TestCheckerRejectsFileContainingOnlyUnnamedSQL(t *testing.T) {
-	issues := checkSource("fixture.sql", []byte("SELECT perform_some_work();\n"))
-	if len(issues) != 1 || issues[0].Rule != ruleNamedQueryRequired || issues[0].Line != 1 {
-		t.Fatalf("issues = %+v, want a line 1 %s violation", issues, ruleNamedQueryRequired)
-	}
-}
-
-func TestCheckerAllowsCommentOnlyPreamble(t *testing.T) {
-	issues := checkSource(
-		"fixture.sql",
-		[]byte("-- product query definitions\n\n-- name: Safe :one\nSELECT 1;\n"),
-	)
-	if len(issues) != 0 {
-		t.Fatalf("issues = %+v, want none", issues)
-	}
-}
-
-func TestParseErrorDiagnostic(t *testing.T) {
-	issues := checkSource("fixture.sql", []byte("-- name: Invalid :one\nSELEC 1;\n"))
-	if len(issues) != 1 || issues[0].Rule != ruleParseError || issues[0].Line != 2 || issues[0].Column < 1 {
-		t.Fatalf("issues = %+v, want an actionable line 2 %s violation", issues, ruleParseError)
-	}
-}
-
-func TestSecondStatementRequiresItsOwnQueryAnnotation(t *testing.T) {
-	source := []byte(
-		"-- name: Multiple :many\nSELECT id FROM users ORDER BY id LIMIT 1;\nSELECT id FROM users;\n",
-	)
-	issues := checkSource("fixture.sql", source)
-	if len(issues) != 1 || issues[0].Rule != ruleNamedQueryRequired || issues[0].Line != 3 || issues[0].Column != 1 {
-		t.Fatalf("issues = %+v, want a line 3:1 %s violation", issues, ruleNamedQueryRequired)
+func TestCheckSourceQueryOwnership(t *testing.T) {
+	for _, test := range []struct {
+		name, source, rule string
+		line, column       int
+	}{
+		{"block annotation", "/* name: Unsafe :many */\nSELECT * FROM users;\n", ruleExplicitOutputColumns, 0, 0},
+		{"unicode annotation", "-- name: Caf\u00e9 :many\nSELECT id FROM users LIMIT 1;\n", ruleLimitedCollectionOrder, 0, 0},
+		{"indented annotation is not an owner", "  -- name: Indented :one\nSELECT 1;\n", ruleNamedQueryRequired, 2, 0},
+		{"annotation inside dollar string", "SELECT $$\n-- name: Fake :one\n$$;\n", ruleQueryOwnership, 2, 0},
+		{"nested leading block comment", "/* outer\n  /* nested */\n*/\n-- name: Real :one\nSELECT 1;\n", "", 0, 0},
+		{"annotation inside named query body", "-- name: Real :one\nSELECT $$\n-- name: Fake :one\n$$;\n", "", 0, 0},
+		{"sql before first annotation",
+			"SELECT perform_some_work();\n-- name: Safe :many\nSELECT id FROM users;\n", ruleNamedQueryRequired, 1, 0},
+		{"only unnamed sql", "SELECT perform_some_work();\n", ruleNamedQueryRequired, 1, 0},
+		{"comment-only preamble", "-- product query definitions\n\n-- name: Safe :one\nSELECT 1;\n", "", 0, 0},
+		{"parse error", "-- name: Invalid :one\nSELEC 1;\n", ruleParseError, 2, 1},
+		{"second statement needs its own annotation",
+			"-- name: Multiple :many\nSELECT id FROM users ORDER BY id LIMIT 1;\nSELECT id FROM users;\n",
+			ruleNamedQueryRequired, 3, 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			issues := checkSource("fixture.sql", []byte(test.source))
+			if test.rule == "" {
+				if len(issues) != 0 {
+					t.Fatalf("issues = %+v, want none", issues)
+				}
+				return
+			}
+			if len(issues) != 1 || issues[0].Rule != test.rule ||
+				test.line != 0 && issues[0].Line != test.line || test.column != 0 && issues[0].Column != test.column {
+				t.Fatalf("issues = %+v, want a %d:%d %s violation", issues, test.line, test.column, test.rule)
+			}
+		})
 	}
 }
 
@@ -492,15 +365,7 @@ func TestProductionQueryCorpus(t *testing.T) {
 	if !ok {
 		t.Fatal("resolve test file path")
 	}
-	queryDirectory := filepath.Join(
-		filepath.Dir(filename),
-		"..",
-		"..",
-		"..",
-		"internal",
-		"storage",
-		"queries",
-	)
+	queryDirectory := filepath.Join(filepath.Dir(filename), "..", "..", "..", "internal", "storage", "queries")
 	issues, err := checkDirectory(queryDirectory)
 	if err != nil {
 		t.Fatal(err)

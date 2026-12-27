@@ -14,8 +14,10 @@ import (
 )
 
 func TestStateWorkIsInterpretedByItsIntegration(t *testing.T) {
+	t.Parallel()
 	for _, registered := range []bool{true, false} {
 		t.Run(fmt.Sprintf("registered=%t", registered), func(t *testing.T) {
+			t.Parallel()
 			f := newChoiceJourney(t, 1)
 			ctx := t.Context()
 			stateID := uuid.New()

@@ -15,6 +15,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/stretchr/testify/require"
 )
@@ -26,22 +27,15 @@ func TestNormalCompletionExposesContextUsage(t *testing.T) {
 		toolResponse bool
 		usage        modelenvelope.Usage
 	}{
-		{"text_with_usage", false, modelenvelope.Usage{InputTokens: 120, UncachedInputTokens: 120, OutputTokens: 30}},
-		{"tool_with_usage", true, modelenvelope.Usage{InputTokens: 120, UncachedInputTokens: 120, OutputTokens: 30}},
+		{"text_with_usage", false, modeltest.UncachedUsage(120, 30)},
+		{"tool_with_usage", true, modeltest.UncachedUsage(120, 30)},
 		{"tool_without_usage", true, modelenvelope.Usage{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
 			fixture, _, claim := newStartedNormalModelCallTestFixture(t, ctx, "context_usage_"+tc.name)
-			slug := modelProviderSlugForContext(
-				t,
-				ctx,
-				fixture.Store,
-				testProjectID,
-				fixture.AgentID,
-				claim.Context.ID,
-			)
+			slug := modelProviderSlugForContext(t, ctx, fixture.Store, testProjectID, fixture.AgentID, claim.Context.ID)
 
 			envelope := modelenvelope.ResponseEnvelope{
 				InputFingerprint: strings.Repeat("a", 64), RequestedProviderModelSlug: slug,
@@ -52,12 +46,7 @@ func TestNormalCompletionExposesContextUsage(t *testing.T) {
 					ID:         "usage-response",
 					Usage:      tc.usage,
 					StopReason: modelenvelope.StopReasonEndTurn,
-					Content: []modelenvelope.ResponsePart{
-						{
-							Type: modelenvelope.ResponsePartTypeText,
-							Text: "done",
-						},
-					},
+					Content:    []modelenvelope.ResponsePart{{Type: modelenvelope.ResponsePartTypeText, Text: "done"}},
 				},
 			}
 			if tc.toolResponse {
@@ -67,9 +56,7 @@ func TestNormalCompletionExposesContextUsage(t *testing.T) {
 						Type:           modelenvelope.ResponsePartTypeToolCall,
 						ProviderCallID: "usage-call",
 						ToolName:       "storage_read",
-						ToolInput: json.RawMessage(
-							`{"path":"/artifacts/invalid"}`,
-						),
+						ToolInput:      json.RawMessage(`{"path":"/artifacts/invalid"}`),
 					},
 				}
 			}
@@ -84,10 +71,7 @@ func TestNormalCompletionExposesContextUsage(t *testing.T) {
 							ModelCallContextID: claim.Context.ID,
 							ProviderResponse:   envelope,
 							ToolCallBindings: []executionstore.ToolCallBindingInput{
-								{
-									ProviderCallID: "usage-call",
-									Type:           toolcatalog.ToolTypeBuiltIn,
-								},
+								{ProviderCallID: "usage-call", Type: toolcatalog.ToolTypeBuiltIn},
 							},
 						},
 					)
@@ -115,27 +99,23 @@ func TestNormalCompletionExposesContextUsage(t *testing.T) {
 			eventID, toolIDs, err := complete()
 			require.NoError(t, err)
 			loadRecord := func() executionstore.ModelCallContextRecord {
-				record, found, err := fixture.Store.Execution().GetModelCallContext(
-					ctx,
-					testProjectID,
-					fixture.AgentID,
-					claim.Context.ID,
-				)
+				record, found, err := fixture.Store.Execution().GetModelCallContext(ctx, testProjectID, fixture.AgentID,
+					claim.Context.ID)
 				require.NoError(t, err)
 				require.True(t, found)
 				return record
 			}
 			record := loadRecord()
 			require.Equal(t, envelope.Normalized.Usage, record.Usage)
-			if tc.usage.InputTokens > 0 {
+			if tc.usage.InputTokens.Count > 0 {
 				require.Equal(t, envelope.InputFingerprint, record.InputFingerprint)
 			} else {
 				require.Empty(t, record.InputFingerprint)
 			}
 			replayed := envelope
 			replayed.InputFingerprint = strings.Repeat("b", 64)
-			replayed.Normalized.Usage.InputTokens += 7
-			replayed.Normalized.Usage.UncachedInputTokens += 7
+			replayed.Normalized.Usage.InputTokens.Count += 7
+			replayed.Normalized.Usage.UncachedInputTokens.Count += 7
 			original := envelope
 			envelope = replayed
 			replayEventID, replayToolIDs, err := complete()
@@ -176,7 +156,7 @@ func TestContextEventsExcludeFailedModelUsage(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
 			fixture, _, claim := newStartedNormalModelCallTestFixture(t, ctx, "failed_usage_"+name)
-			usage := modelenvelope.Usage{InputTokens: 120, UncachedInputTokens: 120, OutputTokens: 30}
+			usage := modeltest.UncachedUsage(120, 30)
 			if compaction {
 				claim = admissionHandoff(t, ctx, fixture, claim, claim.Context.InputEventSequence).CompactionCall
 				err := fixture.Store.Execution().RecordTerminalCompactionFailure(ctx,
@@ -197,9 +177,8 @@ func TestContextEventsExcludeFailedModelUsage(t *testing.T) {
 					})
 				require.NoError(t, err)
 			}
-			record, found, err := fixture.Store.Execution().GetModelCallContext(
-				ctx, testProjectID, fixture.AgentID, claim.Context.ID,
-			)
+			record, found, err := fixture.Store.Execution().GetModelCallContext(ctx, testProjectID, fixture.AgentID,
+				claim.Context.ID)
 			require.NoError(t, err)
 			require.True(t, found)
 			require.Equal(t, usage, record.Usage)
@@ -313,12 +292,8 @@ func TestCompactionExcerptProgressSharesTransientRetryBudget(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, snapshot.Selection.TurnContinuable)
 	require.Equal(t, replacement.CompactionCall.Context.ID, snapshot.Head.CompactionContextID)
-	retryCount, err := fixture.Store.Execution().CountModelCallRetries(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		replacement.CompactionCall.Context.ID,
-	)
+	retryCount, err := fixture.Store.Execution().CountModelCallRetries(ctx, testProjectID, fixture.AgentID,
+		replacement.CompactionCall.Context.ID)
 	require.NoError(t, err)
 	require.Equal(t, executionpolicy.MaxModelCallRetriesPerOperation, retryCount)
 	_, err = fixture.Store.Execution().RecordRetryableModelCallFailure(
@@ -387,17 +362,14 @@ SET state='failed', recovery_kind='retry', retry_at=statement_timestamp(),
 		require.NoError(t, err)
 		require.True(t, claim.Claimed)
 	}
-	retryCount, err := fixture.Store.Execution().CountModelCallRetries(
-		ctx, testProjectID, fixture.AgentID, claim.Context.ID,
-	)
+	retryCount, err := fixture.Store.Execution().CountModelCallRetries(ctx, testProjectID, fixture.AgentID,
+		claim.Context.ID)
 	require.NoError(t, err)
 	require.Equal(t, executionpolicy.MaxModelCallRetriesPerOperation+1, retryCount)
-	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx, testProjectID, fixture.AgentID, fixture.Lock.ID,
-	))
-	finished, found, err := fixture.Store.Execution().GetModelCallContext(
-		ctx, testProjectID, fixture.AgentID, claim.Context.ID,
-	)
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, testProjectID, fixture.AgentID,
+		fixture.Lock.ID))
+	finished, found, err := fixture.Store.Execution().GetModelCallContext(ctx, testProjectID, fixture.AgentID,
+		claim.Context.ID)
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, executionstore.ModelCallContextFailed, finished.State)

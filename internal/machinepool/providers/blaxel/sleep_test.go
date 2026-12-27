@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/daemonprotocol"
+	"github.com/stretchr/testify/require"
 )
 
 func TestManagedBootScriptWithAwakeProcess(t *testing.T) {
@@ -26,11 +27,8 @@ func TestManagedBootScriptWithAwakeProcess(t *testing.T) {
 		`"status"[[:space:]]*:[[:space:]]*"running"`,
 		`"keepAlive"[[:space:]]*:[[:space:]]*true`,
 	} {
-		if !strings.Contains(script, value) {
-			t.Fatalf("boot script does not contain %q:\n%s", value, script)
-		}
+		require.Contains(t, script, value, "boot script does not contain %q:\n%s", value, script)
 	}
-	if output, err := exec.Command("/bin/sh", "-n", "-c", script).CombinedOutput(); err != nil {
-		t.Fatalf("boot script syntax: %v: %s", err, output)
-	}
+	output, err := exec.Command("/bin/sh", "-n", "-c", script).CombinedOutput()
+	require.NoError(t, err, "boot script syntax %s", output)
 }

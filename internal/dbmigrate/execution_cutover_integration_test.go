@@ -4,7 +4,6 @@ package dbmigrate_test
 
 import (
 	"os"
-	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -100,14 +99,7 @@ func assertExecutionCutoverCatalog(t *testing.T, pool *pgxpool.Pool) {
 		require.NoError(t, rows.Scan(&kind, &name, &body))
 		for _, removed := range names {
 			require.NotEqual(t, removed, name, "%s", kind)
-			require.False(
-				t,
-				strings.Contains(body, removed),
-				"%s %s still references %s",
-				kind,
-				name,
-				removed,
-			)
+			require.NotContains(t, body, removed, "%s %s still references %s", kind, name, removed)
 		}
 	}
 	require.NoError(t, rows.Err())

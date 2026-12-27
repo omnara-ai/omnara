@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/omnara-ai/omnara/internal/executionpolicy"
+	"github.com/omnara-ai/omnara/internal/modelprice"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/notifications"
 	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution/internal/executiondb"
@@ -21,26 +22,29 @@ type transactionBeginner interface {
 }
 
 type AgentCell struct {
-	database     executiondb.DBTX
-	pool         transactionBeginner
-	publisher    notifications.PostCommitPublisher
-	retryBackoff func(int, string) time.Duration
+	database      executiondb.DBTX
+	pool          transactionBeginner
+	publisher     notifications.PostCommitPublisher
+	retryBackoff  func(int, string) time.Duration
+	costEstimator modelprice.Estimator
 }
 
 func NewCell(
 	pool *pgxpool.Pool,
 	publisher notifications.PostCommitPublisher,
 	retryBackoff func(int, string) time.Duration,
+	costEstimator modelprice.Estimator,
 ) *AgentCell {
 	if retryBackoff == nil {
 		retryBackoff = modelprotocol.RetryBackoff
 	}
 	database := executionPool{Pool: storeutil.WrapPool(pool), raw: pool}
 	return &AgentCell{
-		pool:         database,
-		database:     database,
-		publisher:    publisher,
-		retryBackoff: retryBackoff,
+		pool:          database,
+		database:      database,
+		publisher:     publisher,
+		retryBackoff:  retryBackoff,
+		costEstimator: costEstimator,
 	}
 }
 

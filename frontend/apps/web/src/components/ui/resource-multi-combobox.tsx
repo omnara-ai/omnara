@@ -1,3 +1,5 @@
+import { useState } from 'react'
+
 import {
   Combobox,
   ComboboxChip,
@@ -11,6 +13,7 @@ import {
   type ResourceComboboxConfig,
   useResourceComboboxRootProps,
 } from '@/components/ui/resource-combobox-core'
+import { isImeComposing } from '@/lib/ime-composition'
 
 export function createResourceMultiCombobox<TItem>(config: ResourceComboboxConfig<TItem>) {
   return function BoundResourceMultiCombobox({
@@ -26,11 +29,20 @@ export function createResourceMultiCombobox<TItem>(config: ResourceComboboxConfi
     emptyMessage = config.emptyMessage ?? 'No matching results.',
     disabled,
     action,
+    closeOnSelect = false,
   }: ResourceComboboxBaseProps<TItem> & {
     value: TItem[]
     onValueChange: (items: TItem[]) => void
+    closeOnSelect?: boolean
   }) {
-    const rootProps = useResourceComboboxRootProps(config, search, items, disabled)
+    const debouncing = search?.debouncing ?? false
+    const rootProps = useResourceComboboxRootProps(
+      config,
+      search,
+      debouncing ? [] : items,
+      disabled,
+    )
+    const [open, setOpen] = useState(false)
 
     return (
       <Combobox
@@ -38,8 +50,13 @@ export function createResourceMultiCombobox<TItem>(config: ResourceComboboxConfi
         id={id}
         required={required}
         multiple
+        open={open}
+        onOpenChange={setOpen}
         value={value}
-        onValueChange={onValueChange}
+        onValueChange={(items, details) => {
+          onValueChange(items)
+          if (closeOnSelect && details.reason === 'item-press') setOpen(false)
+        }}
       >
         <ComboboxChips>
           <ComboboxValue>
@@ -52,11 +69,19 @@ export function createResourceMultiCombobox<TItem>(config: ResourceComboboxConfi
               </ComboboxChip>
             ))}
           </ComboboxValue>
-          <ComboboxChipsInput aria-label={id ? undefined : placeholder} placeholder={placeholder} />
+          <ComboboxChipsInput
+            aria-label={id ? undefined : placeholder}
+            placeholder={placeholder}
+            onKeyDown={(event) => {
+              if (open && event.key === 'Enter' && !isImeComposing(event.nativeEvent)) {
+                event.preventDefault()
+              }
+            }}
+          />
         </ComboboxChips>
         <ResourceComboboxContent
           config={config}
-          pending={pending}
+          pending={pending || debouncing}
           emptyMessage={emptyMessage}
           query={query}
           action={action}

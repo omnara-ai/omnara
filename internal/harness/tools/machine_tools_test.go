@@ -2,7 +2,6 @@ package tools
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -33,9 +32,7 @@ func TestMachineToolInputValidation(t *testing.T) {
 		{Name: "list_machines", Input: json.RawMessage(`{"limit":1}`)},
 	}
 	for _, call := range valid {
-		if err := validateRegisteredToolInput(call.Name, call.Input); err != nil {
-			t.Fatalf("%s validation failed: %v", call.Name, err)
-		}
+		require.NoError(t, validateRegisteredToolInput(call.Name, call.Input), "%s validation failed", call.Name)
 	}
 	invalid := []struct {
 		name string
@@ -52,10 +49,7 @@ func TestMachineToolInputValidation(t *testing.T) {
 				Input: json.RawMessage(`{"machine_pool_id":"mpo_aaaaaaaaaaaaaaaaaaaaaaaaae","count":2}`),
 			},
 		},
-		{
-			name: "delete requires ID",
-			call: model.ToolCall{Name: "delete_machine", Input: json.RawMessage(`{}`)},
-		},
+		{name: "delete requires ID", call: model.ToolCall{Name: "delete_machine", Input: json.RawMessage(`{}`)}},
 		{
 			name: "inspect rejects null",
 			call: model.ToolCall{Name: "inspect_machine", Input: json.RawMessage(`{"machine_id":null}`)},
@@ -91,9 +85,7 @@ func TestMachineToolInputValidation(t *testing.T) {
 	}
 	for _, tc := range invalid {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := validateRegisteredToolInput(tc.call.Name, tc.call.Input); err == nil {
-				t.Fatal("invalid input was accepted")
-			}
+			require.Error(t, validateRegisteredToolInput(tc.call.Name, tc.call.Input), "invalid input was accepted")
 		})
 	}
 }
@@ -147,17 +139,12 @@ func TestSelectCreateMachinePool(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := selectPoolForMachineCreate(tc.sources, tc.input)
 			if tc.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-					t.Fatalf("error = %v, want containing %q", err, tc.wantErr)
-				}
+				require.Error(t, err, "error")
+				require.Contains(t, err.Error(), tc.wantErr, "error")
 				return
 			}
-			if err != nil {
-				t.Fatalf("select create machine pool: %v", err)
-			}
-			if got.MachinePoolID != tc.want {
-				t.Fatalf("selected pool = %q, want %q", got.MachinePoolID, tc.want)
-			}
+			require.NoError(t, err, "select create machine pool")
+			require.Equal(t, tc.want, got.MachinePoolID, "selected pool")
 		})
 	}
 }
@@ -202,10 +189,7 @@ func TestSelectCreateMachinePoolValidatesOverrides(t *testing.T) {
 	for _, test := range []struct {
 		input createMachineRequest
 		field string
-	}{
-		{createMachineRequest{CPU: new(2)}, "cpu"},
-		{createMachineRequest{MemoryMB: new(2048)}, "memory_mb"},
-	} {
+	}{{createMachineRequest{CPU: new(2)}, "cpu"}, {createMachineRequest{MemoryMB: new(2048)}, "memory_mb"}} {
 		t.Run("unsupported "+test.field, func(t *testing.T) {
 			_, err := selectPoolForMachineCreate([]executionstore.MachinePoolSourceRecord{{}}, test.input)
 			require.ErrorContains(t, err, "does not support "+test.field+" overrides")
@@ -221,9 +205,8 @@ func TestCreateMachineApprovalPinsPoolID(t *testing.T) {
 	require.True(t, ok)
 	approvedInput, err := machineCreateAuthorizationInput(poolID, createMachineRequest{})
 	require.NoError(t, err)
-	request, err := permissionChallenge(
-		call, permissionModeContext{descriptor: descriptor, selection: selection}, approvedInput,
-	)
+	request, err := permissionChallenge(call, permissionModeContext{descriptor: descriptor, selection: selection},
+		approvedInput)
 	require.NoError(t, err)
 	requestJSON, err := json.Marshal(request)
 	require.NoError(t, err)
@@ -266,17 +249,11 @@ func TestSelectOnlyMachine(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := selectOnlyMachine(tc.machines)
 			if tc.wantErr != nil {
-				if !errors.Is(err, tc.wantErr) {
-					t.Fatalf("error = %v, want %v", err, tc.wantErr)
-				}
+				require.ErrorIs(t, err, tc.wantErr, "error = %v, want %v", err, tc.wantErr)
 				return
 			}
-			if err != nil {
-				t.Fatalf("select inspect machine: %v", err)
-			}
-			if got.Binding.MachineID != tc.want {
-				t.Fatalf("selected machine_id = %q, want %q", got.Binding.MachineID, tc.want)
-			}
+			require.NoError(t, err, "select inspect machine")
+			require.Equal(t, tc.want, got.Binding.MachineID, "selected machine_id")
 		})
 	}
 }
@@ -298,20 +275,14 @@ func TestMachineObservationIncludesMachinePoolIdentity(t *testing.T) {
 		MachinePoolName: "Build Pool",
 	}
 	got, err := machineObservation(record)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if got.MachineID != machinePublicIDForTest(t, record.Machine.ID) ||
 		got.SourceKind != "pool" || got.BindingKind != "pool" || got.DisplayName != "Build machine" {
 		t.Fatalf("pool observation identity = %+v", got)
 	}
-	if got.MachinePoolID != poolPublicIDForTest(t, record.Machine.MachinePoolID) || got.MachinePoolName != "Build Pool" {
-		t.Fatalf("machine pool identity = (%q, %q), want (%q, %q)",
-			got.MachinePoolID, got.MachinePoolName, poolPublicIDForTest(t, record.Machine.MachinePoolID), "Build Pool")
-	}
-	if got.Cwd != machineCwd {
-		t.Fatalf("cwd = %q, want %s", got.Cwd, machineCwd)
-	}
+	require.Equal(t, poolPublicIDForTest(t, record.Machine.MachinePoolID), got.MachinePoolID, "machine pool identity")
+	require.Equal(t, "Build Pool", got.MachinePoolName, "machine pool identity")
+	require.Equal(t, machineCwd, got.Cwd, "cwd")
 }
 
 func TestAgentMachineObservationIdentifiesBYOBinding(t *testing.T) {
@@ -326,20 +297,15 @@ func TestAgentMachineObservationIdentifiesBYOBinding(t *testing.T) {
 		Executable:      true,
 	}
 	got, err := agentMachineObservation(record)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if got.MachineID != machinePublicIDForTest(t, record.MachineID) ||
 		got.SourceKind != "byo" || got.BindingKind != "explicit" || got.DisplayName != "Developer laptop" {
 		t.Fatalf("BYO observation identity = %+v", got)
 	}
 	encoded, err := json.Marshal(got)
-	if err != nil {
-		t.Fatalf("marshal BYO observation: %v", err)
-	}
-	if strings.Contains(string(encoded), "machine_pool_name") {
-		t.Fatalf("BYO observation = %s, want machine_pool_name omitted", encoded)
-	}
+	require.NoError(t, err, "marshal BYO observation")
+	require.NotContains(t, string(encoded), "machine_pool_name",
+		"BYO observation = %s, want machine_pool_name omitted", encoded)
 }
 
 func TestAgentMachineObservationRedactsMachineWithoutProjectGrant(t *testing.T) {
@@ -364,17 +330,11 @@ func TestAgentMachineObservationRedactsMachineWithoutProjectGrant(t *testing.T) 
 		FailureReport:          json.RawMessage(`{"stage":"daemon_install"}`),
 	}
 	inspection, err := agentMachineInspection(record)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	encoded, err := json.Marshal(inspection)
-	if err != nil {
-		t.Fatalf("marshal ungranted machine observation: %v", err)
-	}
+	require.NoError(t, err, "marshal ungranted machine observation")
 	var got map[string]any
-	if err := json.Unmarshal(encoded, &got); err != nil {
-		t.Fatalf("decode ungranted machine observation: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(encoded, &got), "decode ungranted machine observation")
 	if got["project_grant_missing"] != true || got["executable"] != false {
 		t.Fatalf("ungranted machine observation = %s", encoded)
 	}
@@ -388,9 +348,8 @@ func TestAgentMachineObservationRedactsMachineWithoutProjectGrant(t *testing.T) 
 		"cpu",
 		"memory_mb",
 	} {
-		if _, ok := got[field]; ok {
-			t.Fatalf("ungranted machine observation exposed %s: %s", field, encoded)
-		}
+		_, ok := got[field]
+		require.False(t, ok, "ungranted machine observation exposed %s: %s", field, encoded)
 	}
 	for _, field := range []string{
 		"lifecycle_state",
@@ -412,35 +371,23 @@ func TestMachineInspectionIncludesFailureReport(t *testing.T) {
 		FailureReport: failure,
 	}
 	inspection, err := agentMachineInspection(record)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	inspected, err := json.Marshal(inspection)
-	if err != nil {
-		t.Fatalf("marshal machine inspection: %v", err)
-	}
-	if !strings.Contains(string(inspected), `"failure_report":`+string(failure)) {
-		t.Fatalf("machine inspection = %s, want failure report", inspected)
-	}
+	require.NoError(t, err, "marshal machine inspection")
+	require.Contains(t, string(inspected), `"failure_report":`+string(failure),
+		"machine inspection = %s, want failure report", inspected)
 	observation, err := agentMachineObservation(record)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	listed, err := json.Marshal(observation)
-	if err != nil {
-		t.Fatalf("marshal machine observation: %v", err)
-	}
-	if strings.Contains(string(listed), "failure_report") {
-		t.Fatalf("machine list observation = %s, want failure report omitted", listed)
-	}
+	require.NoError(t, err, "marshal machine observation")
+	require.NotContains(t, string(listed), "failure_report",
+		"machine list observation = %s, want failure report omitted", listed)
 }
 
 func machinePublicIDForTest(t *testing.T, id uuid.UUID) string {
 	t.Helper()
 	value, err := publicid.Encode(publicid.KindMachine, id)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return value
 }
 
@@ -460,9 +407,7 @@ func TestMachineToolsValidatePublicMachineIDs(t *testing.T) {
 			} {
 				input := json.RawMessage(fmt.Sprintf(tc.input, "machine_id", value))
 				err := validateRegisteredToolInput(tc.name, input)
-				if (err == nil) != (value == publicID) {
-					t.Fatalf("machine_id %q: unexpected validation result: %v", value, err)
-				}
+				require.Equal(t, value == publicID, err == nil, "machine_id %q: unexpected validation result: %v", value, err)
 			}
 		})
 	}
@@ -631,13 +576,9 @@ func TestMachineListPageSizeBoundary(t *testing.T) {
 				Machines:     []machineObservationPayload{machineObservationForPaginationTest(t, machines[0])},
 				OffsetPage:   listing.ContinueAt(1, true),
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			parts, err := content.contentParts()
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			machines[0].Description = strings.Repeat("x", executionstore.ToolResultInlineBudgetBytes-len(parts)+delta)
 			if delta <= 0 {
 				page := machineListPageForTest(t, machines, nil, 0, 50)
@@ -647,13 +588,9 @@ func TestMachineListPageSizeBoundary(t *testing.T) {
 				}
 			} else {
 				result, err := machineListPage(machines, nil, 0, 50)
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				failure, ok := result.(failTransaction)
-				if !ok {
-					t.Fatalf("oversized entry returned %T", result)
-				}
+				require.True(t, ok, "oversized entry returned %T", result)
 				parts, err := failure.content.contentParts()
 				if err != nil || len(parts) > executionstore.ToolResultInlineBudgetBytes ||
 					!strings.Contains(string(parts), "machine_details_too_large") ||
@@ -696,18 +633,13 @@ func TestMachineListPageEncodedEntriesBoundary(t *testing.T) {
 				},
 				OffsetPage: listing.ContinueAt(total, true),
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			parts, err := content.contentParts()
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			machines[1].Description += strings.Repeat("x", executionstore.ToolResultInlineBudgetBytes-len(parts))
 			page := machineListPageForTest(t, machines, pools, 0, 50)
-			if len(page.Machines) != 2 || page.HasMore != (count > 2) {
-				t.Fatalf("exact-size page: machines=%d has_more=%t", len(page.Machines), page.HasMore)
-			}
+			require.Len(t, page.Machines, 2, "exact-size page")
+			require.Equal(t, count > 2, page.HasMore, "exact-size page")
 			if count > 2 && (page.NextOffset == nil || *page.NextOffset != 3) {
 				t.Fatalf("exact-size page next_offset=%v, want 3", page.NextOffset)
 			}
@@ -729,21 +661,14 @@ func machineListPageForTest(
 ) machineListResult {
 	t.Helper()
 	result, err := machineListPage(machines, pools, offset, limit)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	completed, ok := result.(completeTransaction)
-	if !ok {
-		t.Fatalf("page returned %T", result)
-	}
+	require.True(t, ok, "page returned %T", result)
 	parts, err := completed.content.contentParts()
-	if err != nil || len(parts) > executionstore.ToolResultInlineBudgetBytes {
-		t.Fatalf("page size=%d, error=%v", len(parts), err)
-	}
+	require.NoError(t, err, "page size")
+	require.LessOrEqual(t, len(parts), executionstore.ToolResultInlineBudgetBytes, "page size")
 	var blocks []struct{ Value machineListResult }
-	if err := json.Unmarshal(parts, &blocks); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, json.Unmarshal(parts, &blocks))
 	return blocks[0].Value
 }
 
@@ -753,9 +678,7 @@ func machineObservationForPaginationTest(
 ) machineObservationPayload {
 	t.Helper()
 	observation, err := agentMachineObservation(machine)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return observation
 }
 

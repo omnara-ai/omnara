@@ -3,7 +3,6 @@
 package localstore
 
 import (
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,9 +40,7 @@ func TestLockCanBeAdoptedAcrossExec(t *testing.T) {
 			if contender != nil {
 				_ = contender.Release()
 			}
-			if !errors.Is(err, ErrLockHeld) {
-				t.Fatalf("competing lock error = %v, want ErrLockHeld", err)
-			}
+			require.ErrorIs(t, err, ErrLockHeld, "competing lock error = %v, want ErrLockHeld", err)
 		default:
 			t.Fatalf("unknown exec test stage %q", stage)
 		}
@@ -53,7 +50,6 @@ func TestLockCanBeAdoptedAcrossExec(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "daemon.lock")
 	cmd := exec.Command(os.Args[0], "-test.run=^TestLockCanBeAdoptedAcrossExec$")
 	cmd.Env = append(os.Environ(), stageEnv+"=prepare", pathEnv+"="+path)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("lock exec helper: %v: %s", err, output)
-	}
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, "lock exec helper %s", output)
 }

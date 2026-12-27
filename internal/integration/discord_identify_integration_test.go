@@ -26,13 +26,8 @@ func TestDiscordIdentifyPermitCoordinatesWorkersAndDoesNotResetBudget(t *testing
 			if i%2 == 1 {
 				bucket = "b"
 			}
-			wait, err := redis.EvalInt(
-				t.Context(),
-				discordIdentifyPermitScript,
-				[]string{prefix + "budget", prefix + bucket},
-				4,
-				60000,
-			)
+			wait, err := redis.EvalInt(t.Context(), discordIdentifyPermitScript,
+				[]string{prefix + "budget", prefix + bucket}, 4, 60000)
 			if err != nil {
 				failures <- err
 				return
@@ -52,28 +47,15 @@ func TestDiscordIdentifyPermitCoordinatesWorkersAndDoesNotResetBudget(t *testing
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, "2", string(remaining))
-	_, err = redis.EvalInt(
-		t.Context(),
-		`redis.call('DEL',KEYS[1],KEYS[2]);return 0`,
-		[]string{prefix + "a", prefix + "b"},
-	)
+	_, err = redis.EvalInt(t.Context(), `redis.call('DEL',KEYS[1],KEYS[2]);return 0`,
+		[]string{prefix + "a", prefix + "b"})
 	require.NoError(t, err)
-	wait, err := redis.EvalInt(
-		t.Context(),
-		discordIdentifyPermitScript,
-		[]string{prefix + "budget", prefix + "a"},
-		4,
-		60000,
-	)
+	wait, err := redis.EvalInt(t.Context(), discordIdentifyPermitScript, []string{prefix + "budget", prefix + "a"}, 4,
+		60000)
 	require.NoError(t, err)
 	require.Zero(t, wait)
-	wait, err = redis.EvalInt(
-		t.Context(),
-		discordIdentifyPermitScript,
-		[]string{prefix + "budget", prefix + "b"},
-		4,
-		60000,
-	)
+	wait, err = redis.EvalInt(t.Context(), discordIdentifyPermitScript, []string{prefix + "budget", prefix + "b"}, 4,
+		60000)
 	require.NoError(t, err)
 	require.Positive(t, wait)
 	remaining, _, err = redis.GetBytes(t.Context(), prefix+"budget")
@@ -81,22 +63,12 @@ func TestDiscordIdentifyPermitCoordinatesWorkersAndDoesNotResetBudget(t *testing
 	require.Equal(t, "1", string(remaining), "never consume the final provider start")
 	_, err = redis.EvalInt(t.Context(), `redis.call('DEL',KEYS[1]);return 0`, []string{prefix + "budget"})
 	require.NoError(t, err)
-	wait, err = redis.EvalInt(
-		t.Context(),
-		discordIdentifyPermitScript,
-		[]string{prefix + "budget", prefix + "b"},
-		0,
-		60000,
-	)
+	wait, err = redis.EvalInt(t.Context(), discordIdentifyPermitScript, []string{prefix + "budget", prefix + "b"}, 0,
+		60000)
 	require.NoError(t, err)
 	require.Positive(t, wait)
-	wait, err = redis.EvalInt(
-		t.Context(),
-		discordIdentifyPermitScript,
-		[]string{prefix + "fresh", prefix + "fresh-bucket"},
-		1000,
-		0,
-	)
+	wait, err = redis.EvalInt(t.Context(), discordIdentifyPermitScript,
+		[]string{prefix + "fresh", prefix + "fresh-bucket"}, 1000, 0)
 	require.NoError(t, err)
 	require.Zero(t, wait)
 	ttl, err := redis.EvalInt(t.Context(), `return redis.call('PTTL',KEYS[1])`, []string{prefix + "fresh"})

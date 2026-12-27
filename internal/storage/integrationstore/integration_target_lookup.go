@@ -59,14 +59,6 @@ func (s *Store) GetAgentIntegrationLaunchOwner(
 	return integrationTargetRecordFromGetSQLC(dbsqlc.GetIntegrationTargetRow(rows[0])), true, nil
 }
 
-func (s *Store) GetIntegrationTargetTx(
-	ctx context.Context,
-	tx dbsqlc.DBTX,
-	projectID, id uuid.UUID,
-) (IntegrationTargetRecord, error) {
-	return getIntegrationTarget(ctx, dbsqlc.New(tx), projectID, id)
-}
-
 func getIntegrationTarget(
 	ctx context.Context,
 	q *dbsqlc.Queries,

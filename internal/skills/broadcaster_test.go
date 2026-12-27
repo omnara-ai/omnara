@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,6 +13,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/daemonprotocol"
 	"github.com/omnara-ai/omnara/internal/notifications"
 	"github.com/omnara-ai/omnara/internal/publicid"
+	"github.com/stretchr/testify/require"
 )
 
 type fakeInbox struct {
@@ -145,15 +145,10 @@ var testDownloadSigningKey = []byte("0123456789abcdef0123456789abcdef")
 
 func newTestBroadcaster(t *testing.T, inbox *fakeInbox, bus *fakeReplyBus) *Broadcaster {
 	t.Helper()
-	b, err := NewBroadcaster(
-		inbox,
-		bus,
+	b, err := NewBroadcaster(inbox, bus,
 		machineWakerFunc(func(context.Context, uuid.UUID, uuid.UUID) (bool, error) { return true, nil }),
-		testDownloadSigningKey,
-	)
-	if err != nil {
-		t.Fatalf("new broadcaster: %v", err)
-	}
+		testDownloadSigningKey)
+	require.NoError(t, err, "new broadcaster")
 	return b
 }
 
@@ -186,31 +181,15 @@ func TestBroadcastAndAwaitRetriesWakeAcrossSleepTransition(t *testing.T) {
 		}),
 		testDownloadSigningKey,
 	)
-	if err != nil {
-		t.Fatalf("new broadcaster: %v", err)
-	}
+	require.NoError(t, err, "new broadcaster")
 	broadcaster.publishRetryInitial = time.Millisecond
-	outcomes, err := broadcaster.BroadcastAndAwait(
-		context.Background(),
-		"skl_test",
-		"skr_test",
-		testArchiveDigest,
-		[]BroadcastTarget{{
-			OrgID:     orgID,
-			MachineID: machineID,
-		}},
-		time.Second,
-	)
-	if err != nil {
-		t.Fatalf("broadcast: %v", err)
-	}
-	if len(outcomes) != 1 || !outcomes[0].IsReady() {
-		t.Fatalf("outcomes = %+v, want ready", outcomes)
-	}
+	outcomes, err := broadcaster.BroadcastAndAwait(context.Background(), "skl_test", "skr_test", testArchiveDigest,
+		[]BroadcastTarget{{OrgID: orgID, MachineID: machineID}}, time.Second)
+	require.NoError(t, err, "broadcast")
+	require.Len(t, outcomes, 1, "outcomes")
+	require.True(t, outcomes[0].IsReady(), "outcomes")
 	publishAttempts := inbox.snapshotAttempts()
-	if len(publishAttempts) != 3 {
-		t.Fatalf("publish attempts = %d, want 3", len(publishAttempts))
-	}
+	require.Equal(t, 3, len(publishAttempts), "publish attempts")
 	for range 2 {
 		select {
 		case wakeCall := <-wakeCalls:
@@ -226,9 +205,8 @@ func TestBroadcastAndAwaitRetriesWakeAcrossSleepTransition(t *testing.T) {
 	if firstOffer.RequestID != secondOffer.RequestID || firstOffer.DownloadToken != secondOffer.DownloadToken {
 		t.Fatalf("retried offer changed identity: first=%+v second=%+v", firstOffer, secondOffer)
 	}
-	if publishAttempts[0].replyChannel != publishAttempts[1].replyChannel {
-		t.Fatalf("retried offer changed reply channel")
-	}
+	require.Equal(t, publishAttempts[1].replyChannel, publishAttempts[0].replyChannel,
+		"retried offer changed reply channel")
 }
 
 func TestBroadcastAndAwaitDoesNotRetryOfflineTargetWithoutWake(t *testing.T) {
@@ -244,51 +222,24 @@ func TestBroadcastAndAwaitDoesNotRetryOfflineTargetWithoutWake(t *testing.T) {
 		}),
 		testDownloadSigningKey,
 	)
-	if err != nil {
-		t.Fatalf("new broadcaster: %v", err)
-	}
-	outcomes, err := broadcaster.BroadcastAndAwait(
-		context.Background(),
-		"skl_test",
-		"skr_test",
-		testArchiveDigest,
-		[]BroadcastTarget{{OrgID: uuid.New(), MachineID: uuid.New()}},
-		time.Second,
-	)
-	if err != nil {
-		t.Fatalf("broadcast: %v", err)
-	}
-	if len(outcomes) != 1 || outcomes[0].State != BroadcastStateOffline {
-		t.Fatalf("outcomes = %+v, want offline", outcomes)
-	}
-	if attempts := inbox.snapshotAttempts(); len(attempts) != 1 {
-		t.Fatalf("publish attempts = %d, want 1", len(attempts))
-	}
-	if got := wakeCalls.Load(); got != 1 {
-		t.Fatalf("wake calls = %d, want 1", got)
-	}
+	require.NoError(t, err, "new broadcaster")
+	outcomes, err := broadcaster.BroadcastAndAwait(context.Background(), "skl_test", "skr_test", testArchiveDigest,
+		[]BroadcastTarget{{OrgID: uuid.New(), MachineID: uuid.New()}}, time.Second)
+	require.NoError(t, err, "broadcast")
+	require.Len(t, outcomes, 1, "outcomes")
+	require.Equal(t, BroadcastStateOffline, outcomes[0].State, "outcomes")
+	require.Len(t, inbox.snapshotAttempts(), 1, "publish attempts")
+	require.Equal(t, int64(1), wakeCalls.Load(), "wake calls")
 }
 
 func TestBroadcastAndAwaitEmptyTargetsDoesNotPublish(t *testing.T) {
 	inbox := &fakeInbox{}
 	bus := newFakeReplyBus()
-	outcomes, err := newTestBroadcaster(t, inbox, bus).BroadcastAndAwait(
-		context.Background(),
-		"skl_test",
-		"skr_test",
-		testArchiveDigest,
-		nil,
-		time.Second,
-	)
-	if err != nil {
-		t.Fatalf("broadcast: %v", err)
-	}
-	if outcomes != nil {
-		t.Fatalf("outcomes = %+v, want nil", outcomes)
-	}
-	if attempts := inbox.snapshotAttempts(); len(attempts) != 0 {
-		t.Fatalf("publish attempts = %d, want 0", len(attempts))
-	}
+	outcomes, err := newTestBroadcaster(t, inbox, bus).BroadcastAndAwait(context.Background(), "skl_test", "skr_test",
+		testArchiveDigest, nil, time.Second)
+	require.NoError(t, err, "broadcast")
+	require.Nil(t, outcomes, "outcomes")
+	require.Len(t, inbox.snapshotAttempts(), 0, "publish attempts")
 }
 
 func TestPublishUntilOnlineRetriesUntilContextDone(t *testing.T) {
@@ -305,19 +256,11 @@ func TestPublishUntilOnlineRetriesUntilContextDone(t *testing.T) {
 	broadcaster := newTestBroadcaster(t, inbox, newFakeReplyBus())
 	broadcaster.publishRetryInitial = time.Nanosecond
 
-	err := broadcaster.publishUntilOnline(
-		ctx,
-		BroadcastTarget{OrgID: uuid.New(), MachineID: uuid.New()},
-		json.RawMessage(`{"type":"skill_offer","payload":{}}`),
-		"omnara:skillreply:test",
-	)
+	err := broadcaster.publishUntilOnline(ctx, BroadcastTarget{OrgID: uuid.New(), MachineID: uuid.New()},
+		json.RawMessage(`{"type":"skill_offer","payload":{}}`), "omnara:skillreply:test")
 
-	if !errors.Is(err, notifications.ErrDaemonOffline) {
-		t.Fatalf("error = %v, want daemon offline", err)
-	}
-	if got := attempts.Load(); got != 6 {
-		t.Fatalf("publish attempts = %d, want 6", got)
-	}
+	require.ErrorIs(t, err, notifications.ErrDaemonOffline, "error = %v, want daemon offline", err)
+	require.Equal(t, int64(6), attempts.Load(), "publish attempts")
 }
 
 func TestPublishUntilOnlineContextErrorIsNotTransport(t *testing.T) {
@@ -330,16 +273,10 @@ func TestPublishUntilOnlineContextErrorIsNotTransport(t *testing.T) {
 	broadcaster := newTestBroadcaster(t, inbox, newFakeReplyBus())
 	broadcaster.publishRetryInitial = time.Millisecond
 
-	err := broadcaster.publishUntilOnline(
-		ctx,
-		BroadcastTarget{OrgID: uuid.New(), MachineID: uuid.New()},
-		json.RawMessage(`{"type":"skill_offer","payload":{}}`),
-		"omnara:skillreply:test",
-	)
+	err := broadcaster.publishUntilOnline(ctx, BroadcastTarget{OrgID: uuid.New(), MachineID: uuid.New()},
+		json.RawMessage(`{"type":"skill_offer","payload":{}}`), "omnara:skillreply:test")
 
-	if !errors.Is(err, notifications.ErrDaemonOffline) {
-		t.Fatalf("error = %v, want daemon offline", err)
-	}
+	require.ErrorIs(t, err, notifications.ErrDaemonOffline, "error = %v, want daemon offline", err)
 }
 
 func TestBroadcastAndAwaitHappyPathMatchesReportsToTargets(t *testing.T) {
@@ -355,61 +292,27 @@ func TestBroadcastAndAwaitHappyPathMatchesReportsToTargets(t *testing.T) {
 			State:     daemonprotocol.SkillStateReady,
 		}))
 	}
-	outcomes, err := newTestBroadcaster(t, inbox, bus).BroadcastAndAwait(
-		context.Background(),
-		"skl_test",
-		"skr_test",
-		testArchiveDigest,
-		[]BroadcastTarget{
-			{OrgID: orgID, MachineID: machineA},
-			{OrgID: orgID, MachineID: machineB},
-		},
-		2*time.Second,
-	)
-	if err != nil {
-		t.Fatalf("broadcast: %v", err)
-	}
-	if len(outcomes) != 2 {
-		t.Fatalf("expected 2 outcomes, got %d", len(outcomes))
-	}
-	if !outcomes[0].IsReady() || !outcomes[1].IsReady() {
-		t.Fatalf("expected ready outcomes, got %+v", outcomes)
-	}
+	outcomes, err := newTestBroadcaster(t, inbox, bus).BroadcastAndAwait(context.Background(), "skl_test", "skr_test",
+		testArchiveDigest, []BroadcastTarget{{OrgID: orgID, MachineID: machineA}, {OrgID: orgID, MachineID: machineB}},
+		2*time.Second)
+	require.NoError(t, err, "broadcast")
+	require.Equal(t, 2, len(outcomes), "expected 2 outcomes")
+	require.True(t, outcomes[0].IsReady(), "expected ready outcomes, got %+v", outcomes)
+	require.True(t, outcomes[1].IsReady(), "expected ready outcomes, got %+v", outcomes)
 	pubs := inbox.snapshot()
-	if len(pubs) != 2 {
-		t.Fatalf("expected 2 publishes, got %d", len(pubs))
-	}
-	if pubs[0].msg.SkillOffer.RevisionID != "skr_test" || pubs[1].msg.SkillOffer.RevisionID != "skr_test" {
-		t.Fatalf("offers must carry the revision public id: %+v", pubs)
-	}
-	if pubs[0].msg.SkillOffer.DownloadToken == pubs[1].msg.SkillOffer.DownloadToken {
-		t.Fatal("offers for different machines must have distinct download capabilities")
-	}
+	require.Equal(t, 2, len(pubs), "expected 2 publishes")
+	require.Equal(t, "skr_test", pubs[0].msg.SkillOffer.RevisionID, "offers must carry the revision public id: %+v", pubs)
+	require.Equal(t, "skr_test", pubs[1].msg.SkillOffer.RevisionID, "offers must carry the revision public id: %+v", pubs)
+	require.NotEqual(t, pubs[1].msg.SkillOffer.DownloadToken, pubs[0].msg.SkillOffer.DownloadToken,
+		"offers for different machines must have distinct download capabilities")
 	for _, pub := range pubs {
 		machineID, err := publicid.Encode(publicid.KindMachine, pub.machineID)
-		if err != nil {
-			t.Fatalf("encode machine id: %v", err)
-		}
+		require.NoError(t, err, "encode machine id")
 		offer := pub.msg.SkillOffer
-		if err := VerifyDownloadToken(
-			testDownloadSigningKey,
-			offer.DownloadToken,
-			offer.SkillID,
-			offer.RevisionID,
-			machineID,
-			offer.DownloadExpiresAt,
-			time.Now(),
-		); err != nil {
-			t.Fatalf("verify machine-bound offer: %v", err)
-		}
+		require.NoError(t, VerifyDownloadToken(testDownloadSigningKey, offer.DownloadToken, offer.SkillID,
+			offer.RevisionID, machineID, offer.DownloadExpiresAt, time.Now()), "verify machine-bound offer")
 	}
-	if pubs[0].replyChannel != pubs[1].replyChannel {
-		t.Fatalf(
-			"publishes should share the per-invocation reply channel, got %q vs %q",
-			pubs[0].replyChannel,
-			pubs[1].replyChannel,
-		)
-	}
+	require.Equal(t, pubs[1].replyChannel, pubs[0].replyChannel, "publishes should share the per-invocation reply channel")
 }
 
 func TestBroadcastAndAwaitPartialTimeoutFoldsUnreporters(t *testing.T) {
@@ -427,38 +330,23 @@ func TestBroadcastAndAwaitPartialTimeoutFoldsUnreporters(t *testing.T) {
 			}))
 		}
 	}
-	outcomes, err := newTestBroadcaster(t, inbox, bus).BroadcastAndAwait(
-		context.Background(),
-		"skl_test",
-		"skr_test",
-		testArchiveDigest,
-		[]BroadcastTarget{
-			{OrgID: orgID, MachineID: machineA},
-			{OrgID: orgID, MachineID: machineB},
-		},
-		120*time.Millisecond,
-	)
-	if err != nil {
-		t.Fatalf("broadcast: %v", err)
-	}
+	outcomes, err := newTestBroadcaster(t, inbox, bus).BroadcastAndAwait(context.Background(), "skl_test", "skr_test",
+		testArchiveDigest, []BroadcastTarget{{OrgID: orgID, MachineID: machineA}, {OrgID: orgID, MachineID: machineB}},
+		120*time.Millisecond)
+	require.NoError(t, err, "broadcast")
 	var sawReady, sawTimedOut bool
 	for _, o := range outcomes {
 		switch o.Target.MachineID {
 		case machineA:
-			if o.State != BroadcastStateReady {
-				t.Fatalf("machineA outcome = %+v, want ready", o)
-			}
+			require.Equal(t, BroadcastStateReady, o.State, "machineA outcome = %+v, want ready", o)
 			sawReady = true
 		case machineB:
-			if o.State != BroadcastStateTimedOut {
-				t.Fatalf("machineB outcome = %+v, want timed_out", o)
-			}
+			require.Equal(t, BroadcastStateTimedOut, o.State, "machineB outcome = %+v, want timed_out", o)
 			sawTimedOut = true
 		}
 	}
-	if !sawReady || !sawTimedOut {
-		t.Fatalf("expected both ready and timed_out outcomes, got %+v", outcomes)
-	}
+	require.True(t, sawReady, "expected both ready and timed_out outcomes, got %+v", outcomes)
+	require.True(t, sawTimedOut, "expected both ready and timed_out outcomes, got %+v", outcomes)
 }
 
 func TestBroadcastAndAwaitTranslatesDaemonOffline(t *testing.T) {
@@ -473,48 +361,24 @@ func TestBroadcastAndAwaitTranslatesDaemonOffline(t *testing.T) {
 		}),
 		testDownloadSigningKey,
 	)
-	if err != nil {
-		t.Fatalf("new broadcaster: %v", err)
-	}
-	outcomes, err := broadcaster.BroadcastAndAwait(
-		context.Background(),
-		"skl_test",
-		"skr_test",
-		testArchiveDigest,
-		[]BroadcastTarget{{OrgID: uuid.New(), MachineID: uuid.New()}},
-		200*time.Millisecond,
-	)
-	if err != nil {
-		t.Fatalf("broadcast: %v", err)
-	}
-	if len(outcomes) != 1 || outcomes[0].State != BroadcastStateOffline {
-		t.Fatalf("expected single offline outcome, got %+v", outcomes)
-	}
-	if !strings.Contains(outcomes[0].Error, wakeErr.Error()) {
-		t.Fatalf("offline outcome error = %q, want wake failure", outcomes[0].Error)
-	}
+	require.NoError(t, err, "new broadcaster")
+	outcomes, err := broadcaster.BroadcastAndAwait(context.Background(), "skl_test", "skr_test", testArchiveDigest,
+		[]BroadcastTarget{{OrgID: uuid.New(), MachineID: uuid.New()}}, 200*time.Millisecond)
+	require.NoError(t, err, "broadcast")
+	require.Len(t, outcomes, 1, "expected single offline outcome")
+	require.Equal(t, BroadcastStateOffline, outcomes[0].State, "expected single offline outcome")
+	require.Contains(t, outcomes[0].Error, wakeErr.Error(), "offline outcome error")
 }
 
 func TestBroadcastAndAwaitTransportErrorBecomesPerMachineFailure(t *testing.T) {
 	inbox := &fakeInbox{err: errors.New("redis down")}
 	bus := newFakeReplyBus()
-	outcomes, err := newTestBroadcaster(t, inbox, bus).BroadcastAndAwait(
-		context.Background(),
-		"skl_test",
-		"skr_test",
-		testArchiveDigest,
-		[]BroadcastTarget{{OrgID: uuid.New(), MachineID: uuid.New()}},
-		200*time.Millisecond,
-	)
-	if err != nil {
-		t.Fatalf("broadcast: %v", err)
-	}
-	if len(outcomes) != 1 || outcomes[0].State != BroadcastStateTransport {
-		t.Fatalf("expected single transport outcome, got %+v", outcomes)
-	}
-	if !strings.Contains(outcomes[0].Error, "redis down") {
-		t.Fatalf("expected error to include transport detail, got %q", outcomes[0].Error)
-	}
+	outcomes, err := newTestBroadcaster(t, inbox, bus).BroadcastAndAwait(context.Background(), "skl_test", "skr_test",
+		testArchiveDigest, []BroadcastTarget{{OrgID: uuid.New(), MachineID: uuid.New()}}, 200*time.Millisecond)
+	require.NoError(t, err, "broadcast")
+	require.Len(t, outcomes, 1, "expected single transport outcome")
+	require.Equal(t, BroadcastStateTransport, outcomes[0].State, "expected single transport outcome")
+	require.Contains(t, outcomes[0].Error, "redis down", "expected error to include transport detail")
 }
 
 func TestNewBroadcasterRejectsMissingConfig(t *testing.T) {
@@ -522,25 +386,19 @@ func TestNewBroadcasterRejectsMissingConfig(t *testing.T) {
 	waker := machineWakerFunc(func(context.Context, uuid.UUID, uuid.UUID) (bool, error) {
 		return true, nil
 	})
-	if _, err := NewBroadcaster(nil, bus, waker, testDownloadSigningKey); err == nil {
-		t.Fatal("nil inbox should error")
-	}
-	if _, err := NewBroadcaster(&fakeInbox{}, nil, waker, testDownloadSigningKey); err == nil {
-		t.Fatal("nil reply bus should error")
-	}
-	if _, err := NewBroadcaster(&fakeInbox{}, bus, nil, testDownloadSigningKey); err == nil {
-		t.Fatal("nil machine waker should error")
-	}
-	if _, err := NewBroadcaster(&fakeInbox{}, bus, waker, nil); err == nil {
-		t.Fatal("nil signing key should error")
-	}
+	_, err := NewBroadcaster(nil, bus, waker, testDownloadSigningKey)
+	require.Error(t, err, "nil inbox should error")
+	_, err = NewBroadcaster(&fakeInbox{}, nil, waker, testDownloadSigningKey)
+	require.Error(t, err, "nil reply bus should error")
+	_, err = NewBroadcaster(&fakeInbox{}, bus, nil, testDownloadSigningKey)
+	require.Error(t, err, "nil machine waker should error")
+	_, err = NewBroadcaster(&fakeInbox{}, bus, waker, nil)
+	require.Error(t, err, "nil signing key should error")
 }
 
 func mustMarshalSkillReply(t *testing.T, r skillReportReply) []byte {
 	t.Helper()
 	out, err := json.Marshal(r)
-	if err != nil {
-		t.Fatalf("marshal skill reply: %v", err)
-	}
+	require.NoError(t, err, "marshal skill reply")
 	return out
 }

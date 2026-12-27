@@ -1,6 +1,10 @@
 package textutil
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
 
 func TestIsLowerURLSafeLabel(t *testing.T) {
 	tests := map[string]bool{
@@ -16,8 +20,6 @@ func TestIsLowerURLSafeLabel(t *testing.T) {
 		"bad/slug": false,
 	}
 	for value, want := range tests {
-		if got := IsLowerURLSafeLabel(value); got != want {
-			t.Fatalf("IsLowerURLSafeLabel(%q)=%v want %v", value, got, want)
-		}
+		require.Equal(t, want, IsLowerURLSafeLabel(value), "IsLowerURLSafeLabel(%q)", value)
 	}
 }

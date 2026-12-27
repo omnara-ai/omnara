@@ -1,0 +1,33 @@
+{
+  "generated_at": "2026-11-30T00:00:00Z",
+  "servers": [
+    {
+      "server": {
+        "name": "com.example/ci",
+        "title": "CI fixture",
+        "description": "Placeholder server for builds that skip the public registry.",
+        "version": "1.0.0",
+        "status": "active",
+        "updated_at": "2026-11-30T00:00:00Z",
+        "remotes": [
+          {
+            "type": "streamable-http",
+            "url": "https://mcp.example.com/mcp"
+          }
+        ],
+        "icons": []
+      },
+      "search": {
+        "name": "com.example/ci",
+        "title": "ci fixture",
+        "description": "placeholder server for builds that skip the public registry.",
+        "remote_urls": "mcp.example.com/mcp"
+      }
+    }
+  ],
+  "remote_url_index": {
+    "mcp.example.com/mcp": [
+      0
+    ]
+  }
+}

@@ -5,13 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"time"
-
-	"github.com/omnara-ai/omnara/internal/integrationdefinition"
 
 	"github.com/omnara-ai/omnara/internal/httpapi/apierror"
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
+	integrationruntime "github.com/omnara-ai/omnara/internal/integration"
 	"github.com/omnara-ai/omnara/internal/integration/slack"
+	"github.com/omnara-ai/omnara/internal/integrationdefinition"
 	"github.com/omnara-ai/omnara/internal/log/logent"
 	"github.com/omnara-ai/omnara/internal/secrets"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
@@ -19,6 +20,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/secretstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/observability/metrics"
+	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
 )
 
 const slackEventsPath = "/api/integrations/slack/events"
@@ -27,7 +29,10 @@ func (s *Server) slackEventsRoute(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), integrationIntakeTimeout)
 	defer cancel()
 	r = r.WithContext(ctx)
-	raw, ok := readIntegrationCallbackBody(w, r, slack.EventBodyMaxBytes)
+	if retry, err := strconv.Atoi(r.Header.Get("X-Slack-Retry-Num")); err == nil && retry >= 0 {
+		logpkg.Attach(ctx, logpkg.Fields{"integration_delivery.retry_num": retry})
+	}
+	raw, ok := readIntegrationCallbackBody(w, r)
 	if !ok {
 		return
 	}
@@ -47,7 +52,7 @@ func (s *Server) slackEventsRoute(w http.ResponseWriter, r *http.Request) {
 	response := ""
 	var rejected error
 	result, err := fanoutIntegrations(ctx, s.store.Integrations().ListIntegrationsForProviderEventVerification,
-		integrationdefinition.ProviderSlack, envelope.TeamID, envelope.APIAppID,
+		integrationdefinition.ProviderSlack, envelope.InstallationTeamID(), envelope.APIAppID,
 		func(ctx context.Context, integration integrationstore.IntegrationRecord) (bool, error) {
 			credentials, err := s.slackCredentials(ctx, integration)
 			if err != nil {
@@ -67,6 +72,7 @@ func (s *Server) slackEventsRoute(w http.ResponseWriter, r *http.Request) {
 			return true, err
 		})
 	if err != nil {
+		logIntegrationCredentialError(ctx, "accept Slack event", err)
 		apierror.Write(w, openapi.ErrorCodeServiceUnavailable, "Slack intake unavailable")
 		return
 	}
@@ -91,14 +97,11 @@ func (s *Server) acceptSlackEvent(
 	if !slack.EventCallbackEnvelope(envelope) {
 		return "ignored", nil
 	}
-	identity, err := slack.ParseInstallIdentity(integration.ProviderIdentity)
+	identity, err := integrationruntime.SlackIdentity(integration)
 	if err != nil {
 		return "", storeerr.InvalidRequest(err)
 	}
-	providerIdentity := slack.Identity{
-		AppID: integration.ProviderAccountRef, WorkspaceID: integration.ProviderTenantID, BotUserID: identity.BotUserID,
-	}
-	if !slack.ValidateEnvelopeIdentity(providerIdentity, envelope) {
+	if !envelope.MatchesInstallation(identity) {
 		return "", storeerr.ErrUnauthorized
 	}
 	if envelope.EventID == "" {
@@ -116,16 +119,15 @@ func (s *Server) acceptSlackEvent(
 	if slack.IgnoredLifecycleEvent(identity.BotUserID, envelope.Event) {
 		return "ignored", nil
 	}
-	if !slack.ValidateRuntimeBotAuthorization(providerIdentity, envelope) {
+	if !envelope.HasBotAuthorization(identity) {
 		return "", storeerr.ErrUnauthorized
 	}
 	if update, ok := slack.EventNameUpdate(envelope); ok {
 		return "updated", s.applySlackNameUpdate(ctx, integration, update)
 	}
 	event := envelope.Event
-	if slack.RemoteUserEvent(integration.ProviderTenantID, event) ||
-		slack.BotOrSelfEvent(identity.BotUserID, event) ||
-		!slack.ConversationalMessage(event) || event.Channel == "" || event.TS == "" {
+	if !slack.UserMessage(identity.BotUserID, event) || event.Channel == "" || event.TS == "" ||
+		identity.CheckSender(envelope.SenderTeamID(), integration.Settings) == slack.SenderBlocked {
 		s.integrationInboxIntake.Record("slack", metrics.IntegrationInboxIntakeOutcomeFiltered)
 		return "ignored", nil
 	}

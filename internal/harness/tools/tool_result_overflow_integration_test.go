@@ -38,31 +38,22 @@ func TestWebFetchOverflowRetrieval(t *testing.T) {
 	}))
 	defer server.Close()
 	input, err := json.Marshal(map[string]string{"url": server.URL})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	call := startOverflowTestCall(t, &fixture, "web_fetch", string(input))
 	call.Executor.WebFetcher = webaccess.NewFetcher(webaccess.FetcherOptions{AllowLoopback: true})
-	if err := call.Executor.executeAsyncTool(ctx, call, toolHandler{Async: runWebFetch}); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, call.Executor.executeAsyncTool(ctx, call, toolHandler{Async: runWebFetch}))
 	result, err := fixture.Store.Execution().GetToolCall(ctx, toolsTestProjectID, fixture.Agent.ID, call.ToolCallID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result.Outcome != executionstore.ToolResultOutcomeSucceeded ||
-		len(result.ResultContentParts) > executionstore.ToolResultInlineBudgetBytes {
-		t.Fatalf("fetch result: %+v", result)
-	}
+	require.NoError(t, err)
+	require.Equal(t, executionstore.ToolResultOutcomeSucceeded, result.Outcome, "fetch result: %+v", result)
+	require.LessOrEqual(t, len(result.ResultContentParts), executionstore.ToolResultInlineBudgetBytes, "fetch result: %+v",
+		result)
 	var parts []struct {
 		Value struct {
 			Path       string `json:"path"`
 			StatusCode int    `json:"status_code"`
 		} `json:"value"`
 	}
-	if err := json.Unmarshal(result.ResultContentParts, &parts); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, json.Unmarshal(result.ResultContentParts, &parts))
 	if len(parts) != 3 || parts[0].Value.Path == "" || parts[2].Value.StatusCode != http.StatusOK {
 		t.Fatalf("missing path or inline metadata: %s", result.ResultContentParts)
 	}
@@ -83,9 +74,7 @@ func TestWebFetchOverflowRetrieval(t *testing.T) {
 			}
 			call.Call = model.ToolCall{Name: test.name, Input: json.RawMessage(test.input)}
 			dispatch, err := test.run(ctx, call)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			raw := asyncCompletionContent(t, dispatch)
 			var content []struct {
 				Value struct {
@@ -97,9 +86,7 @@ func TestWebFetchOverflowRetrieval(t *testing.T) {
 					} `json:"lines"`
 				} `json:"value"`
 			}
-			if err := json.Unmarshal(raw, &content); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, json.Unmarshal(raw, &content))
 			if test.name == "storage_search" && (content[0].Value.MatchCount < 1 || content[0].Value.MatchCount > 20 ||
 				!content[0].Value.Truncated ||
 				len(content[0].Value.Lines) != content[0].Value.MatchCount ||
@@ -107,9 +94,7 @@ func TestWebFetchOverflowRetrieval(t *testing.T) {
 				t.Fatalf("search did not find separate original lines: %s", raw)
 			}
 			for index, match := range content[0].Value.Lines {
-				if match.LineNumber != test.offsetLine+index {
-					t.Fatalf("search skipped or duplicated a line: %s", raw)
-				}
+				require.Equal(t, test.offsetLine+index, match.LineNumber, "search skipped or duplicated a line: %s", raw)
 			}
 			if test.name == "storage_read" && content[0].Value.Content != "TARGET 0001 "+strings.Repeat("é", 30)+"\n" {
 				t.Fatalf("read did not preserve original lines: %s", raw)
@@ -137,10 +122,13 @@ func (s *failingOverflowBlobStore) PutBlob(_ context.Context, _ string, _ []byte
 }
 
 func TestAsyncToolOverflowPersistenceFailure(t *testing.T) {
+	t.Parallel()
 	for _, outcome := range []executionstore.ToolResultOutcome{
 		executionstore.ToolResultOutcomeSucceeded, executionstore.ToolResultOutcomeFailed,
 	} {
 		t.Run(string(outcome), func(t *testing.T) {
+			t.Parallel()
+
 			ctx := t.Context()
 			completionCtx, cancel := context.WithCancel(ctx)
 			defer cancel()
@@ -150,21 +138,14 @@ func TestAsyncToolOverflowPersistenceFailure(t *testing.T) {
 			content := newToolResultContent(textToolResultPart(strings.Repeat("x", 60000)))
 			var err error
 			if outcome == executionstore.ToolResultOutcomeSucceeded {
-				err = call.Executor.completeAsyncToolResult(
-					completionCtx, call.Turn, call.ToolCallID, content, outcome,
-				)
+				err = call.Executor.completeAsyncToolResult(completionCtx, call.Turn, call.ToolCallID, content, outcome)
 			} else {
-				err = call.Executor.completeAsyncToolFailure(
-					completionCtx, call.Turn, call.ToolCallID, content, errors.New("tool failed"),
-				)
+				err = call.Executor.completeAsyncToolFailure(completionCtx, call.Turn, call.ToolCallID, content,
+					errors.New("tool failed"))
 			}
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			result, err := fixture.Store.Execution().GetToolCall(ctx, toolsTestProjectID, fixture.Agent.ID, call.ToolCallID)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			expected := "The tool ran successfully, but its result could not be stored."
 			if outcome == executionstore.ToolResultOutcomeFailed {
 				expected = "The tool failed, but its error result could not be stored."
@@ -174,11 +155,8 @@ func TestAsyncToolOverflowPersistenceFailure(t *testing.T) {
 				strings.Contains(string(result.ResultContentParts), "private blob") || blobs.puts != 1 {
 				t.Fatalf("unexpected fallback: puts=%d result=%s", blobs.puts, result.ResultContentParts)
 			}
-			if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-				ctx, toolsTestProjectID, fixture.Agent.ID, fixture.Lock.ID,
-			); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, toolsTestProjectID,
+				fixture.Agent.ID, fixture.Lock.ID))
 			after, err := fixture.Store.Execution().GetToolCall(ctx, toolsTestProjectID, fixture.Agent.ID, call.ToolCallID)
 			if err != nil || string(after.ResultContentParts) != string(result.ResultContentParts) {
 				t.Fatalf("runtime cleanup changed the fallback: %v", err)
@@ -188,25 +166,24 @@ func TestAsyncToolOverflowPersistenceFailure(t *testing.T) {
 }
 
 func TestAsyncToolOverflowMissingCall(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	blobs := &failingOverflowBlobStore{}
 	fixture := newIntegrationToolFixtureWithMCP(t, ctx, "missing-call", false, storage.WithBlobStore(blobs))
 	missingID := fixture.Agent.ID
 	_, err := fixture.Store.Execution().GetToolCall(ctx, toolsTestProjectID, fixture.Agent.ID, missingID)
-	if !errors.Is(err, storeerr.ErrNotFound) || retryableAsyncToolPersistenceError(ctx, err) {
-		t.Fatalf("missing tool call should not be retried: %v", err)
-	}
+	require.ErrorIs(t, err, storeerr.ErrNotFound, "missing tool call should not be retried")
+	require.False(t, retryableAsyncToolPersistenceError(ctx, err), "missing tool call should not be retried")
 	executor := Executor{Store: fixture.Store}
 	content := newToolResultContent(textToolResultPart(strings.Repeat("x", 60000)))
-	err = executor.completeAsyncToolResult(
-		ctx, fixture.turn(), missingID, content, executionstore.ToolResultOutcomeSucceeded,
-	)
-	if !errors.Is(err, storeerr.ErrNotFound) || blobs.puts != 0 {
-		t.Fatalf("missing tool completion: puts=%d error=%v", blobs.puts, err)
-	}
+	err = executor.completeAsyncToolResult(ctx, fixture.turn(), missingID, content,
+		executionstore.ToolResultOutcomeSucceeded)
+	require.ErrorIs(t, err, storeerr.ErrNotFound, "missing tool completion")
+	require.Equal(t, 0, blobs.puts, "missing tool completion")
 }
 
 func TestAsyncToolInvalidResult(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name    string
 		part    toolResultPart
@@ -218,27 +195,23 @@ func TestAsyncToolInvalidResult(t *testing.T) {
 		{"invalid artifact ID", toolResultMediaPart{}, executionstore.ToolResultOutcomeSucceeded},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
 			ctx := t.Context()
 			blobs := &failingOverflowBlobStore{}
 			fixture := newIntegrationToolFixtureWithMCP(t, ctx, "invalid-result", false, storage.WithBlobStore(blobs))
 			call := startOverflowTestCall(t, &fixture, "web_fetch", `{"url":"https://example.com"}`)
 			content := newToolResultContent(test.part)
-			if err := call.Executor.completeAsyncToolResult(ctx, call.Turn, call.ToolCallID, content, test.outcome); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, call.Executor.completeAsyncToolResult(ctx, call.Turn, call.ToolCallID, content, test.outcome))
 			result, err := fixture.Store.Execution().GetToolCall(ctx, toolsTestProjectID, fixture.Agent.ID, call.ToolCallID)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			var parts []struct {
 				Value struct {
 					Code    string `json:"error_code"`
 					Message string `json:"message"`
 				} `json:"value"`
 			}
-			if err := json.Unmarshal(result.ResultContentParts, &parts); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, json.Unmarshal(result.ResultContentParts, &parts))
 			if result.State != executionstore.ToolCallStateCompleted ||
 				result.Outcome != executionstore.ToolResultOutcomeFailed ||
 				len(result.ResultContentParts) > executionstore.ToolResultInlineBudgetBytes || len(parts) != 1 ||
@@ -252,6 +225,7 @@ func TestAsyncToolInvalidResult(t *testing.T) {
 }
 
 func TestAsyncToolOverflowFailureRechecksOwnership(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	completionCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -318,8 +292,6 @@ func startOverflowTestCall(t *testing.T, fixture *integrationToolFixture, name, 
 	}, func(*executionstore.ToolCallReader) (executionstore.ToolCallCommand, error) {
 		return executionstore.StartToolCallAsync(), nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return asyncToolContext{Executor: Executor{Store: fixture.Store}, Turn: fixture.turn(), Call: call, ToolCallID: id}
 }

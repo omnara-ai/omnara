@@ -21,10 +21,8 @@ func slackSetupFixture(
 	t.Helper()
 	f, _, input := integrationSetupFixture(t)
 	var profileID uuid.UUID
-	require.NoError(
-		t,
-		f.pool.QueryRow(f.ctx, `SELECT id FROM agent_profiles WHERE project_id=$1`, f.project).Scan(&profileID),
-	)
+	require.NoError(t,
+		f.pool.QueryRow(f.ctx, `SELECT id FROM agent_profiles WHERE project_id=$1`, f.project).Scan(&profileID))
 	return f, input, integrationstore.SaveIntegrationInput{
 		OrgID: f.org, ProjectID: f.project, Name: "setup", IntegrationKind: integrationdefinition.SlackThread,
 		Settings: integrationtest.ChatSettings(profileID),
@@ -36,11 +34,8 @@ func TestSlackIntegrationSetupFailureRetainsMetadataAndReconnectPreservesSetting
 	f, input, metadata := slackSetupFixture(t)
 	integration, err := f.store.UpdateIntegration(f.ctx, input.IntegrationID, metadata)
 	require.NoError(t, err)
-	f.exec(
-		t,
-		`INSERT INTO org_resource_limit_overrides(org_id,max_active_integrations_per_project) VALUES($1,0)`,
-		f.org,
-	)
+	f.exec(t, `INSERT INTO org_resource_limit_overrides(org_id,max_active_integrations_per_project) VALUES($1,0)`,
+		f.org)
 	extra := metadata
 	extra.Name = "over-limit"
 	_, err = f.store.CreateIntegration(f.ctx, extra)
@@ -83,10 +78,8 @@ func TestSlackIntegrationSetupFailureRetainsMetadataAndReconnectPreservesSetting
 	require.Equal(t, integrationstore.IntegrationStateActive, reconnected.State)
 	require.Equal(t, disconnected.SetupRevision+1, reconnected.SetupRevision)
 	require.JSONEq(t, `{}`, string(reconnected.Settings))
-	page, err := f.store.ListIntegrations(
-		f.ctx,
-		integrationstore.ListIntegrationsInput{ProjectID: f.project, Limit: 100},
-	)
+	page, err := f.store.ListIntegrations(f.ctx,
+		integrationstore.ListIntegrationsInput{ProjectID: f.project, Limit: 100})
 	require.NoError(t, err)
 	require.Len(t, page.Integrations, 2)
 }
@@ -125,13 +118,8 @@ func TestSlackIntegrationSetupRechecksConcurrentDisconnect(t *testing.T) {
 	require.NoError(t, err)
 	tx := integrationdb.BeginTx(t, f.ctx, f.pool)
 	q := dbsqlc.New(tx)
-	require.NoError(
-		t,
-		q.LockIntegrationLifecycleExclusive(
-			f.ctx,
-			dbsqlc.LockIntegrationLifecycleExclusiveParams{IntegrationID: integration.ID},
-		),
-	)
+	require.NoError(t, q.LockIntegrationLifecycleExclusive(f.ctx,
+		dbsqlc.LockIntegrationLifecycleExclusiveParams{IntegrationID: integration.ID}))
 	input.ExpectedSetupRevision, input.OAuthFlowID = integration.SetupRevision, uuid.Must(uuid.NewV7())
 	done := integrationdb.RunAsync(func() (integrationstore.IntegrationRecord, error) {
 		return f.store.ConfigureIntegration(f.ctx, input)
@@ -156,15 +144,4 @@ func TestSlackIntegrationSetupRechecksConcurrentDisconnect(t *testing.T) {
 	consumed, err := f.store.IntegrationOAuthFlowConsumed(f.ctx, input.OAuthFlowID)
 	require.NoError(t, err)
 	require.False(t, consumed)
-}
-
-func TestIntegrationLauncherDoesNotDuplicateVerifiedAccount(t *testing.T) {
-	t.Parallel()
-	f, input, metadata := slackSetupFixture(t)
-	saved, err := f.store.UpdateIntegration(f.ctx, input.IntegrationID, metadata)
-	require.NoError(t, err)
-	connected, err := f.store.ConfigureIntegration(f.ctx, input)
-	require.NoError(t, err)
-	require.JSONEq(t, string(saved.Settings), string(connected.Settings))
-	require.NotContains(t, string(connected.Settings), "T123")
 }

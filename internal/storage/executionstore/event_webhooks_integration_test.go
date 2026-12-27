@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	webhookconfig "github.com/omnara-ai/omnara/internal/eventwebhook/config"
 	"github.com/omnara-ai/omnara/internal/interactionform"
 	"github.com/omnara-ai/omnara/internal/notifications"
 	"github.com/omnara-ai/omnara/internal/secrets"
@@ -23,42 +24,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func enableEventWebhook(t *testing.T, fixture processDaemonFixture, events []string) {
+func createAgentEventWebhook(
+	t *testing.T, fixture processDaemonFixture, eventTypes []string,
+) executionstore.EventWebhookRecord {
 	t.Helper()
-	source := "instruction: Webhook test.\nmodel:\n  provider_config: openai-prod\n  name: webhook-test\n" +
-		"event_webhook:\n  url: https://example.com/events\n"
-	if events == nil {
-		events = []string{
-			"agent_input",
-			"model_output",
-			"tool_result",
-			"context_checkpoint",
-			"tool_call_update",
-		}
+	if eventTypes == nil {
+		eventTypes = []string{"agent_input", "model_output", "tool_result", "context_checkpoint", "tool_call_update"}
 	}
-	encoded, err := json.Marshal(events)
-	require.NoError(t, err)
-	source += "  events: " + string(encoded) + "\n"
-	user := mustCreateProjectDeveloperUser(
-		t,
-		t.Context(),
-		fixture.Store,
-		"webhook-config@example.com",
-		"Webhook",
-	)
-	compiled := mustCompileAgentYAMLResolved(t, t.Context(), fixture.Store, source)
-	_, err = fixture.Store.Execution().ChangeAgentConfig(t.Context(), executionstore.ChangeAgentConfigInput{
-		CreateAgentConfigInput: executionstore.CreateAgentConfigInput{
-			ProjectID: testProjectID, Source: source, SourceFormat: "yaml",
-			ConfiguredModelID: parseConfiguredModelID(
-				t,
-				compiled,
-			), CompiledDefinition: compiled.CanonicalJSON,
-			EffectiveDefinitionHash: compiled.Hash,
+	record, err := fixture.Store.Execution().CreateEventWebhook(t.Context(), executionstore.CreateEventWebhookInput{
+		ProjectID: testProjectID, Scope: executionstore.EventWebhookScope{
+			Type: executionstore.EventWebhookScopeAgent,
+			ID:   fixture.AgentID,
 		},
-		AgentID: fixture.AgentID, ActorType: identitystore.PrincipalTypeUser, ActorID: user.ID, Reason: "user_update",
+		Settings: webhookconfig.Settings{URL: "https://example.com/events", EventTypes: eventTypes},
 	})
 	require.NoError(t, err)
+	return record
 }
 
 func assertWebhookToolStates(
@@ -70,9 +51,7 @@ func assertWebhookToolStates(
 	t.Helper()
 	rows, err := fixture.Store.pool.Query(t.Context(),
 		"SELECT tool_state FROM event_webhook_deliveries WHERE agent_id = $1 AND tool_call_id = $2 ORDER BY id",
-		fixture.AgentID,
-		toolID,
-	)
+		fixture.AgentID, toolID)
 	require.NoError(t, err)
 	defer rows.Close()
 	var states []string
@@ -116,6 +95,39 @@ func assertInteractionWebhookUpdates(
 	require.Equal(t, expected, queued)
 }
 
+func TestApprovedCustomToolCallUpdateCarriesInput(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	fixture := newProcessDaemonFixture(t, ctx, "custom_approval")
+	toolID := createTypedToolCallForProcessTest(t, ctx, fixture,
+		"custom_approval", "lookup_customer", toolcatalog.ToolTypeCustom, false)
+	publisher := &recordingPostCommitPublisher{}
+	fixture.Store = newIntegrationStore(fixture.Store.pool, storage.WithPostCommitPublisher(publisher))
+	interaction := createPermissionInteractionForTest(t, ctx, fixture, toolID,
+		permissionRequestForStorageTest(t, "lookup_customer"))
+	_, err := fixture.Store.Execution().ResolveAgentInteraction(ctx, executionstore.ResolveAgentInteractionInput{
+		ProjectID: testProjectID, AgentID: fixture.AgentID, ID: interaction.ID,
+		Resolution: interactionform.Resolution{
+			Answers: []interactionform.Answer{{OptionIndices: []int{toolpermission.AllowOptionIndex}}},
+		},
+		Actor: mustOmnaraActorParams(t, fixture.UserID),
+	})
+	require.NoError(t, err)
+	call, found, err := fixture.Store.Execution().GetCustomToolCallInput(ctx, testProjectID, fixture.AgentID, toolID)
+	require.NoError(t, err)
+	require.True(t, found)
+	var ready []notifications.ToolCallUpdatedCommitted
+	for _, intent := range publisher.intents {
+		if update, ok := intent.(notifications.ToolCallUpdatedCommitted); ok &&
+			update.ToolCallID == toolID && update.State == "ready" {
+			ready = append(ready, update)
+		}
+	}
+	require.Len(t, ready, 1)
+	require.Equal(t, "lookup_customer", ready[0].Name)
+	require.JSONEq(t, string(call.Input), string(ready[0].Input))
+}
+
 func TestInteractionWebhookLifecycle(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{"permission", "question"} {
@@ -129,12 +141,9 @@ func TestInteractionWebhookLifecycle(t *testing.T) {
 				fixture := newProcessDaemonFixture(t, ctx, "interaction_webhook")
 				toolID := createToolCallForProcessTestWithPermission(t, ctx, fixture,
 					"interaction_webhook", "ask_question", kind == "question")
-				enableEventWebhook(t, fixture, []string{"tool_call_update"})
+				createAgentEventWebhook(t, fixture, []string{"tool_call_update"})
 				publisher := &recordingPostCommitPublisher{}
-				fixture.Store = newIntegrationStore(
-					fixture.Store.pool,
-					storage.WithPostCommitPublisher(publisher),
-				)
+				fixture.Store = newIntegrationStore(fixture.Store.pool, storage.WithPostCommitPublisher(publisher))
 				var interaction executionstore.AgentInteractionRecord
 				openingState := "awaiting_permission"
 				if kind == "permission" {
@@ -173,9 +182,8 @@ func TestInteractionWebhookLifecycle(t *testing.T) {
 					})
 					require.NoError(t, err)
 				case "archive":
-					_, _, err := fixture.Store.Execution().ArchiveAgent(
-						ctx, testProjectID, fixture.AgentID, userPrincipal(fixture.UserID),
-					)
+					_, _, err := fixture.Store.Execution().ArchiveAgent(ctx, testProjectID, fixture.AgentID,
+						userPrincipal(fixture.UserID))
 					require.NoError(t, err)
 				case "steer":
 					_, _, _, err := fixture.Store.Execution().CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
@@ -192,22 +200,16 @@ func TestInteractionWebhookLifecycle(t *testing.T) {
 					})
 					require.NoError(t, err)
 				}
-				assertInteractionWebhookUpdates(
-					t,
-					fixture,
-					publisher,
-					toolID,
-					[]notifications.ToolCallUpdatedCommitted{
-						{AgentID: fixture.AgentID, ToolCallID: toolID, State: openingState,
-							InteractionUpdate: &notifications.AgentInteractionUpdate{
-								ID: interaction.ID, InteractionKind: kind, State: "open",
-							}},
-						{AgentID: fixture.AgentID, ToolCallID: toolID, State: closingState,
-							InteractionUpdate: &notifications.AgentInteractionUpdate{
-								ID: interaction.ID, InteractionKind: kind, State: interactionState,
-							}},
-					},
-				)
+				assertInteractionWebhookUpdates(t, fixture, publisher, toolID, []notifications.ToolCallUpdatedCommitted{
+					{AgentID: fixture.AgentID, ToolCallID: toolID, State: openingState,
+						InteractionUpdate: &notifications.AgentInteractionUpdate{
+							ID: interaction.ID, InteractionKind: kind, State: "open",
+						}},
+					{AgentID: fixture.AgentID, ToolCallID: toolID, State: closingState,
+						InteractionUpdate: &notifications.AgentInteractionUpdate{
+							ID: interaction.ID, InteractionKind: kind, State: interactionState,
+						}},
+				})
 			})
 		}
 	}
@@ -224,11 +226,10 @@ func TestInteractionWebhookCancelMultipleTools(t *testing.T) {
 			customProcessToolCallBatchItem("custom", "custom_tool"),
 		},
 	)
-	permission := createPermissionInteractionForTest(
-		t, ctx, fixture, toolIDs[0], permissionRequestForStorageTest(t, "ask_question"),
-	)
+	permission := createPermissionInteractionForTest(t, ctx, fixture, toolIDs[0],
+		permissionRequestForStorageTest(t, "ask_question"))
 	question := createQuestionInteractionForTest(t, ctx, fixture, toolIDs[1])
-	enableEventWebhook(t, fixture, []string{"tool_call_update"})
+	createAgentEventWebhook(t, fixture, []string{"tool_call_update"})
 	publisher := &recordingPostCommitPublisher{}
 	fixture.Store = newIntegrationStore(fixture.Store.pool, storage.WithPostCommitPublisher(publisher))
 	for range 2 {
@@ -246,13 +247,8 @@ func TestInteractionWebhookCancelMultipleTools(t *testing.T) {
 				ID: interaction.ID, InteractionKind: string(interaction.InteractionKind), State: "canceled",
 			}
 		}
-		assertInteractionWebhookUpdates(
-			t,
-			fixture,
-			publisher,
-			toolIDs[i],
-			[]notifications.ToolCallUpdatedCommitted{expected},
-		)
+		assertInteractionWebhookUpdates(t, fixture, publisher, toolIDs[i],
+			[]notifications.ToolCallUpdatedCommitted{expected})
 	}
 }
 
@@ -262,12 +258,11 @@ func TestInteractionWebhookPermissionThenQuestion(t *testing.T) {
 	fixture := newProcessDaemonFixture(t, ctx, "permission_then_question_webhook")
 	toolID := createToolCallForProcessTestWithPermission(t, ctx, fixture,
 		"permission_then_question_webhook", "ask_question", false)
-	enableEventWebhook(t, fixture, []string{"tool_call_update"})
+	createAgentEventWebhook(t, fixture, []string{"tool_call_update"})
 	publisher := &recordingPostCommitPublisher{}
 	fixture.Store = newIntegrationStore(fixture.Store.pool, storage.WithPostCommitPublisher(publisher))
-	permission := createPermissionInteractionForTest(
-		t, ctx, fixture, toolID, permissionRequestForStorageTest(t, "ask_question"),
-	)
+	permission := createPermissionInteractionForTest(t, ctx, fixture, toolID,
+		permissionRequestForStorageTest(t, "ask_question"))
 	resolve := executionstore.ResolveAgentInteractionInput{
 		ProjectID: testProjectID, AgentID: fixture.AgentID, ID: permission.ID,
 		Resolution: interactionform.Resolution{Answers: []interactionform.Answer{{OptionIndices: []int{0}}}},
@@ -303,7 +298,7 @@ func TestInteractionWebhookPermissionThenQuestion(t *testing.T) {
 func TestEventWebhookFiltersBeforeEnqueue(t *testing.T) {
 	for _, scenario := range []struct {
 		name        string
-		events      []string
+		eventTypes  []string
 		sequences   []int64
 		toolUpdates int
 	}{
@@ -314,12 +309,8 @@ func TestEventWebhookFiltersBeforeEnqueue(t *testing.T) {
 		t.Run(scenario.name, func(t *testing.T) {
 			ctx := t.Context()
 			fixture := newProcessDaemonFixture(t, ctx, "webhook_filter")
-			enableEventWebhook(t, fixture, scenario.events)
-			_, err := fixture.Store.pool.Exec(
-				ctx,
-				"DELETE FROM event_webhook_deliveries WHERE agent_id = $1",
-				fixture.AgentID,
-			)
+			createAgentEventWebhook(t, fixture, scenario.eventTypes)
+			_, err := fixture.Store.pool.Exec(ctx, "DELETE FROM event_webhook_deliveries WHERE agent_id = $1", fixture.AgentID)
 			require.NoError(t, err)
 			pending := notifications.NewTxNotifications()
 			for i, kind := range []string{"agent_input", "model_output", "tool_result", "context_checkpoint"} {
@@ -350,12 +341,8 @@ func TestEventWebhookClaimsRecoverAndExpire(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	fixture := newProcessDaemonFixture(t, ctx, "webhook_claims")
-	enableEventWebhook(t, fixture, nil)
-	_, err := fixture.Store.pool.Exec(
-		ctx,
-		"DELETE FROM event_webhook_deliveries WHERE agent_id = $1",
-		fixture.AgentID,
-	)
+	createAgentEventWebhook(t, fixture, nil)
+	_, err := fixture.Store.pool.Exec(ctx, "DELETE FROM event_webhook_deliveries WHERE agent_id = $1", fixture.AgentID)
 	require.NoError(t, err)
 	pending := notifications.NewTxNotifications()
 	toolID := uuid.New()
@@ -396,10 +383,7 @@ func TestEventWebhookClaimsRecoverAndExpire(t *testing.T) {
 	require.Equal(t, first.ID, second.ID)
 	require.NotEqual(t, first.ClaimToken, second.ClaimToken)
 	require.Equal(t, int32(2), second.AttemptCount)
-	require.NoError(
-		t,
-		fixture.Store.Execution().CompleteEventWebhookDelivery(ctx, first.ID, first.ClaimToken),
-	)
+	require.NoError(t, fixture.Store.Execution().CompleteEventWebhookDelivery(ctx, first.ID, first.ClaimToken))
 	_, err = fixture.Store.Execution().RetryEventWebhookDelivery(ctx, first.ID, first.ClaimToken, time.Minute)
 	require.ErrorIs(t, err, storeerr.ErrNotFound)
 	retry, err := fixture.Store.Execution().RetryEventWebhookDelivery(ctx, second.ID, second.ClaimToken, time.Minute)
@@ -442,11 +426,9 @@ func TestEventWebhookClaimsRecoverAndExpire(t *testing.T) {
    SET claim_token = $2, claim_expires_at = statement_timestamp() + interval '30 seconds' WHERE id = $1`,
 		third.ID, third.ClaimToken)
 	require.NoError(t, err)
-	_, err = fixture.Store.pool.Exec(
-		ctx,
+	_, err = fixture.Store.pool.Exec(ctx,
 		"UPDATE event_webhook_deliveries SET created_at = statement_timestamp() - interval '11 minutes' WHERE id = $1",
-		first.ID,
-	)
+		first.ID)
 	require.NoError(t, err)
 	deleted, err := fixture.Store.Execution().DeleteExpiredEventWebhookDeliveries(ctx, 500)
 	require.NoError(t, err)
@@ -473,7 +455,7 @@ func TestEventWebhookClaimsShareOrganizationLimits(t *testing.T) {
 	const perOrgLimit = 3
 	ctx := t.Context()
 	fixture := newProcessDaemonFixture(t, ctx, "webhook_org_limits")
-	enableEventWebhook(t, fixture, []string{"tool_call_update"})
+	createAgentEventWebhook(t, fixture, []string{"tool_call_update"})
 	pool := fixture.Store.pool
 	_, err := pool.Exec(ctx, "DELETE FROM event_webhook_deliveries")
 	require.NoError(t, err)
@@ -484,16 +466,8 @@ func TestEventWebhookClaimsShareOrganizationLimits(t *testing.T) {
 		otherOrgID,
 	)
 	require.NoError(t, err)
-	storagefixture.InsertProject(
-		t,
-		ctx,
-		pool,
-		otherOrgID,
-		otherProjectID,
-		"Other project",
-		"other-project",
-		fixture.Now,
-	)
+	storagefixture.InsertProject(t, ctx, pool, otherOrgID, otherProjectID, "Other project", "other-project",
+		fixture.Now)
 	_, err = fixture.Store.Identity().AddOrgMembership(ctx, identitystore.AddOrgMembershipInput{
 		OrgID: otherOrgID, UserID: fixture.UserID, Role: "admin",
 	})
@@ -509,11 +483,7 @@ func TestEventWebhookClaimsShareOrganizationLimits(t *testing.T) {
 	})
 	require.NoError(t, err)
 	config := storagefixture.SeedAgentConfig(t, ctx, fixture.Store.Models(), fixture.Store.Execution(),
-		otherOrgID, otherProjectID, testAgentConfigYAML()+`
-event_webhook:
-  url: https://example.com/events
-  events: [tool_call_update]
-`)
+		otherOrgID, otherProjectID, testAgentConfigYAML())
 	otherAgent, err := fixture.Store.Execution().CreateAgentFixture(ctx, executionstore.AgentFixtureInput{
 		ProjectID: otherProjectID, CurrentConfigID: config.ID,
 	})
@@ -522,6 +492,14 @@ event_webhook:
 	for range perOrgLimit + 2 {
 		pending.AddToolCallUpdate(fixture.AgentID, uuid.New(), "ready", nil)
 	}
+	_, err = fixture.Store.Execution().CreateEventWebhook(ctx, executionstore.CreateEventWebhookInput{
+		ProjectID: otherProjectID, Scope: executionstore.EventWebhookScope{
+			Type: executionstore.EventWebhookScopeAgent,
+			ID:   otherAgent.ID,
+		},
+		Settings: webhookconfig.Settings{URL: "https://example.com/events", EventTypes: []string{"tool_call_update"}},
+	})
+	require.NoError(t, err)
 	pending.AddToolCallUpdate(otherAgent.ID, uuid.New(), "ready", nil)
 	unit, err := fixture.Store.Execution().IntegrationBeginUnit(ctx)
 	require.NoError(t, err)
@@ -566,11 +544,28 @@ event_webhook:
 	require.NotEqual(t, claimed[2].ClaimToken, recovered.ClaimToken)
 }
 
+func TestGetCustomToolCallInputSkipsOtherToolTypes(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	fixture := newProcessDaemonFixture(t, ctx, "custom_input")
+	ids := createToolCallBatchForProcessTest(t, ctx, fixture, "custom_input", []processToolCallBatchItem{
+		customProcessToolCallBatchItem("custom_input_custom", "lookup_customer"),
+		builtInProcessToolCallBatchItem("custom_input_built_in", "run_command"),
+	})
+	call, found, err := fixture.Store.Execution().GetCustomToolCallInput(ctx, testProjectID, fixture.AgentID, ids[0])
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, "lookup_customer", call.Name)
+	_, found, err = fixture.Store.Execution().GetCustomToolCallInput(ctx, testProjectID, fixture.AgentID, ids[1])
+	require.NoError(t, err)
+	require.False(t, found)
+}
+
 func TestEventWebhookEnqueueFailureRollsBackTransaction(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	fixture := newProcessDaemonFixture(t, ctx, "webhook_rollback")
-	enableEventWebhook(t, fixture, nil)
+	createAgentEventWebhook(t, fixture, nil)
 	toolID := createTypedToolCallForProcessTest(t, ctx, fixture,
 		"webhook_rollback", "external_lookup", toolcatalog.ToolTypeCustom, false)
 	publisher := &recordingPostCommitPublisher{}
@@ -599,7 +594,7 @@ func TestEventWebhookCleanupIsBoundedAndPreservesUnexpiredDeliveries(t *testing.
 	t.Parallel()
 	ctx := t.Context()
 	fixture := newProcessDaemonFixture(t, ctx, "webhook_cleanup")
-	enableEventWebhook(t, fixture, []string{"tool_call_update"})
+	createAgentEventWebhook(t, fixture, []string{"tool_call_update"})
 	pending := notifications.NewTxNotifications()
 	toolIDs := make([]uuid.UUID, 6)
 	for i := range toolIDs {
@@ -624,15 +619,12 @@ func TestEventWebhookCleanupIsBoundedAndPreservesUnexpiredDeliveries(t *testing.
 		require.EqualValues(t, expected, deleted)
 	}
 	var remaining int
-	require.NoError(t, fixture.Store.pool.QueryRow(
-		ctx,
-		"SELECT count(*) FROM event_webhook_deliveries WHERE agent_id = $1",
-		fixture.AgentID,
-	).Scan(&remaining))
+	require.NoError(t, fixture.Store.pool.QueryRow(ctx,
+		"SELECT count(*) FROM event_webhook_deliveries WHERE agent_id = $1", fixture.AgentID).Scan(&remaining))
 	require.Equal(t, 3, remaining)
 }
 
-func TestEventWebhookDeletedOwnersHaveNoDeliveryTarget(t *testing.T) {
+func TestEventWebhookDeletedOwnersHaveNoDeliveryEndpoint(t *testing.T) {
 	for _, owner := range []struct {
 		name  string
 		query string
@@ -644,10 +636,10 @@ func TestEventWebhookDeletedOwnersHaveNoDeliveryTarget(t *testing.T) {
 		t.Run(owner.name, func(t *testing.T) {
 			ctx := t.Context()
 			fixture := newProcessDaemonFixture(t, ctx, "webhook_deleted_owner")
-			enableEventWebhook(t, fixture, nil)
-			target, err := fixture.Store.Execution().GetAgentEventWebhookTarget(ctx, fixture.AgentID)
+			webhook := createAgentEventWebhook(t, fixture, nil)
+			endpoint, err := fixture.Store.Execution().GetEventWebhookEndpoint(ctx, testOrgID, webhook.ID, fixture.AgentID)
 			require.NoError(t, err)
-			require.NotEmpty(t, target.URL)
+			require.NotEmpty(t, endpoint.URL)
 			pending := notifications.NewTxNotifications()
 			pending.AddToolCallUpdate(fixture.AgentID, uuid.New(), "ready", nil)
 			unit, err := fixture.Store.Execution().IntegrationBeginUnit(ctx)
@@ -660,13 +652,11 @@ func TestEventWebhookDeletedOwnersHaveNoDeliveryTarget(t *testing.T) {
 			delivery, err := fixture.Store.Execution().ClaimEventWebhookDelivery(ctx, 128)
 			require.NoError(t, err)
 			require.Equal(t, testOrgID, delivery.OrgID)
-			target, err = fixture.Store.Execution().GetAgentEventWebhookTarget(ctx, delivery.AgentID)
+			endpoint, err = fixture.Store.Execution().GetEventWebhookEndpoint(ctx,
+				delivery.OrgID, delivery.WebhookID, delivery.AgentID)
 			require.NoError(t, err)
-			require.Empty(t, target.URL)
-			require.NoError(
-				t,
-				fixture.Store.Execution().CompleteEventWebhookDelivery(ctx, delivery.ID, delivery.ClaimToken),
-			)
+			require.Empty(t, endpoint.URL)
+			require.NoError(t, fixture.Store.Execution().CompleteEventWebhookDelivery(ctx, delivery.ID, delivery.ClaimToken))
 		})
 	}
 }

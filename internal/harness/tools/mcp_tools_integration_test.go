@@ -27,12 +27,17 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationblob"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
+	"github.com/stretchr/testify/require"
 )
 
 type ownedMCPToolClient struct {
-	initializeCount atomic.Int32
-	callToolCount   atomic.Int32
-	callTool        func(context.Context) (*sdkmcp.CallToolResult, error)
+	initializeCount  atomic.Int32
+	initializeBudget atomic.Int64
+	callToolCount    atomic.Int32
+	callTool         func(context.Context) (*sdkmcp.CallToolResult, error)
+	initialize       func() error
+	// initializeConn, when set, decides each server's initialization by its connection.
+	initializeConn func(mcp.Conn) error
 }
 
 func (*ownedMCPToolClient) Discover(context.Context, mcp.Conn, string) (mcp.DiscoverResult, error) {
@@ -43,11 +48,24 @@ func (*ownedMCPToolClient) Discover(context.Context, mcp.Conn, string) (mcp.Disc
 }
 
 func (c *ownedMCPToolClient) Initialize(
-	context.Context,
-	mcp.Conn,
-	string,
+	ctx context.Context,
+	conn mcp.Conn,
+	_ string,
 ) (string, mcp.InitializeResult, error) {
 	c.initializeCount.Add(1)
+	if deadline, ok := ctx.Deadline(); ok {
+		c.initializeBudget.Store(int64(time.Until(deadline)))
+	}
+	if c.initializeConn != nil {
+		if err := c.initializeConn(conn); err != nil {
+			return "", mcp.InitializeResult{}, err
+		}
+	}
+	if c.initialize != nil {
+		if err := c.initialize(); err != nil {
+			return "", mcp.InitializeResult{}, err
+		}
+	}
 	return "refreshed-session", mcp.InitializeResult{
 		ProtocolVersion:    mcp.LegacyProtocolVersion,
 		ServerCapabilities: json.RawMessage(`{"tools":{}}`),
@@ -75,9 +93,7 @@ func (*ownedMCPToolClient) ListTools(
 	int64,
 	string,
 ) (mcp.ToolsPage, error) {
-	return mcp.ToolsPage{
-		Tools: []*sdkmcp.Tool{{Name: "greet", InputSchema: map[string]any{"type": "object"}}},
-	}, nil
+	return mcp.ToolsPage{Tools: []*sdkmcp.Tool{{Name: "greet", InputSchema: map[string]any{"type": "object"}}}}, nil
 }
 
 func (c *ownedMCPToolClient) CallTool(
@@ -94,6 +110,7 @@ func (c *ownedMCPToolClient) CallTool(
 }
 
 func TestMCPConnectionRefreshesAndPersistsExpiredOAuthToken(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newIntegrationToolFixtureWithMCP(t, ctx, "mcp-oauth-refresh", true)
 
@@ -173,29 +190,23 @@ func TestMCPConnectionRefreshesAndPersistsExpiredOAuthToken(t *testing.T) {
 		},
 		Actor: toolsTestUserPrincipal(fixture.User.ID),
 	})
-	if err != nil {
-		t.Fatalf("create MCP OAuth secret: %v", err)
-	}
-	if _, err := fixture.Pool.Exec(ctx, `
+	require.NoError(t, err, "create MCP OAuth secret")
+	_, err = fixture.Pool.Exec(ctx, `
 		UPDATE secret_versions
 		SET created_at = statement_timestamp() - interval '2 hours',
 		    oauth_access_token_expires_at = statement_timestamp() - interval '1 hour'
 		WHERE org_id = $1 AND id = $2
-	`, toolsTestOrgID, initialVersion.ID); err != nil {
-		t.Fatalf("expire MCP OAuth access token: %v", err)
-	}
+	`, toolsTestOrgID, initialVersion.ID)
+	require.NoError(t, err, "expire MCP OAuth access token")
 	conn, found, err := fixture.Store.Execution().GetMCPConnection(ctx, toolsTestProjectID, fixture.Agent.ID, "docs")
-	if err != nil || !found {
-		t.Fatalf("load MCP connection: found=%t err=%v", found, err)
-	}
+	require.NoError(t, err, "load MCP connection")
+	require.True(t, found, "load MCP connection")
 	server := agentconfig.RuntimeMCPServer{
 		ServerKey: "docs",
 		URL:       conn.EndpointURL,
-		Auth: &agentconfig.RuntimeMCPAuth{
-			Type:     agentconfig.MCPAuthTypeOAuth,
-			SecretID: secret.ID,
-		},
+		Auth:      &agentconfig.RuntimeMCPAuth{Type: agentconfig.MCPAuthTypeOAuth, SecretID: secret.ID},
 	}
+	bindIntegrationMCPConnection(t, &conn, server)
 	manager := mcp.Manager{
 		Execution:            fixture.Store.Execution(),
 		Secrets:              fixture.Store.Secrets(),
@@ -210,15 +221,8 @@ func TestMCPConnectionRefreshesAndPersistsExpiredOAuthToken(t *testing.T) {
 	refreshCtx, cancelRefresh := context.WithCancel(ctx)
 	connected := make(chan connectionResult, 1)
 	go func() {
-		wireConn, _, connectErr := manager.Connection(
-			refreshCtx,
-			toolsTestOrgID,
-			toolsTestProjectID,
-			conn,
-			server,
-			"",
-			"",
-		)
+		wireConn, _, connectErr := manager.Connection(refreshCtx, toolsTestOrgID, toolsTestProjectID, conn, server, "",
+			"")
 		connected <- connectionResult{conn: wireConn, err: connectErr}
 	}()
 	select {
@@ -230,46 +234,33 @@ func TestMCPConnectionRefreshesAndPersistsExpiredOAuthToken(t *testing.T) {
 	close(releaseFirstRefresh)
 	firstRefreshReleased = true
 	connection := <-connected
-	if connection.err != nil {
-		t.Fatalf("connect with expired MCP OAuth token: %v", connection.err)
-	}
+	require.NoError(t, connection.err, "connect with expired MCP OAuth token")
 	wireConn := connection.conn
-	if wireConn.BearerToken != "access-new" || refreshCount.Load() != 1 {
-		t.Fatalf("refreshed MCP connection token=%q refreshes=%d", wireConn.BearerToken, refreshCount.Load())
-	}
+	require.Equal(t, "access-new", wireConn.BearerToken, "refreshed MCP connection token")
+	require.Equal(t, int32(1), refreshCount.Load(), "refreshed MCP connection token")
 	payload, err := fixture.Store.Secrets().ReadProjectAvailableSecretPayload(
 		ctx,
 		secretstore.ReadProjectAvailableSecretPayloadInput{
 			OrgID: toolsTestOrgID, ProjectID: toolsTestProjectID, SecretID: secret.ID, Kind: secrets.KindOAuthTokenSet,
 		},
 	)
-	if err != nil {
-		t.Fatalf("read refreshed MCP OAuth secret: %v", err)
-	}
+	require.NoError(t, err, "read refreshed MCP OAuth secret")
 	if payload.CurrentVersionID == initialVersion.ID || payload.Payload[secrets.KeyAccessToken] != "access-new" ||
 		payload.Payload[secrets.KeyRefreshToken] != "refresh-new" ||
 		payload.OAuthAccessTokenRemaining <= 50*time.Minute {
 		t.Fatalf("refreshed MCP OAuth secret = %+v", payload)
 	}
-	if _, err := fixture.Pool.Exec(ctx, `
+	_, err = fixture.Pool.Exec(ctx, `
 		UPDATE secret_versions
 		SET created_at = statement_timestamp() - interval '2 hours',
 		    oauth_access_token_expires_at = statement_timestamp() - interval '1 hour'
 		WHERE org_id = $1 AND id = $2
-	`, toolsTestOrgID, payload.CurrentVersionID); err != nil {
-		t.Fatalf("expire refreshed MCP OAuth access token: %v", err)
-	}
+	`, toolsTestOrgID, payload.CurrentVersionID)
+	require.NoError(t, err, "expire refreshed MCP OAuth access token")
 	connected = make(chan connectionResult, 1)
 	go func() {
-		wireConn, _, connectErr := manager.Connection(
-			context.Background(),
-			toolsTestOrgID,
-			toolsTestProjectID,
-			conn,
-			server,
-			"",
-			"",
-		)
+		wireConn, _, connectErr := manager.Connection(context.Background(), toolsTestOrgID, toolsTestProjectID, conn,
+			server, "", "")
 		connected <- connectionResult{conn: wireConn, err: connectErr}
 	}()
 	select {
@@ -292,31 +283,20 @@ func TestMCPConnectionRefreshesAndPersistsExpiredOAuthToken(t *testing.T) {
 		},
 		Actor: toolsTestUserPrincipal(fixture.User.ID),
 	})
-	if err != nil {
-		t.Fatalf("manual OAuth update during provider refresh: %v", err)
-	}
+	require.NoError(t, err, "manual OAuth update during provider refresh")
 	close(releaseSecondRefresh)
 	secondRefreshReleased = true
 	connection = <-connected
-	if connection.err != nil {
-		t.Fatalf("connect after manual OAuth replacement: %v", connection.err)
-	}
-	if connection.conn.BearerToken != "access-manual" || refreshCount.Load() != 2 {
-		t.Fatalf(
-			"connection after manual replacement token=%q refreshes=%d",
-			connection.conn.BearerToken,
-			refreshCount.Load(),
-		)
-	}
+	require.NoError(t, connection.err, "connect after manual OAuth replacement")
+	require.Equal(t, "access-manual", connection.conn.BearerToken, "connection after manual replacement token")
+	require.Equal(t, int32(2), refreshCount.Load(), "connection after manual replacement token")
 	payload, err = fixture.Store.Secrets().ReadProjectAvailableSecretPayload(
 		ctx,
 		secretstore.ReadProjectAvailableSecretPayloadInput{
 			OrgID: toolsTestOrgID, ProjectID: toolsTestProjectID, SecretID: secret.ID, Kind: secrets.KindOAuthTokenSet,
 		},
 	)
-	if err != nil {
-		t.Fatalf("read manually replaced MCP OAuth secret: %v", err)
-	}
+	require.NoError(t, err, "read manually replaced MCP OAuth secret")
 	if payload.CurrentVersionID != manualSecret.CurrentVersionID ||
 		payload.Payload[secrets.KeyAccessToken] != "access-manual" ||
 		payload.Payload[secrets.KeyRefreshToken] != "refresh-manual" {
@@ -324,15 +304,13 @@ func TestMCPConnectionRefreshesAndPersistsExpiredOAuthToken(t *testing.T) {
 	}
 
 	wireConn, _, err = manager.Connection(ctx, toolsTestOrgID, toolsTestProjectID, conn, server, "", "")
-	if err != nil {
-		t.Fatalf("connect with persisted MCP OAuth token: %v", err)
-	}
-	if wireConn.BearerToken != "access-manual" || refreshCount.Load() != 2 {
-		t.Fatalf("persisted MCP connection token=%q refreshes=%d", wireConn.BearerToken, refreshCount.Load())
-	}
+	require.NoError(t, err, "connect with persisted MCP OAuth token")
+	require.Equal(t, "access-manual", wireConn.BearerToken, "persisted MCP connection token")
+	require.Equal(t, int32(2), refreshCount.Load(), "persisted MCP connection token")
 }
 
 func TestSigV4MCPConnectionRechecksSecretGrant(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newIntegrationToolFixtureWithMCP(t, ctx, "mcp-aws-grant", true)
 	var authorization atomic.Value
@@ -357,22 +335,17 @@ func TestSigV4MCPConnectionRechecksSecretGrant(t *testing.T) {
 		},
 		Actor: toolsTestUserPrincipal(fixture.User.ID),
 	})
-	if err != nil {
-		t.Fatalf("create AWS credentials secret: %v", err)
-	}
+	require.NoError(t, err, "create AWS credentials secret")
 	grant, err := fixture.Store.Secrets().CreateSecretGrant(ctx, secretstore.CreateSecretGrantInput{
 		OrgID:           toolsTestOrgID,
 		SecretID:        secret.ID,
 		TargetProjectID: toolsTestProjectID,
 		Actor:           toolsTestUserPrincipal(fixture.User.ID),
 	})
-	if err != nil {
-		t.Fatalf("grant AWS credentials secret: %v", err)
-	}
+	require.NoError(t, err, "grant AWS credentials secret")
 	conn, found, err := fixture.Store.Execution().GetMCPConnection(ctx, toolsTestProjectID, fixture.Agent.ID, "docs")
-	if err != nil || !found {
-		t.Fatalf("load MCP connection: found=%t err=%v", found, err)
-	}
+	require.NoError(t, err, "load MCP connection")
+	require.True(t, found, "load MCP connection")
 	conn.EndpointURL = endpoint.URL
 	server := agentconfig.RuntimeMCPServer{
 		ServerKey: "docs",
@@ -384,51 +357,38 @@ func TestSigV4MCPConnectionRechecksSecretGrant(t *testing.T) {
 			Region:   "us-west-2",
 		},
 	}
+	bindIntegrationMCPConnection(t, &conn, server)
 	manager := mcp.Manager{Secrets: fixture.Store.Secrets()}
 	wireConn, _, err := manager.Connection(ctx, toolsTestOrgID, toolsTestProjectID, conn, server, "", "")
-	if err != nil {
-		t.Fatalf("connect with granted AWS credentials: %v", err)
-	}
+	require.NoError(t, err, "connect with granted AWS credentials")
 	client := mcp.New(mcp.Options{HTTPClient: endpoint.Client()})
-	if _, err := client.Call(ctx, wireConn, "ping", json.RawMessage(`{}`), 1); err != nil {
-		t.Fatalf("call with granted AWS credentials: %v", err)
-	}
+	_, err = client.Call(ctx, wireConn, "ping", json.RawMessage(`{}`), 1)
+	require.NoError(t, err, "call with granted AWS credentials")
 	gotAuthorization, _ := authorization.Load().(string)
-	if !strings.Contains(gotAuthorization, "AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/") ||
-		!strings.Contains(gotAuthorization, "/us-west-2/execute-api/aws4_request") {
-		t.Fatalf("unexpected AWS Authorization header %q", gotAuthorization)
-	}
-	if gotSessionToken, _ := sessionToken.Load().(string); gotSessionToken != "session-token" {
-		t.Fatalf("AWS session token = %q", gotSessionToken)
-	}
-	if _, err := fixture.Store.Secrets().DeleteSecretGrant(ctx, secretstore.DeleteSecretGrantInput{
+	require.Contains(t, gotAuthorization, "AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/",
+		"unexpected AWS Authorization header")
+	require.Contains(t, gotAuthorization, "/us-west-2/execute-api/aws4_request", "unexpected AWS Authorization header")
+	gotSessionToken, _ := sessionToken.Load().(string)
+	require.Equal(t, "session-token", gotSessionToken, "AWS session token")
+	_, err = fixture.Store.Secrets().DeleteSecretGrant(ctx, secretstore.DeleteSecretGrantInput{
 		OrgID:    toolsTestOrgID,
 		SecretID: secret.ID,
 		GrantID:  grant.ID,
 		Actor:    toolsTestUserPrincipal(fixture.User.ID),
-	}); err != nil {
-		t.Fatalf("delete AWS credentials grant: %v", err)
-	}
-	if _, _, err := manager.Connection(ctx, toolsTestOrgID, toolsTestProjectID, conn, server, "", ""); err == nil {
-		t.Fatal("expected revoked AWS credentials grant to block the connection")
-	}
-	if requests.Load() != 1 {
-		t.Fatalf("AWS MCP requests after grant revocation = %d, want 1", requests.Load())
-	}
+	})
+	require.NoError(t, err, "delete AWS credentials grant")
+	_, _, err = manager.Connection(ctx, toolsTestOrgID, toolsTestProjectID, conn, server, "", "")
+	require.Error(t, err, "expected revoked AWS credentials grant to block the connection")
+	require.Equal(t, int32(1), requests.Load(), "AWS MCP requests after grant revocation")
 }
 
 func TestMCPDispatchRunsAsynchronouslyUnderRuntimeOwnership(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newIntegrationToolFixtureWithMCP(t, ctx, "mcp-async-runtime", true)
 	markIntegrationMCPConnectionReady(t, ctx, fixture)
-	call := fixture.recordToolCall(
-		t,
-		ctx,
-		"call_mcp_async_runtime",
-		toolcatalog.MCPRuntimeToolName("docs", "greet"),
-		`{"name":"Ada"}`,
-		fixture.Now.Add(20*time.Second),
-	)
+	call := fixture.recordToolCall(t, ctx, "call_mcp_async_runtime", toolcatalog.MCPRuntimeToolName("docs", "greet"),
+		`{"name":"Ada"}`, fixture.Now.Add(20*time.Second))
 
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -450,12 +410,8 @@ func TestMCPDispatchRunsAsynchronouslyUnderRuntimeOwnership(t *testing.T) {
 	executor := Executor{Store: fixture.Store, MCP: client}
 	scope := NewAsyncExecutionScope(nil)
 	result, err := executor.Dispatch(WithAsyncExecutionScope(ctx, scope), fixture.turn(), call)
-	if err != nil {
-		t.Fatalf("dispatch MCP tool: %v", err)
-	}
-	if result.Disposition != DispatchDeferred {
-		t.Fatalf("MCP dispatch result = %+v, want deferred", result)
-	}
+	require.NoError(t, err, "dispatch MCP tool")
+	require.Equal(t, DispatchDeferred, result.Disposition, "MCP dispatch result = %+v, want deferred", result)
 	select {
 	case <-started:
 	case <-time.After(5 * time.Second):
@@ -465,7 +421,7 @@ func TestMCPDispatchRunsAsynchronouslyUnderRuntimeOwnership(t *testing.T) {
 	var toolType string
 	var state string
 	var runtimeLockID uuid.UUID
-	if err := fixture.Pool.QueryRow(
+	require.NoError(t, fixture.Pool.QueryRow(
 		ctx,
 		`
 SELECT call.type, call.state, call.runtime_lock_id
@@ -473,44 +429,23 @@ FROM tool_calls call
 WHERE call.id = $1
 `,
 		toolCallID,
-	).Scan(&toolType, &state, &runtimeLockID); err != nil {
-		t.Fatalf("load running MCP tool call: %v", err)
-	}
-	if toolType != toolcatalog.ToolTypeMCP ||
-		state != "running" ||
-		runtimeLockID != fixture.Lock.ID {
-		t.Fatalf(
-			"running MCP tool call type=%q state=%q runtime=%s, want mcp/running/%s",
-			toolType,
-			state,
-			runtimeLockID,
-			fixture.Lock.ID,
-		)
-	}
+	).Scan(&toolType, &state, &runtimeLockID), "load running MCP tool call")
+	require.Equal(t, toolcatalog.ToolTypeMCP, toolType, "running MCP tool call type")
+	require.Equal(t, "running", state, "running MCP tool call state")
+	require.Equal(t, fixture.Lock.ID, runtimeLockID, "running MCP tool call runtime lock")
 	duplicateScope := NewAsyncExecutionScope(NewAsyncExecutionLimiter(1))
-	duplicateResult, err := executor.Dispatch(
-		WithAsyncExecutionScope(ctx, duplicateScope),
-		fixture.turn(),
-		call,
-	)
-	if err != nil {
-		t.Fatalf("duplicate MCP dispatch: %v", err)
-	}
-	if duplicateResult.Disposition != DispatchDeferred {
-		t.Fatalf("duplicate MCP dispatch result = %+v, want deferred", duplicateResult)
-	}
+	duplicateResult, err := executor.Dispatch(WithAsyncExecutionScope(ctx, duplicateScope), fixture.turn(), call)
+	require.NoError(t, err, "duplicate MCP dispatch")
+	require.Equal(t, DispatchDeferred, duplicateResult.Disposition, "duplicate MCP dispatch result = %+v, want deferred",
+		duplicateResult)
 	duplicateScope.Seal()
 	select {
 	case <-duplicateScope.Done():
 	case <-time.After(time.Second):
 		t.Fatal("duplicate MCP dispatch did not release its unused async reservation")
 	}
-	if duplicateScope.Started() {
-		t.Fatal("duplicate MCP dispatch marked its unused async reservation as started")
-	}
-	if calls := client.callToolCount.Load(); calls != 1 {
-		t.Fatalf("MCP tool calls after duplicate dispatch = %d, want 1", calls)
-	}
+	require.False(t, duplicateScope.Started(), "duplicate MCP dispatch marked its unused async reservation as started")
+	require.Equal(t, int32(1), client.callToolCount.Load(), "MCP tool calls after duplicate dispatch")
 	released = true
 	close(release)
 	settleIntegrationAsyncDispatch(t, scope)
@@ -518,17 +453,12 @@ WHERE call.id = $1
 }
 
 func TestMCPDispatchRecordsRemoteToolErrorAsFailed(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newIntegrationToolFixtureWithMCP(t, ctx, "mcp-remote-error", true)
 	markIntegrationMCPConnectionReady(t, ctx, fixture)
-	call := fixture.recordToolCall(
-		t,
-		ctx,
-		"call_mcp_remote_error",
-		toolcatalog.MCPRuntimeToolName("docs", "greet"),
-		`{"name":"Ada"}`,
-		fixture.Now.Add(20*time.Second),
-	)
+	call := fixture.recordToolCall(t, ctx, "call_mcp_remote_error", toolcatalog.MCPRuntimeToolName("docs", "greet"),
+		`{"name":"Ada"}`, fixture.Now.Add(20*time.Second))
 	client := &ownedMCPToolClient{callTool: func(context.Context) (*sdkmcp.CallToolResult, error) {
 		return &sdkmcp.CallToolResult{
 			Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: "remote tool rejected the request"}},
@@ -538,48 +468,26 @@ func TestMCPDispatchRecordsRemoteToolErrorAsFailed(t *testing.T) {
 	executor := Executor{Store: fixture.Store, MCP: client}
 	scope := NewAsyncExecutionScope(nil)
 	result, err := executor.Dispatch(WithAsyncExecutionScope(ctx, scope), fixture.turn(), call)
-	if err != nil {
-		t.Fatalf("dispatch MCP tool: %v", err)
-	}
-	if result.Disposition != DispatchDeferred {
-		t.Fatalf("MCP dispatch result = %+v, want deferred", result)
-	}
+	require.NoError(t, err, "dispatch MCP tool")
+	require.Equal(t, DispatchDeferred, result.Disposition, "MCP dispatch result = %+v, want deferred", result)
 	toolCallID := fixture.toolCallID(t, ctx, call.ID)
 	settleIntegrationAsyncDispatch(t, scope)
 	assertIntegrationToolCallState(t, ctx, fixture, toolCallID, "completed")
-	record, err := fixture.Store.Execution().GetToolCall(
-		ctx,
-		toolsTestProjectID,
-		fixture.Agent.ID,
-		toolCallID,
-	)
-	if err != nil {
-		t.Fatalf("load failed MCP tool call: %v", err)
-	}
-	if record.Outcome != executionstore.ToolResultOutcomeFailed ||
-		!strings.Contains(string(record.ResultContentParts), "remote tool rejected the request") {
-		t.Fatalf("failed MCP tool call = %+v", record)
-	}
+	record, err := fixture.Store.Execution().GetToolCall(ctx, toolsTestProjectID, fixture.Agent.ID, toolCallID)
+	require.NoError(t, err, "load failed MCP tool call")
+	require.Equal(t, executionstore.ToolResultOutcomeFailed, record.Outcome, "failed MCP tool call = %+v", record)
+	require.Contains(t, string(record.ResultContentParts), "remote tool rejected the request",
+		"failed MCP tool call = %+v", record)
 }
 
 func TestMCPDispatchPersistsMediaAndStructuredContentInOrder(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	fixture := newIntegrationToolFixtureWithMCP(
-		t,
-		ctx,
-		"mcp-media-result",
-		true,
-		storage.WithBlobStore(integrationblob.MustOpen(t, ctx)),
-	)
+	fixture := newIntegrationToolFixtureWithMCP(t, ctx, "mcp-media-result", true,
+		storage.WithBlobStore(integrationblob.MustOpen(t, ctx)))
 	markIntegrationMCPConnectionReady(t, ctx, fixture)
-	call := fixture.recordToolCall(
-		t,
-		ctx,
-		"call_mcp_media_result",
-		toolcatalog.MCPRuntimeToolName("docs", "greet"),
-		`{"name":"Ada"}`,
-		fixture.Now.Add(20*time.Second),
-	)
+	call := fixture.recordToolCall(t, ctx, "call_mcp_media_result", toolcatalog.MCPRuntimeToolName("docs", "greet"),
+		`{"name":"Ada"}`, fixture.Now.Add(20*time.Second))
 	media := []byte("\x89PNG\r\n\x1a\nmcp-result")
 	client := &ownedMCPToolClient{callTool: func(context.Context) (*sdkmcp.CallToolResult, error) {
 		return &sdkmcp.CallToolResult{
@@ -593,28 +501,15 @@ func TestMCPDispatchPersistsMediaAndStructuredContentInOrder(t *testing.T) {
 	executor := Executor{Store: fixture.Store, MCP: client}
 	scope := NewAsyncExecutionScope(nil)
 	result, err := executor.Dispatch(WithAsyncExecutionScope(ctx, scope), fixture.turn(), call)
-	if err != nil {
-		t.Fatalf("dispatch MCP media tool: %v", err)
-	}
-	if result.Disposition != DispatchDeferred {
-		t.Fatalf("MCP dispatch result = %+v, want deferred", result)
-	}
+	require.NoError(t, err, "dispatch MCP media tool")
+	require.Equal(t, DispatchDeferred, result.Disposition, "MCP dispatch result = %+v, want deferred", result)
 	toolCallID := fixture.toolCallID(t, ctx, call.ID)
 	settleIntegrationAsyncDispatch(t, scope)
 	assertIntegrationToolCallState(t, ctx, fixture, toolCallID, "completed")
-	record, err := fixture.Store.Execution().GetToolCall(
-		ctx,
-		toolsTestProjectID,
-		fixture.Agent.ID,
-		toolCallID,
-	)
-	if err != nil {
-		t.Fatalf("load completed MCP media tool: %v", err)
-	}
+	record, err := fixture.Store.Execution().GetToolCall(ctx, toolsTestProjectID, fixture.Agent.ID, toolCallID)
+	require.NoError(t, err, "load completed MCP media tool")
 	var parts []map[string]any
-	if err := json.Unmarshal(record.ResultContentParts, &parts); err != nil {
-		t.Fatalf("decode MCP media result: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(record.ResultContentParts, &parts), "decode MCP media result")
 	if len(parts) != 3 ||
 		parts[0]["type"] != "text" ||
 		parts[1]["type"] != "media_ref" ||
@@ -626,48 +521,24 @@ func TestMCPDispatchPersistsMediaAndStructuredContentInOrder(t *testing.T) {
 		t.Fatalf("MCP media result artifact id = %v", parts[1]["artifact_id"])
 	}
 	artifactID, err := uuid.Parse(rawArtifactID)
-	if err != nil {
-		t.Fatalf("parse MCP result artifact id: %v", err)
-	}
-	content, artifact, err := fixture.Store.Artifacts().GetArtifactBlob(
-		ctx,
-		toolsTestProjectID,
-		fixture.Agent.ID,
-		artifactID,
-	)
-	if err != nil {
-		t.Fatalf("load MCP result artifact: %v", err)
-	}
-	if artifact.ContentType != "image/png" || !bytes.Equal(content, media) {
-		t.Fatalf(
-			"MCP result artifact content_type=%q content=%q",
-			artifact.ContentType,
-			content,
-		)
-	}
+	require.NoError(t, err, "parse MCP result artifact id")
+	content, artifact, err := fixture.Store.Artifacts().GetArtifactBlob(ctx, toolsTestProjectID, fixture.Agent.ID,
+		artifactID)
+	require.NoError(t, err, "load MCP result artifact")
+	require.Equal(t, "image/png", artifact.ContentType, "MCP result artifact content_type content=%q", content)
+	require.True(t, bytes.Equal(content, media), "MCP result artifact content_type content=%q", content)
 }
 
 func TestMCPDispatchRejectsInactiveRuntimeBeforeExternalCall(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newIntegrationToolFixtureWithMCP(t, ctx, "mcp-inactive-replay", true)
 	markIntegrationMCPConnectionReady(t, ctx, fixture)
-	call := fixture.recordToolCall(
-		t,
-		ctx,
-		"call_mcp_inactive_replay",
-		toolcatalog.MCPRuntimeToolName("docs", "greet"),
-		`{"name":"Ada"}`,
-		fixture.Now.Add(20*time.Second),
-	)
+	call := fixture.recordToolCall(t, ctx, "call_mcp_inactive_replay", toolcatalog.MCPRuntimeToolName("docs", "greet"),
+		`{"name":"Ada"}`, fixture.Now.Add(20*time.Second))
 
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		toolsTestProjectID,
-		fixture.Agent.ID,
-		fixture.Lock.ID,
-	); err != nil {
-		t.Fatalf("release runtime lock: %v", err)
-	}
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, toolsTestProjectID, fixture.Agent.ID,
+		fixture.Lock.ID), "release runtime lock")
 	client := &ownedMCPToolClient{callTool: func(context.Context) (*sdkmcp.CallToolResult, error) {
 		return &sdkmcp.CallToolResult{}, nil
 	}}
@@ -675,32 +546,74 @@ func TestMCPDispatchRejectsInactiveRuntimeBeforeExternalCall(t *testing.T) {
 	if _, err := executor.Dispatch(ctx, fixture.turn(), call); !errors.Is(err, storeerr.ErrRuntimeLockInactive) {
 		t.Fatalf("dispatch with inactive runtime error = %v, want ErrRuntimeLockInactive", err)
 	}
-	if client.callToolCount.Load() != 0 {
-		t.Fatalf("MCP tool calls = %d, want 0", client.callToolCount.Load())
-	}
+	require.Equal(t, int32(0), client.callToolCount.Load(), "MCP tool calls")
 }
 
-func TestMCPDispatchDoesNotRefreshAfterOwnershipLoss(t *testing.T) {
+func TestMCPDispatchBoundsSessionRefreshButNotTheRetriedToolCall(t *testing.T) {
 	ctx := context.Background()
-	fixture := newIntegrationToolFixtureWithMCP(t, ctx, "mcp-lost-before-refresh", true)
+	fixture := newIntegrationToolFixtureWithMCP(t, ctx, "mcp-refresh-budget", true)
 	markIntegrationMCPConnectionReady(t, ctx, fixture)
 	call := fixture.recordToolCall(
 		t,
 		ctx,
-		"call_mcp_lost_before_refresh",
+		"call_mcp_refresh_budget",
 		toolcatalog.MCPRuntimeToolName("docs", "greet"),
 		`{"name":"Ada"}`,
 		fixture.Now.Add(20*time.Second),
 	)
 
+	var retryBudget atomic.Int64
+	client := &ownedMCPToolClient{}
+	client.callTool = func(ctx context.Context) (*sdkmcp.CallToolResult, error) {
+		if client.callToolCount.Load() == 1 {
+			return nil, mcp.ErrSessionExpired
+		}
+		if deadline, ok := ctx.Deadline(); ok {
+			retryBudget.Store(int64(time.Until(deadline)))
+		}
+		return &sdkmcp.CallToolResult{
+			Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: "hello Ada"}},
+		}, nil
+	}
+	executor := Executor{Store: fixture.Store, MCP: client}
+	scope := NewAsyncExecutionScope(nil)
+	result, err := executor.Dispatch(WithAsyncExecutionScope(ctx, scope), fixture.turn(), call)
+	if err != nil {
+		t.Fatalf("dispatch MCP tool: %v", err)
+	}
+	if result.Disposition != DispatchDeferred {
+		t.Fatalf("MCP dispatch result = %+v, want deferred", result)
+	}
+	toolCallID := fixture.toolCallID(t, ctx, call.ID)
+	settleIntegrationAsyncDispatch(t, scope)
+	assertIntegrationToolCallState(t, ctx, fixture, toolCallID, "completed")
+	if client.callToolCount.Load() != 2 || client.initializeCount.Load() != 1 {
+		t.Fatalf(
+			"MCP tool calls = %d, refreshes = %d; want 2 and 1",
+			client.callToolCount.Load(),
+			client.initializeCount.Load(),
+		)
+	}
+	if budget := time.Duration(client.initializeBudget.Load()); budget <= 0 || budget > 15*time.Second {
+		t.Fatalf("session refresh budget = %s, want at most 15s", budget)
+	}
+	if budget := time.Duration(retryBudget.Load()); budget <= time.Minute {
+		t.Fatalf("retried tool call budget = %s, want the tool call's own budget", budget)
+	}
+}
+
+func TestMCPDispatchDoesNotRefreshAfterOwnershipLoss(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fixture := newIntegrationToolFixtureWithMCP(t, ctx, "mcp-lost-before-refresh", true)
+	markIntegrationMCPConnectionReady(t, ctx, fixture)
+	call := fixture.recordToolCall(t, ctx, "call_mcp_lost_before_refresh",
+		toolcatalog.MCPRuntimeToolName("docs", "greet"), `{"name":"Ada"}`, fixture.Now.Add(20*time.Second))
+
 	client := &ownedMCPToolClient{}
 	client.callTool = func(context.Context) (*sdkmcp.CallToolResult, error) {
-		if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-			ctx,
-			toolsTestProjectID,
-			fixture.Agent.ID,
-			fixture.Lock.ID,
-		); err != nil {
+		if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, toolsTestProjectID, fixture.Agent.ID,
+			fixture.Lock.ID); err != nil {
 			t.Errorf("release runtime lock after first MCP call: %v", err)
 			return nil, fmt.Errorf("release runtime lock after first MCP call: %w", err)
 		}
@@ -709,35 +622,114 @@ func TestMCPDispatchDoesNotRefreshAfterOwnershipLoss(t *testing.T) {
 	executor := Executor{Store: fixture.Store, MCP: client}
 	scope := NewAsyncExecutionScope(nil)
 	result, err := executor.Dispatch(WithAsyncExecutionScope(ctx, scope), fixture.turn(), call)
-	if err != nil {
-		t.Fatalf("dispatch MCP tool before ownership loss: %v", err)
-	}
-	if result.Disposition != DispatchDeferred {
-		t.Fatalf("MCP dispatch result = %+v, want deferred", result)
-	}
+	require.NoError(t, err, "dispatch MCP tool before ownership loss")
+	require.Equal(t, DispatchDeferred, result.Disposition, "MCP dispatch result = %+v, want deferred", result)
 	toolCallID := fixture.toolCallID(t, ctx, call.ID)
 	settleIntegrationAsyncDispatch(t, scope)
 	assertIntegrationToolCallState(t, ctx, fixture, toolCallID, "completed")
-	if client.callToolCount.Load() != 1 {
-		t.Fatalf("MCP tool calls = %d, want 1", client.callToolCount.Load())
+	require.Equal(t, int32(1), client.callToolCount.Load(), "MCP tool calls")
+	require.Equal(t, int32(0), client.initializeCount.Load(), "MCP refresh attempts")
+}
+
+func TestMCPDispatchRefusesConnectionOfAnotherServerConfig(t *testing.T) {
+	ctx := context.Background()
+	fixture := newIntegrationToolFixtureWithMCP(t, ctx, "mcp-stale-config", true)
+	markIntegrationMCPConnectionReady(t, ctx, fixture)
+	setIntegrationMCPConnectionConfigHash(t, ctx, fixture, "another-config")
+	call := fixture.recordToolCall(t, ctx, "call_mcp_stale_config", toolcatalog.MCPRuntimeToolName("docs", "greet"),
+		`{"name":"Ada"}`, fixture.Now.Add(20*time.Second))
+	client := &ownedMCPToolClient{callTool: func(context.Context) (*sdkmcp.CallToolResult, error) {
+		return &sdkmcp.CallToolResult{}, nil
+	}}
+	executor := Executor{Store: fixture.Store, MCP: client}
+	scope := NewAsyncExecutionScope(nil)
+	if _, err := executor.Dispatch(WithAsyncExecutionScope(ctx, scope), fixture.turn(), call); err != nil {
+		t.Fatalf("dispatch MCP tool: %v", err)
 	}
-	if client.initializeCount.Load() != 0 {
-		t.Fatalf("MCP refresh attempts = %d, want 0", client.initializeCount.Load())
+	settleIntegrationAsyncDispatch(t, scope)
+	assertIntegrationMCPCallRefusedForConfig(t, ctx, fixture, call.ID, "not ready for the agent's current configuration")
+	if client.callToolCount.Load() != 0 || client.initializeCount.Load() != 0 {
+		t.Fatalf("MCP calls = %d, initializations = %d, want none", client.callToolCount.Load(),
+			client.initializeCount.Load())
+	}
+}
+
+func TestMCPDispatchRefusesReloadedConnectionOfAnotherServerConfig(t *testing.T) {
+	ctx := context.Background()
+	fixture := newIntegrationToolFixtureWithMCP(t, ctx, "mcp-stale-reload", true)
+	markIntegrationMCPConnectionReady(t, ctx, fixture)
+	call := fixture.recordToolCall(t, ctx, "call_mcp_stale_reload", toolcatalog.MCPRuntimeToolName("docs", "greet"),
+		`{"name":"Ada"}`, fixture.Now.Add(20*time.Second))
+	client := &ownedMCPToolClient{}
+	client.callTool = func(context.Context) (*sdkmcp.CallToolResult, error) {
+		setIntegrationMCPConnectionConfigHash(t, ctx, fixture, "another-config")
+		return nil, mcp.ErrSessionExpired
+	}
+	executor := Executor{Store: fixture.Store, MCP: client}
+	scope := NewAsyncExecutionScope(nil)
+	if _, err := executor.Dispatch(WithAsyncExecutionScope(ctx, scope), fixture.turn(), call); err != nil {
+		t.Fatalf("dispatch MCP tool: %v", err)
+	}
+	settleIntegrationAsyncDispatch(t, scope)
+	assertIntegrationMCPCallRefusedForConfig(t, ctx, fixture, call.ID, "no longer for this server configuration")
+	if client.callToolCount.Load() != 1 || client.initializeCount.Load() != 0 {
+		t.Fatalf("MCP calls = %d, initializations = %d, want only the first call", client.callToolCount.Load(),
+			client.initializeCount.Load())
+	}
+	conn, found, err := fixture.Store.Execution().GetMCPConnection(ctx, toolsTestProjectID, fixture.Agent.ID, "docs")
+	if err != nil || !found {
+		t.Fatalf("load MCP connection: found=%t err=%v", found, err)
+	}
+	if conn.State == executionstore.MCPConnectionStateFailed {
+		t.Fatal("a connection of another config was marked failed by a caller with a stale config")
+	}
+}
+
+func bindIntegrationMCPConnection(
+	t *testing.T, conn *executionstore.MCPConnectionRecord, server agentconfig.RuntimeMCPServer,
+) {
+	t.Helper()
+	hash, err := executionstore.MCPServerConfigHash(server)
+	if err != nil {
+		t.Fatalf("hash MCP server config: %v", err)
+	}
+	conn.ConfigHash = hash
+}
+
+func setIntegrationMCPConnectionConfigHash(
+	t *testing.T, ctx context.Context, fixture integrationToolFixture, hash string,
+) {
+	t.Helper()
+	if _, err := fixture.Pool.Exec(ctx,
+		`UPDATE agent_mcp_connections SET config_hash = $1 WHERE agent_id = $2 AND server_key = 'docs'`,
+		hash, fixture.Agent.ID); err != nil {
+		t.Errorf("set MCP connection config hash: %v", err)
+	}
+}
+
+func assertIntegrationMCPCallRefusedForConfig(
+	t *testing.T, ctx context.Context, fixture integrationToolFixture, callID, message string,
+) {
+	t.Helper()
+	toolCallID := fixture.toolCallID(t, ctx, callID)
+	assertIntegrationToolCallState(t, ctx, fixture, toolCallID, "completed")
+	record, err := fixture.Store.Execution().GetToolCall(ctx, toolsTestProjectID, fixture.Agent.ID, toolCallID)
+	if err != nil {
+		t.Fatalf("load MCP tool call: %v", err)
+	}
+	if record.Outcome != executionstore.ToolResultOutcomeFailed ||
+		!strings.Contains(string(record.ResultContentParts), message) {
+		t.Fatalf("MCP tool call = %s %s, want failed with %q", record.Outcome, record.ResultContentParts, message)
 	}
 }
 
 func TestMCPDispatchRecordsUnknownOutcomeWhenExecutionIsInterrupted(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newIntegrationToolFixtureWithMCP(t, ctx, "mcp-interrupted", true)
 	markIntegrationMCPConnectionReady(t, ctx, fixture)
-	call := fixture.recordToolCall(
-		t,
-		ctx,
-		"call_mcp_interrupted",
-		toolcatalog.MCPRuntimeToolName("docs", "greet"),
-		`{"name":"Ada"}`,
-		fixture.Now.Add(20*time.Second),
-	)
+	call := fixture.recordToolCall(t, ctx, "call_mcp_interrupted", toolcatalog.MCPRuntimeToolName("docs", "greet"),
+		`{"name":"Ada"}`, fixture.Now.Add(20*time.Second))
 
 	started := make(chan struct{})
 	client := &ownedMCPToolClient{callTool: func(ctx context.Context) (*sdkmcp.CallToolResult, error) {
@@ -749,12 +741,8 @@ func TestMCPDispatchRecordsUnknownOutcomeWhenExecutionIsInterrupted(t *testing.T
 	executionCtx, cancelExecution := context.WithCancel(ctx)
 	scope := NewAsyncExecutionScope(nil)
 	result, err := executor.Dispatch(WithAsyncExecutionScope(executionCtx, scope), fixture.turn(), call)
-	if err != nil {
-		t.Fatalf("dispatch MCP tool: %v", err)
-	}
-	if result.Disposition != DispatchDeferred {
-		t.Fatalf("MCP dispatch result = %+v, want deferred", result)
-	}
+	require.NoError(t, err, "dispatch MCP tool")
+	require.Equal(t, DispatchDeferred, result.Disposition, "MCP dispatch result = %+v, want deferred", result)
 	select {
 	case <-started:
 	case <-time.After(5 * time.Second):
@@ -766,10 +754,8 @@ func TestMCPDispatchRecordsUnknownOutcomeWhenExecutionIsInterrupted(t *testing.T
 	settleIntegrationAsyncDispatch(t, scope)
 	assertIntegrationToolCallState(t, ctx, fixture, toolCallID, "completed")
 	record, err := fixture.Store.Execution().GetToolCall(ctx, toolsTestProjectID, fixture.Agent.ID, toolCallID)
-	if err != nil {
-		t.Fatalf("load interrupted MCP tool call: %v", err)
-	}
-	if !strings.Contains(string(record.ResultContentParts), "async_tool_interrupted") ||
+	require.NoError(t, err, "load interrupted MCP tool call")
+	if !strings.Contains(string(record.ResultContentParts), "outcome_unknown") ||
 		!strings.Contains(string(record.ResultContentParts), executionpolicy.InterruptedToolMessage) {
 		t.Fatalf("interrupted MCP result = %s", record.ResultContentParts)
 	}
@@ -794,14 +780,10 @@ func assertIntegrationToolCallState(
 ) {
 	t.Helper()
 	var state string
-	if err := fixture.Pool.QueryRow(ctx, `SELECT state FROM tool_calls WHERE id = $1`, toolCallID).Scan(
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `SELECT state FROM tool_calls WHERE id = $1`, toolCallID).Scan(
 		&state,
-	); err != nil {
-		t.Fatalf("load MCP tool call state: %v", err)
-	}
-	if state != want {
-		t.Fatalf("MCP tool call state = %q, want %q", state, want)
-	}
+	), "load MCP tool call state")
+	require.Equal(t, want, state, "MCP tool call state")
 }
 
 func markIntegrationMCPConnectionReady(
@@ -810,15 +792,9 @@ func markIntegrationMCPConnectionReady(
 	fixture integrationToolFixture,
 ) {
 	t.Helper()
-	conn, found, err := fixture.Store.Execution().GetMCPConnection(
-		ctx,
-		toolsTestProjectID,
-		fixture.Agent.ID,
-		"docs",
-	)
-	if err != nil || !found {
-		t.Fatalf("load MCP connection: found=%t err=%v", found, err)
-	}
+	conn, found, err := fixture.Store.Execution().GetMCPConnection(ctx, toolsTestProjectID, fixture.Agent.ID, "docs")
+	require.NoError(t, err, "load MCP connection")
+	require.True(t, found, "load MCP connection")
 	owner := uuid.New()
 	placeholder, acquired, err := fixture.Store.Execution().AcquireMCPServerCatalogRefreshLease(
 		ctx,
@@ -831,9 +807,8 @@ func markIntegrationMCPConnectionReady(
 			TTL:        time.Minute,
 		},
 	)
-	if err != nil || !acquired {
-		t.Fatalf("acquire catalog lease: acquired=%t err=%v", acquired, err)
-	}
+	require.NoError(t, err, "acquire catalog lease")
+	require.True(t, acquired, "acquire catalog lease")
 	catalog, err := fixture.Store.Execution().MarkMCPServerCatalogFetched(
 		ctx,
 		executionstore.MarkMCPServerCatalogFetchedInput{
@@ -847,10 +822,8 @@ func markIntegrationMCPConnectionReady(
 			ToolsFreshFor:      time.Minute,
 		},
 	)
-	if err != nil {
-		t.Fatalf("seed catalog: %v", err)
-	}
-	if _, err := fixture.Store.Execution().MarkMCPConnectionReady(ctx, executionstore.MarkMCPConnectionReadyInput{
+	require.NoError(t, err, "seed catalog")
+	_, err = fixture.Store.Execution().MarkMCPConnectionReady(ctx, executionstore.MarkMCPConnectionReadyInput{
 		ProjectID:          toolsTestProjectID,
 		AgentID:            fixture.Agent.ID,
 		ID:                 conn.ID,
@@ -858,7 +831,6 @@ func markIntegrationMCPConnectionReady(
 		MCPSessionID:       "active-session",
 		ProtocolVersion:    mcp.LegacyProtocolVersion,
 		CatalogID:          catalog.ID,
-	}); err != nil {
-		t.Fatalf("mark MCP connection ready: %v", err)
-	}
+	})
+	require.NoError(t, err, "mark MCP connection ready")
 }

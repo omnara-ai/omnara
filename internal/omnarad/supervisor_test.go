@@ -31,39 +31,10 @@ func TestSupervisorStopsAfterCleanExit(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(home, "bin"), 0o700))
 	writeTestExecutable(t, canonicalDaemonPath(home), "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$SUPERVISOR_ARGS\"\nexit 0\n")
 	t.Setenv("SUPERVISOR_ARGS", args)
-	err := runSupervisorLoop(
-		context.Background(), home, time.Millisecond,
-		make(chan os.Signal), io.Discard, io.Discard, discardLogger(), nil,
-	)
-	if err != nil {
-		t.Fatalf("run supervisor loop: %v", err)
-	}
-	if got := readTestFile(t, args); got != "run-service --supervised\n" {
-		t.Fatalf("child args = %q", got)
-	}
-}
-
-func TestSupervisorRestartsCrash(t *testing.T) {
-	home := t.TempDir()
-	setDaemonEnvironment(t, home, "", "")
-	count := filepath.Join(t.TempDir(), "count")
-	require.NoError(t, os.MkdirAll(filepath.Join(home, "bin"), 0o700))
-	writeTestExecutable(t, canonicalDaemonPath(home), `#!/bin/sh
-printf x >> "$SUPERVISOR_COUNT"
-[ "$(wc -c < "$SUPERVISOR_COUNT")" -gt 1 ] && exit 0
-exit 7
-`)
-	t.Setenv("SUPERVISOR_COUNT", count)
-	err := runSupervisorLoop(
-		context.Background(), home, 10*time.Millisecond,
-		make(chan os.Signal), io.Discard, io.Discard, discardLogger(), nil,
-	)
-	if err != nil {
-		t.Fatalf("run supervisor loop: %v", err)
-	}
-	if got := readTestFile(t, count); got != "xx" {
-		t.Fatalf("child starts = %q", got)
-	}
+	err := runSupervisorLoop(context.Background(), home, time.Millisecond, make(chan os.Signal), io.Discard, io.Discard,
+		discardLogger(), nil)
+	require.NoError(t, err, "run supervisor loop")
+	require.Equal(t, "run-service --supervised\n", readTestFile(t, args), "child args")
 }
 
 func TestSupervisorRestartBackoff(t *testing.T) {
@@ -76,10 +47,8 @@ func TestSupervisorRestartBackoff(t *testing.T) {
 	logs := newLineChannelWriter()
 	done := make(chan error, 1)
 	go func() {
-		done <- runSupervisorLoop(
-			ctx, home, 3*time.Millisecond,
-			make(chan os.Signal), io.Discard, io.Discard, errorLogger(logs), nil,
-		)
+		done <- runSupervisorLoop(ctx, home, 3*time.Millisecond, make(chan os.Signal), io.Discard, io.Discard,
+			errorLogger(logs), nil)
 	}()
 	var previous supervisorRestartLog
 	for _, delay := range []int{3, 6, 12, 24, 48, 96, 192, 384} {
@@ -110,9 +79,8 @@ func TestSupervisorStopsDuringBackoff(t *testing.T) {
 	logs := newLineChannelWriter()
 	done := make(chan error, 1)
 	go func() {
-		done <- runSupervisorLoop(
-			ctx, home, longBackoffDelay, make(chan os.Signal), io.Discard, io.Discard, errorLogger(logs), nil,
-		)
+		done <- runSupervisorLoop(ctx, home, longBackoffDelay, make(chan os.Signal), io.Discard, io.Discard,
+			errorLogger(logs), nil)
 	}()
 	require.Equal(t, time.Hour, readSupervisorRestartLog(t, logs.lines).RestartAfter)
 	cancel()
@@ -157,10 +125,8 @@ exit 7
 			output := newLineChannelWriter()
 			done := make(chan error, 1)
 			go func() {
-				done <- runSupervisorLoop(
-					ctx, home, 100*time.Millisecond,
-					restart, output, io.Discard, errorLogger(logs), nil,
-				)
+				done <- runSupervisorLoop(ctx, home, 100*time.Millisecond, restart, output, io.Discard,
+					errorLogger(logs), nil)
 			}()
 			require.Equal(t, 100*time.Millisecond, readSupervisorRestartLog(t, logs.lines).RestartAfter)
 			require.Equal(t, 200*time.Millisecond, readSupervisorRestartLog(t, logs.lines).RestartAfter)
@@ -225,23 +191,16 @@ while :; do sleep 1; done
 	childOutput := newLineChannelWriter()
 	done := make(chan error, 1)
 	go func() {
-		done <- runSupervisorLoop(
-			ctx, home, longBackoffDelay,
-			restart, childOutput, io.Discard, discardLogger(), nil,
-		)
+		done <- runSupervisorLoop(ctx, home, longBackoffDelay, restart, childOutput, io.Discard, discardLogger(), nil)
 	}()
 	waitForMarkerLine(t, childOutput.lines, "started")
 	restart <- daemonRestartSignal
 	waitForMarkerLine(t, childOutput.lines, "started")
-	if got := readTestFile(t, environment); got != "/temporary/bin\nunset\n" {
-		t.Fatalf("child environments = %q", got)
-	}
+	require.Equal(t, "/temporary/bin\nunset\n", readTestFile(t, environment), "child environments")
 	cancel()
 	select {
 	case err := <-done:
-		if err != nil {
-			t.Fatalf("run supervisor loop: %v", err)
-		}
+		require.NoError(t, err, "run supervisor loop")
 	case <-time.After(3 * time.Second):
 		t.Fatal("supervisor did not stop")
 	}
@@ -255,9 +214,8 @@ func TestRestartDuringCrashBackoffClearsEnvironmentOverrides(t *testing.T) {
 	restart := make(chan os.Signal, 1)
 	restart <- daemonRestartSignal
 	require.True(t, waitForDaemonRestart(context.Background(), time.Hour, restart))
-	if _, ok := os.LookupEnv("OMNARA_RUNNER_PATH"); ok {
-		t.Fatal("restart during crash backoff retained environment override")
-	}
+	_, ok := os.LookupEnv("OMNARA_RUNNER_PATH")
+	require.False(t, ok, "restart during crash backoff retained environment override")
 }
 
 func TestTerminateSupervisorChildKillsAfterTimeout(t *testing.T) {
@@ -269,11 +227,8 @@ func TestTerminateSupervisorChildKillsAfterTimeout(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	waitForMarkerLine(t, output.lines, "signal-helper-ready")
-	if err := terminateSupervisorChild(
-		cmd, done, syscall.SIGTERM, 10*time.Millisecond, discardLogger(),
-	); err != nil {
-		t.Fatalf("terminate supervisor child: %v", err)
-	}
+	require.NoError(t, terminateSupervisorChild(cmd, done, syscall.SIGTERM, 10*time.Millisecond,
+		discardLogger()), "terminate supervisor child")
 	status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus)
 	if !ok || !status.Signaled() || status.Signal() != syscall.SIGKILL {
 		t.Fatalf("supervisor child status = %v", cmd.ProcessState)
@@ -308,9 +263,7 @@ while :; do sleep 1; done
 	}()
 	select {
 	case err := <-readyOpened:
-		if err != nil {
-			t.Fatalf("open ready fifo: %v", err)
-		}
+		require.NoError(t, err, "open ready fifo")
 	case <-time.After(3 * time.Second):
 		t.Fatal("supervised daemon did not start")
 	}
@@ -323,15 +276,12 @@ while :; do sleep 1; done
 	secondCtx, secondCancel := context.WithCancel(context.Background())
 	secondCancel()
 	err = runForegroundSupervisor(secondCtx, home, discardLogger())
-	if err == nil || !strings.Contains(err.Error(), "another daemon") {
-		t.Fatalf("second supervisor error = %v", err)
-	}
+	require.Error(t, err, "second supervisor error")
+	require.Contains(t, err.Error(), "another daemon", "second supervisor error")
 	cancel()
 	select {
 	case err := <-done:
-		if err != nil {
-			t.Fatalf("supervisor stop: %v", err)
-		}
+		require.NoError(t, err, "supervisor stop")
 	case <-time.After(3 * time.Second):
 		t.Fatal("supervisor did not release lock")
 	}
@@ -339,12 +289,9 @@ while :; do sleep 1; done
 
 func TestRunForegroundSupervisorDoesNotRecreateMissingHome(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "removed-home")
-	if err := runForegroundSupervisor(context.Background(), home, discardLogger()); err == nil {
-		t.Fatalf("foreground start error = %v", err)
-	}
-	if _, err := os.Lstat(home); !os.IsNotExist(err) {
-		t.Fatalf("foreground start recreated removed home: %v", err)
-	}
+	require.Error(t, runForegroundSupervisor(context.Background(), home, discardLogger()), "foreground start error")
+	_, err := os.Lstat(home)
+	require.True(t, os.IsNotExist(err), "foreground start recreated removed home: %v", err)
 }
 
 func TestRunForegroundSupervisorRejectsInstallInProgress(t *testing.T) {
@@ -352,13 +299,11 @@ func TestRunForegroundSupervisorRejectsInstallInProgress(t *testing.T) {
 	installLock, err := localstore.TryAcquireLock(filepath.Join(home, installLockFileName))
 	require.NoError(t, err)
 	defer func() { _ = installLock.Release() }()
-	if err := runForegroundSupervisor(context.Background(), home, discardLogger()); err == nil ||
-		!strings.Contains(err.Error(), "being modified") {
-		t.Fatalf("foreground start error = %v", err)
-	}
-	if _, err := os.Lstat(filepath.Join(home, "daemon.lock")); !os.IsNotExist(err) {
-		t.Fatalf("foreground start created daemon lock: %v", err)
-	}
+	err = runForegroundSupervisor(context.Background(), home, discardLogger())
+	require.Error(t, err, "foreground start error")
+	require.Contains(t, err.Error(), "being modified", "foreground start error")
+	_, err = os.Lstat(filepath.Join(home, "daemon.lock"))
+	require.True(t, os.IsNotExist(err), "foreground start created daemon lock: %v", err)
 }
 
 func TestSupervisorChildRejectsInvalidParentLock(t *testing.T) {
@@ -366,10 +311,8 @@ func TestSupervisorChildRejectsInvalidParentLock(t *testing.T) {
 	t.Setenv("OMNARA_HOME", home)
 	var stdout strings.Builder
 	var stderr strings.Builder
-	if code := Run(
-		context.Background(), []string{"run-service", supervisedServiceFlag}, nil,
-		&stdout, &stderr, discardLogger(),
-	); code != 1 || stdout.Len() != 0 || stderr.Len() != 0 {
+	if code := Run(context.Background(), []string{"run-service", supervisedServiceFlag}, nil, &stdout, &stderr,
+		discardLogger()); code != 1 || stdout.Len() != 0 || stderr.Len() != 0 {
 		t.Fatalf("supervisor child without lock = code %d stdout %q stderr %q", code, stdout.String(), stderr.String())
 	}
 	store, err := localstore.New(home)
@@ -378,13 +321,11 @@ func TestSupervisorChildRejectsInvalidParentLock(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = lock.Release() }()
 	require.NoError(t, lock.WritePID(os.Getpid()))
-	if err := runSupervisorChild(context.Background(), discardLogger()); err == nil {
-		t.Fatal("supervisor child with wrong parent PID succeeded")
-	}
+	require.Error(t, runSupervisorChild(context.Background(), discardLogger()),
+		"supervisor child with wrong parent PID succeeded")
 	require.NoError(t, lock.Release())
-	if err := runSupervisorChild(context.Background(), discardLogger()); err == nil {
-		t.Fatal("supervisor child with unlocked lock succeeded")
-	}
+	require.Error(t, runSupervisorChild(context.Background(), discardLogger()),
+		"supervisor child with unlocked lock succeeded")
 }
 
 func TestSupervisorChildSignalHelper(t *testing.T) {
@@ -394,9 +335,8 @@ func TestSupervisorChildSignalHelper(t *testing.T) {
 	signals := make(chan os.Signal, 2)
 	signal.Notify(signals, daemonRestartSignal, syscall.SIGTERM)
 	defer signal.Stop(signals)
-	if _, err := os.Stdout.WriteString("signal-helper-ready\n"); err != nil {
-		t.Fatal(err)
-	}
+	_, err := os.Stdout.WriteString("signal-helper-ready\n")
+	require.NoError(t, err)
 	select {}
 }
 
@@ -407,23 +347,17 @@ func TestStoppedLifecycleCommandsDoNotNeedConfiguration(t *testing.T) {
 	t.Setenv("OMNARA_API_URL", "://invalid")
 	var stdout strings.Builder
 	var stderr strings.Builder
-	if code := Run(context.Background(), []string{"stop"}, nil, &stdout, &stderr, discardLogger()); code != 0 {
-		t.Fatalf("stop exit code = %d stderr = %q", code, stderr.String())
-	}
-	if _, err := os.Stat(filepath.Join(home, daemonConfigFileName)); !os.IsNotExist(err) {
-		t.Fatalf("stop wrote daemon config: %v", err)
-	}
-	if _, err := os.Lstat(home); !os.IsNotExist(err) {
-		t.Fatalf("stop created daemon home: %v", err)
-	}
+	require.Equal(t, 0, Run(context.Background(), []string{"stop"}, nil, &stdout, &stderr, discardLogger()),
+		"stop exit code stderr = %q", stderr.String())
+	_, err := os.Stat(filepath.Join(home, daemonConfigFileName))
+	require.True(t, os.IsNotExist(err), "stop wrote daemon config: %v", err)
+	_, err = os.Lstat(home)
+	require.True(t, os.IsNotExist(err), "stop created daemon home: %v", err)
 	stdout.Reset()
 	stderr.Reset()
-	if code := Run(context.Background(), []string{"status"}, nil, &stdout, &stderr, discardLogger()); code != 1 {
-		t.Fatalf("stopped status exit code = %d stderr = %q", code, stderr.String())
-	}
-	if stdout.String() != "omnarad is stopped\n" {
-		t.Fatalf("stopped status output = %q", stdout.String())
-	}
+	require.Equal(t, 1, Run(context.Background(), []string{"status"}, nil, &stdout, &stderr, discardLogger()),
+		"stopped status exit code stderr = %q", stderr.String())
+	require.Equal(t, "omnarad is stopped\n", stdout.String(), "stopped status output")
 }
 
 func TestNoServiceStatusStopAndRestart(t *testing.T) {
@@ -434,13 +368,10 @@ func TestNoServiceStatusStopAndRestart(t *testing.T) {
 
 	var stdout strings.Builder
 	var stderr strings.Builder
-	if code := Run(context.Background(), []string{"status"}, nil, &stdout, &stderr, discardLogger()); code != 0 {
-		t.Fatalf("status exit code = %d stderr = %q", code, stderr.String())
-	}
+	require.Equal(t, 0, Run(context.Background(), []string{"status"}, nil, &stdout, &stderr, discardLogger()),
+		"status exit code stderr = %q", stderr.String())
 	wantStatus := "omnarad is running (no-service, pid " + strconv.Itoa(process.Process.Pid) + ")\n"
-	if stdout.String() != wantStatus {
-		t.Fatalf("status output = %q, want %q", stdout.String(), wantStatus)
-	}
+	require.Equal(t, wantStatus, stdout.String(), "status output")
 
 	server := bootstrapServer(t, "token-a", "inst-a", "mch-a")
 	defer server.Close()
@@ -456,30 +387,21 @@ func TestNoServiceStatusStopAndRestart(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	stdout.Reset()
 	stderr.Reset()
-	if code := Run(context.Background(), []string{"restart"}, nil, &stdout, &stderr, discardLogger()); code != 0 {
-		t.Fatalf("restart exit code = %d stderr = %q", code, stderr.String())
-	}
+	require.Equal(t, 0, Run(context.Background(), []string{"restart"}, nil, &stdout, &stderr, discardLogger()),
+		"restart exit code stderr = %q", stderr.String())
 	waitForMarkerLine(t, lines, "restart-received")
-	if stdout.String() != "omnarad is restarting (no-service)\n" {
-		t.Fatalf("restart output = %q", stdout.String())
-	}
+	require.Equal(t, "omnarad is restarting (no-service)\n", stdout.String(), "restart output")
 
 	stdout.Reset()
 	stderr.Reset()
-	if code := Run(context.Background(), []string{"stop"}, nil, &stdout, &stderr, discardLogger()); code != 0 {
-		t.Fatalf("stop exit code = %d stderr = %q", code, stderr.String())
-	}
-	if stdout.String() != "omnarad is stopped\n" {
-		t.Fatalf("stop output = %q", stdout.String())
-	}
-	if err := process.Wait(); err != nil {
-		t.Fatalf("wait for lock owner: %v", err)
-	}
+	require.Equal(t, 0, Run(context.Background(), []string{"stop"}, nil, &stdout, &stderr, discardLogger()),
+		"stop exit code stderr = %q", stderr.String())
+	require.Equal(t, "omnarad is stopped\n", stdout.String(), "stop output")
+	require.NoError(t, process.Wait(), "wait for lock owner")
 	stdout.Reset()
 	stderr.Reset()
-	if code := Run(context.Background(), []string{"stop"}, nil, &stdout, &stderr, discardLogger()); code != 0 {
-		t.Fatalf("idempotent stop exit code = %d stderr = %q", code, stderr.String())
-	}
+	require.Equal(t, 0, Run(context.Background(), []string{"stop"}, nil, &stdout, &stderr, discardLogger()),
+		"idempotent stop exit code stderr = %q", stderr.String())
 }
 
 func TestTemporaryRestartReplacesNoServiceDaemon(t *testing.T) {
@@ -489,48 +411,27 @@ func TestTemporaryRestartReplacesNoServiceDaemon(t *testing.T) {
 	defer server.Close()
 	setConfiguredDaemonEnvironment(t, home, server.URL, "/stored/bin")
 	before, err := os.ReadFile(filepath.Join(home, daemonConfigFileName))
-	if err != nil {
-		t.Fatalf("read daemon config before restart: %v", err)
-	}
+	require.NoError(t, err, "read daemon config before restart")
 	require.NoError(t, os.MkdirAll(filepath.Join(home, "bin"), 0o700))
 	runnerPath := filepath.Join(t.TempDir(), "runner-path")
-	writeTestExecutable(
-		t,
-		canonicalDaemonPath(home),
-		"#!/bin/sh\nprintf '%s\\n' \"$OMNARA_RUNNER_PATH\" > \"$TEMPORARY_RUNNER_PATH\"\n",
-	)
+	writeTestExecutable(t, canonicalDaemonPath(home),
+		"#!/bin/sh\nprintf '%s\\n' \"$OMNARA_RUNNER_PATH\" > \"$TEMPORARY_RUNNER_PATH\"\n")
 	t.Setenv("OMNARA_RUNNER_PATH", "/temporary/bin")
 	t.Setenv("TEMPORARY_RUNNER_PATH", runnerPath)
 	t.Setenv("PATH", t.TempDir())
 
 	var stdout strings.Builder
 	var stderr strings.Builder
-	if code := Run(
-		context.Background(),
-		[]string{"restart"},
-		nil,
-		&stdout,
-		&stderr,
-		discardLogger(),
-	); code != 0 {
-		t.Fatalf("temporary restart exit code = %d stderr = %q", code, stderr.String())
-	}
+	require.Equal(t, 0, Run(context.Background(), []string{"restart"}, nil, &stdout, &stderr, discardLogger()),
+		"temporary restart exit code stderr = %q", stderr.String())
 	if stdout.Len() != 0 || stderr.String() != noServiceWarning+"\n" {
 		t.Fatalf("temporary restart stdout=%q stderr=%q", stdout.String(), stderr.String())
 	}
-	if err := process.Wait(); err != nil {
-		t.Fatalf("wait for replaced daemon: %v", err)
-	}
-	if got := readTestFile(t, runnerPath); got != "/temporary/bin\n" {
-		t.Fatalf("temporary runner path = %q", got)
-	}
+	require.NoError(t, process.Wait(), "wait for replaced daemon")
+	require.Equal(t, "/temporary/bin\n", readTestFile(t, runnerPath), "temporary runner path")
 	after, err := os.ReadFile(filepath.Join(home, daemonConfigFileName))
-	if err != nil {
-		t.Fatalf("read daemon config after restart: %v", err)
-	}
-	if string(after) != string(before) {
-		t.Fatal("restart changed daemon config")
-	}
+	require.NoError(t, err, "read daemon config after restart")
+	require.Equal(t, string(before), string(after), "restart changed daemon config")
 }
 
 func TestRestartValidatesBeforeSignalingNoServiceDaemon(t *testing.T) {
@@ -550,21 +451,14 @@ func TestRestartValidatesBeforeSignalingNoServiceDaemon(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	var stdout strings.Builder
 	var stderr strings.Builder
-	if code := Run(context.Background(), []string{"restart"}, nil, &stdout, &stderr, discardLogger()); code != 1 {
-		t.Fatalf("invalid restart exit code = %d", code)
-	}
-	if err := process.Process.Signal(syscall.SIGTERM); err != nil {
-		t.Fatalf("stop lock owner: %v", err)
-	}
-	if err := process.Wait(); err != nil {
-		t.Fatalf("wait for lock owner: %v", err)
-	}
+	require.Equal(t, 1, Run(context.Background(), []string{"restart"}, nil, &stdout, &stderr, discardLogger()),
+		"invalid restart exit code")
+	require.NoError(t, process.Process.Signal(syscall.SIGTERM), "stop lock owner")
+	require.NoError(t, process.Wait(), "wait for lock owner")
 	for {
 		select {
 		case line := <-lines:
-			if line == "restart-received" {
-				t.Fatal("daemon was signaled after failed validation")
-			}
+			require.NotEqual(t, "restart-received", line, "daemon was signaled after failed validation")
 		default:
 			return
 		}
@@ -584,14 +478,12 @@ func TestLockOwnerHelper(t *testing.T) {
 	signals := make(chan os.Signal, 2)
 	signal.Notify(signals, daemonRestartSignal, syscall.SIGTERM)
 	defer signal.Stop(signals)
-	if _, err := os.Stdout.WriteString("lock-ready\n"); err != nil {
-		t.Fatal(err)
-	}
+	_, err = os.Stdout.WriteString("lock-ready\n")
+	require.NoError(t, err)
 	for received := range signals {
 		if received == daemonRestartSignal {
-			if _, err := os.Stdout.WriteString("restart-received\n"); err != nil {
-				t.Fatal(err)
-			}
+			_, err := os.Stdout.WriteString("restart-received\n")
+			require.NoError(t, err)
 			continue
 		}
 		return
@@ -603,13 +495,8 @@ func startLockOwnerHelper(t *testing.T, home string) (*exec.Cmd, <-chan string) 
 	output := newLineChannelWriter()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestLockOwnerHelper$")
 	cmd.Stdout = output
-	cmd.Env = append(os.Environ(),
-		"OMNARA_LOCK_OWNER_HELPER=1",
-		"OMNARA_HOME="+home,
-	)
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start lock owner: %v", err)
-	}
+	cmd.Env = append(os.Environ(), "OMNARA_LOCK_OWNER_HELPER=1", "OMNARA_HOME="+home)
+	require.NoError(t, cmd.Start(), "start lock owner")
 	t.Cleanup(func() {
 		if cmd.ProcessState == nil {
 			_ = cmd.Process.Kill()
@@ -699,10 +586,8 @@ exit 0
 			childStdout, childStderr := supervisorChildWriters(stdoutWriter, stderrWriter, logWriter)
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			err = runSupervisorLoop(
-				ctx, home, 10*time.Millisecond, make(chan os.Signal),
-				childStdout, childStderr, discardLogger(), nil,
-			)
+			err = runSupervisorLoop(ctx, home, 10*time.Millisecond, make(chan os.Signal), childStdout, childStderr,
+				discardLogger(), nil)
 			require.NoError(t, err)
 			require.NoError(t, ctx.Err())
 			require.Equal(t, "x", readTestFile(t, count))

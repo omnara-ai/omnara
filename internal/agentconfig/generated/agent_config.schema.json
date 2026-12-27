@@ -1,34 +1,68 @@
 {
   "$defs": {
-    "AgentConfigDefinitionEventWebhook": {
+    "AgentConfigDefinitionAgents": {
       "additionalProperties": false,
+      "description": "Additional agents in this project that a top-level agent can list, read, or message. Its own direct subagents are always in scope for those tools when enabled.",
       "properties": {
-        "events": {
+        "agent_ids": {
+          "description": "Grant access to these top-level agents in this project, in addition to profile grants.",
           "items": {
-            "enum": [
-              "agent_input",
-              "model_output",
-              "tool_result",
-              "context_checkpoint",
-              "tool_call_update"
-            ]
+            "not": {
+              "enum": [
+                "agt_aaaaaaaaaaaaaaaaaaaaaaaaaa"
+              ]
+            },
+            "pattern": "^agt_[a-z2-7]{25}[aeimquy4]$",
+            "type": "string"
           },
-          "minItems": 1,
+          "maxItems": 100,
           "type": "array",
           "uniqueItems": true
         },
-        "signing_secret_id": {
-          "minLength": 1,
-          "type": "string"
+        "agent_profile_ids": {
+          "description": "Grant access to top-level agents launched from these profiles in this project, in addition to agent ID grants.",
+          "items": {
+            "not": {
+              "enum": [
+                "aprf_aaaaaaaaaaaaaaaaaaaaaaaaaa"
+              ]
+            },
+            "pattern": "^aprf_[a-z2-7]{25}[aeimquy4]$",
+            "type": "string"
+          },
+          "maxItems": 100,
+          "type": "array",
+          "uniqueItems": true
         },
-        "url": {
-          "minLength": 1,
-          "type": "string"
+        "all_project_agents": {
+          "description": "Allow all other top-level agents in the project. Defaults to false.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "AgentConfigDefinitionCodeMode": {
+      "additionalProperties": false,
+      "description": "Code mode lets commands started by run_command call the agent's tools with `omnarad call \u003ctool\u003e '\u003cjson input\u003e'`; results go to the command, not to the model. The tools that support this are MCP tools, custom tools, storage_read, storage_list, storage_search, web_search, web_fetch and integration read tools. Commands can call each of them unless `default_allowed` or the tool's own `code_mode` setting says otherwise. A call to a custom tool waits for the result its runner submits, even after the command that made it times out, disconnects or exits. Code mode is independent of `deferred` and never changes which tools the model can call or load. A subagent keeps the setting of the config it is built from.",
+      "properties": {
+        "default_allowed": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Whether commands can call tools that support code mode when the tool or its MCP server does not set `code_mode`. Defaults to true."
+        },
+        "enabled": {
+          "description": "Whether commands the agent runs can call its tools with `omnarad call`.",
+          "type": "boolean"
         }
       },
       "required": [
-        "url",
-        "events"
+        "enabled"
       ],
       "type": "object"
     },
@@ -37,11 +71,12 @@
       "description": "Integration whose git credentials the agent's machines use.",
       "properties": {
         "integration": {
+          "description": "Name of a GitHub integration in the project.",
           "pattern": "^[a-zA-Z][a-zA-Z0-9-]{0,31}$",
           "type": "string"
         },
         "read_only": {
-          "description": "Prevents pushing, even if the integration allows it.",
+          "description": "Prevents writes through this agent's GitHub credentials, even if the integration allows them.",
           "type": "boolean"
         },
         "repository_ids": {
@@ -88,19 +123,23 @@
       "additionalProperties": false,
       "properties": {
         "region": {
+          "description": "AWS region to sign for. Required for sigv4 only.",
           "minLength": 1,
           "type": "string"
         },
         "secret_id": {
+          "description": "Secret holding the credential: generic for bearer, oauth_token_set for oauth, aws_credentials for sigv4.",
           "minLength": 1,
           "pattern": "^sec_[a-z2-7]{26}$",
           "type": "string"
         },
         "service": {
+          "description": "AWS service to sign for, such as aws-mcp. Required for sigv4 only.",
           "minLength": 1,
           "type": "string"
         },
         "type": {
+          "description": "bearer sends a static token, oauth uses tokens from Omnara's MCP OAuth flow, and sigv4 signs requests with AWS SigV4.",
           "enum": [
             "bearer",
             "oauth",
@@ -118,7 +157,19 @@
       "additionalProperties": false,
       "properties": {
         "auth": {
-          "$ref": "#/$defs/AgentConfigDefinitionMCPAuth"
+          "$ref": "#/$defs/AgentConfigDefinitionMCPAuth",
+          "description": "How to authenticate to the server. Omit if it needs none."
+        },
+        "code_mode": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Whether commands can call the server's tools with `omnarad call` when code mode is on. Null follows code_mode.default_allowed."
         },
         "default_enabled": {
           "anyOf": [
@@ -128,18 +179,22 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Whether tools are enabled unless overridden in tools. Defaults to true."
         },
         "deferred": {
+          "description": "Keep the server's tools out of context until tool_search loads them. Defaults to false.",
           "type": "boolean"
         },
         "permission": {
-          "$ref": "#/$defs/AgentConfigDefinitionToolPermission"
+          "$ref": "#/$defs/AgentConfigDefinitionToolPermission",
+          "description": "Default permission for the server's tools. Defaults to always_ask."
         },
         "tools": {
           "additionalProperties": {
             "$ref": "#/$defs/AgentConfigDefinitionMCPTool"
           },
+          "description": "Per-tool overrides, keyed by the tool's name on the server.",
           "propertyNames": {
             "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,63}$",
             "type": "string"
@@ -147,6 +202,7 @@
           "type": "object"
         },
         "url": {
+          "description": "HTTPS URL of the server's MCP endpoint.",
           "minLength": 1,
           "type": "string"
         }
@@ -176,6 +232,17 @@
     "AgentConfigDefinitionMCPTool": {
       "additionalProperties": false,
       "properties": {
+        "code_mode": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Overrides the server's code_mode setting. Null inherits it."
+        },
         "deferred": {
           "anyOf": [
             {
@@ -184,7 +251,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Overrides the server's deferred setting. Null inherits it."
         },
         "enabled": {
           "anyOf": [
@@ -194,10 +262,12 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Enables or hides the tool. Null follows the server's default_enabled."
         },
         "permission": {
-          "$ref": "#/$defs/AgentConfigDefinitionToolPermission"
+          "$ref": "#/$defs/AgentConfigDefinitionToolPermission",
+          "description": "Overrides the server's permission for this tool."
         }
       },
       "type": "object"
@@ -220,6 +290,7 @@
       ],
       "properties": {
         "cwd": {
+          "description": "Working directory for the agent's processes. Overrides the machine or pool default.",
           "maxLength": 4096,
           "type": "string"
         },
@@ -233,9 +304,11 @@
               "minimum": 5,
               "type": "integer"
             }
-          ]
+          ],
+          "description": "Pools only. Delete a machine after this many idle minutes; 0 disables. Unset inherits the grant or pool setting."
         },
         "description": {
+          "description": "Describes this source to the agent.",
           "maxLength": 4096,
           "type": "string"
         },
@@ -260,27 +333,33 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Environment variables for the agent's processes. A null value removes an inherited variable."
         },
         "initial_num_machines": {
+          "description": "Pools only. Machines to create at launch. Defaults to 1 and cannot exceed max_machines.",
           "minimum": 0,
           "type": "integer"
         },
         "machine_cpu": {
+          "description": "Pools only. vCPUs for new machines, within pool and project limits.",
           "maximum": 2147483647,
           "minimum": 1,
           "type": "integer"
         },
         "machine_memory_mb": {
+          "description": "Pools only. Memory in MB for new machines, within pool and project limits.",
           "maximum": 2147483647,
           "minimum": 1,
           "type": "integer"
         },
         "machine_name": {
-          "$ref": "#/$defs/ResourceNameReference"
+          "$ref": "#/$defs/ResourceNameReference",
+          "description": "Name of a BYO machine granted to the project. Set this or machine_pool_name."
         },
         "machine_pool_name": {
-          "$ref": "#/$defs/ResourceNameReference"
+          "$ref": "#/$defs/ResourceNameReference",
+          "description": "Name of a machine pool granted to the project. Set this or machine_name."
         },
         "machine_provider_options_overlay": {
           "anyOf": [
@@ -290,9 +369,11 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Pools only. Provider options applied over the pool and grant options."
         },
         "max_machines": {
+          "description": "Pools only. Most machines the agent can hold from this pool. Defaults to 1.",
           "minimum": 0,
           "type": "integer"
         },
@@ -318,7 +399,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Environment variables set from secrets, keyed by variable name. A null value removes an inherited variable."
         }
       },
       "type": "object"
@@ -340,6 +422,7 @@
       "additionalProperties": false,
       "properties": {
         "access": {
+          "description": "read, or read_write if the store also allows agent writes.",
           "enum": [
             "read",
             "read_write"
@@ -347,7 +430,8 @@
           "type": "string"
         },
         "name": {
-          "$ref": "#/$defs/MemoryStoreName"
+          "$ref": "#/$defs/MemoryStoreName",
+          "description": "Name of a memory store in the project."
         }
       },
       "required": [
@@ -373,6 +457,7 @@
       "additionalProperties": false,
       "properties": {
         "cache_retention": {
+          "description": "Prompt caching: none, short (provider default), or long (extended where available). Unset uses the model's default.",
           "enum": [
             "none",
             "short",
@@ -386,19 +471,24 @@
           "type": "integer"
         },
         "default_max_output_tokens": {
+          "description": "Default output allowance per request. Overrides the model's default; max_output_tokens is the cap.",
           "minimum": 1,
           "type": "integer"
         },
         "name": {
-          "$ref": "#/$defs/ResourceNameReference"
+          "$ref": "#/$defs/ResourceNameReference",
+          "description": "Configured model name under provider_config."
         },
         "provider_config": {
-          "$ref": "#/$defs/ResourceNameReference"
+          "$ref": "#/$defs/ResourceNameReference",
+          "description": "Name of the organization's model provider."
         },
         "reasoning": {
           "additionalProperties": false,
+          "description": "Reasoning effort, such as low, medium, or high, for models that support it.",
           "properties": {
             "effort": {
+              "description": "Reasoning effort, such as low, medium, or high.",
               "minLength": 1,
               "pattern": "\\S",
               "type": "string"
@@ -444,7 +534,8 @@
       "if": {
         "properties": {
           "type": {
-            "const": "profile"
+            "const": "profile",
+            "description": "Applies when type is profile."
           }
         },
         "required": [
@@ -454,28 +545,35 @@
       },
       "properties": {
         "archive_after_idle_minutes": {
+          "description": "Archive these subagents after this many idle minutes. Unset never archives them for being idle.",
           "maximum": 2147483647,
           "minimum": 1,
           "type": "integer"
         },
         "description": {
+          "description": "Tells the model when to spawn this subagent.",
           "type": "string"
         },
         "instruction": {
-          "$ref": "#/$defs/AgentConfigDefinitionSubagentInstruction"
+          "$ref": "#/$defs/AgentConfigDefinitionSubagentInstruction",
+          "description": "Changes to the subagent's instruction."
         },
         "max_instances": {
+          "description": "Maximum active subagents from this key. Unset means no per-key limit.",
           "maximum": 2147483647,
           "minimum": 1,
           "type": "integer"
         },
         "model": {
-          "$ref": "#/$defs/AgentConfigDefinitionSubagentModel"
+          "$ref": "#/$defs/AgentConfigDefinitionSubagentModel",
+          "description": "Model overrides. Omit provider_config and name to keep the base model."
         },
         "profile": {
-          "$ref": "#/$defs/ResourceNameReference"
+          "$ref": "#/$defs/ResourceNameReference",
+          "description": "Agent profile to launch from. Required when type is profile."
         },
         "type": {
+          "description": "profile launches from a profile's current config; self copies this agent's config.",
           "enum": [
             "profile",
             "self"
@@ -496,6 +594,7 @@
       "additionalProperties": false,
       "properties": {
         "append": {
+          "description": "Text appended to the base instruction.",
           "type": "string"
         }
       },
@@ -513,6 +612,7 @@
       },
       "properties": {
         "cache_retention": {
+          "description": "Overrides the base model's prompt caching.",
           "enum": [
             "none",
             "short",
@@ -526,19 +626,24 @@
           "type": "integer"
         },
         "default_max_output_tokens": {
+          "description": "Overrides the base model's default output allowance.",
           "minimum": 1,
           "type": "integer"
         },
         "name": {
-          "$ref": "#/$defs/ResourceNameReference"
+          "$ref": "#/$defs/ResourceNameReference",
+          "description": "Configured model name. Set with provider_config to switch models."
         },
         "provider_config": {
-          "$ref": "#/$defs/ResourceNameReference"
+          "$ref": "#/$defs/ResourceNameReference",
+          "description": "Model provider name. Set with name to switch models."
         },
         "reasoning": {
           "additionalProperties": false,
+          "description": "Overrides the base model's reasoning effort.",
           "properties": {
             "effort": {
+              "description": "Reasoning effort, such as low, medium, or high.",
               "minLength": 1,
               "pattern": "\\S",
               "type": "string"
@@ -572,27 +677,17 @@
     "AgentConfigDefinitionTool": {
       "additionalProperties": false,
       "else": {
-        "not": {
-          "anyOf": [
-            {
-              "required": [
-                "description"
-              ],
-              "type": "object"
-            },
-            {
-              "required": [
-                "input_schema"
-              ],
-              "type": "object"
-            }
-          ]
+        "properties": {
+          "description": false,
+          "input_schema": false,
+          "timeout_seconds": false
         }
       },
       "if": {
         "properties": {
           "type": {
-            "const": "custom"
+            "const": "custom",
+            "description": "Applies when type is custom."
           }
         },
         "required": [
@@ -601,10 +696,23 @@
         "type": "object"
       },
       "properties": {
+        "code_mode": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Whether commands can call the tool with `omnarad call` when code mode is on. Only for tools that support code mode. Null follows code_mode.default_allowed."
+        },
         "deferred": {
+          "description": "Keep the tool out of context until tool_search loads it. Defaults to false.",
           "type": "boolean"
         },
         "description": {
+          "description": "Custom tools only. Tells the model what the tool does.",
           "minLength": 1,
           "type": "string"
         },
@@ -616,15 +724,25 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Set to false to disable the tool, including default tools."
         },
         "input_schema": {
-          "$ref": "#/$defs/AgentConfigDefinitionToolInputSchema"
+          "$ref": "#/$defs/AgentConfigDefinitionToolInputSchema",
+          "description": "Custom tools only. JSON Schema for the tool's arguments."
         },
         "permission": {
-          "$ref": "#/$defs/AgentConfigDefinitionToolPermission"
+          "$ref": "#/$defs/AgentConfigDefinitionToolPermission",
+          "description": "Overrides the tool's default permission. GET /tool-catalog lists defaults and modes."
+        },
+        "timeout_seconds": {
+          "description": "Custom tools only. Seconds a ready model-issued call waits for a result before Omnara completes it as failed. 0 completes the call immediately. Omit to wait indefinitely. Calls from commands always wait for a result.",
+          "maximum": 86400,
+          "minimum": 0,
+          "type": "integer"
         },
         "type": {
+          "description": "built_in for an Omnara tool, custom for a tool your system runs.",
           "enum": [
             "built_in",
             "custom"
@@ -647,9 +765,11 @@
           "additionalProperties": {
             "type": "object"
           },
+          "description": "Arguments, keyed by name, as JSON Schemas.",
           "type": "object"
         },
         "required": {
+          "description": "Names of required arguments.",
           "items": {
             "minLength": 1,
             "type": "string"
@@ -657,7 +777,8 @@
           "type": "array"
         },
         "type": {
-          "const": "object"
+          "const": "object",
+          "description": "Root type of the argument schema."
         }
       },
       "required": [
@@ -669,11 +790,13 @@
       "additionalProperties": false,
       "properties": {
         "mode": {
+          "description": "always_allow, always_ask (wait for human approval), or always_deny.",
           "minLength": 1,
           "pattern": "\\S",
           "type": "string"
         },
         "parameters": {
+          "description": "Mode-specific settings. Current modes take none.",
           "type": "object"
         }
       },
@@ -741,52 +864,70 @@
   "additionalProperties": false,
   "description": "An agent config as a JSON object. This schema is the source of truth for agent configs: the server compiles YAML and JSON configs against it.",
   "properties": {
-    "event_webhook": {
-      "$ref": "#/$defs/AgentConfigDefinitionEventWebhook"
+    "agents": {
+      "$ref": "#/$defs/AgentConfigDefinitionAgents",
+      "description": "Choose additional agents in this project to list, read, or message. Direct subagents are already in scope."
+    },
+    "code_mode": {
+      "$ref": "#/$defs/AgentConfigDefinitionCodeMode",
+      "description": "Lets commands the agent runs call its tools with `omnarad call`. Off by default."
     },
     "git_credentials": {
-      "$ref": "#/$defs/AgentConfigDefinitionGitCredentials"
+      "$ref": "#/$defs/AgentConfigDefinitionGitCredentials",
+      "description": "GitHub integration whose credentials the agent's machine processes use for Git and gh. Not passed to subagents."
     },
     "instruction": {
+      "description": "System prompt: the agent's job, boundaries, and when to ask a human.",
       "minLength": 1,
       "pattern": "\\S",
       "type": "string"
     },
     "interaction_handlers": {
-      "$ref": "#/$defs/AgentConfigDefinitionInteractionHandlers"
+      "$ref": "#/$defs/AgentConfigDefinitionInteractionHandlers",
+      "description": "Integrations that show the agent's questions and approvals outside the dashboard, keyed by integration name. Not passed to subagents."
     },
     "machine_sources": {
-      "$ref": "#/$defs/AgentConfigDefinitionMachineSources"
+      "$ref": "#/$defs/AgentConfigDefinitionMachineSources",
+      "description": "BYO machines and machine pools the agent can run commands on."
     },
     "max_depth": {
+      "description": "Maximum subagent nesting depth. Defaults to 1, so subagents cannot spawn their own.",
       "maximum": 8,
       "minimum": 1,
       "type": "integer"
     },
     "max_subagents": {
+      "description": "Maximum active subagents across all keys. Unset means no overall limit.",
       "maximum": 2147483647,
       "minimum": 1,
       "type": "integer"
     },
     "mcp": {
-      "$ref": "#/$defs/AgentConfigDefinitionMCPServers"
+      "$ref": "#/$defs/AgentConfigDefinitionMCPServers",
+      "description": "MCP servers the agent can use, keyed by server name. Their tools are named mcp__{server}__{tool}."
     },
     "memory_stores": {
-      "$ref": "#/$defs/AgentConfigDefinitionMemoryStores"
+      "$ref": "#/$defs/AgentConfigDefinitionMemoryStores",
+      "description": "Project memory stores the agent can access at /memory/{name}/."
     },
     "model": {
-      "$ref": "#/$defs/AgentConfigDefinitionModel"
+      "$ref": "#/$defs/AgentConfigDefinitionModel",
+      "description": "Model the agent runs on, with optional overrides of its defaults."
     },
     "skills": {
-      "$ref": "#/$defs/AgentConfigDefinitionSkills"
+      "$ref": "#/$defs/AgentConfigDefinitionSkills",
+      "description": "Skills the agent can load. The project must own or be granted each one."
     },
     "subagents": {
-      "$ref": "#/$defs/AgentConfigDefinitionSubagents"
+      "$ref": "#/$defs/AgentConfigDefinitionSubagents",
+      "description": "Subagents the agent can spawn, keyed by name."
     },
     "tools": {
-      "$ref": "#/$defs/AgentConfigDefinitionTools"
+      "$ref": "#/$defs/AgentConfigDefinitionTools",
+      "description": "Built-in and custom tools, keyed by tool name. {} enables a tool with its defaults."
     },
     "version": {
+      "description": "Config format version. Optional; set it to pin the format.",
       "enum": [
         "v1"
       ]

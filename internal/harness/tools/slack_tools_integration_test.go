@@ -91,6 +91,7 @@ func TestSlackIntegrationSendDistinctCallsAndReplay(t *testing.T) {
 }
 
 func TestSlackIntegrationSendSafeRetriesAndUncertainPublication(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{
 		"rate-limit",
 		"send-only",
@@ -102,6 +103,8 @@ func TestSlackIntegrationSendSafeRetriesAndUncertainPublication(t *testing.T) {
 		"unrelated-config-during-retry",
 	} {
 		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+
 			ctx := t.Context()
 			f := newIntegrationToolFixtureWithOptions(t, ctx, scenario, toolFixtureOptions{
 				withSlackIntegration: true, withToolContext: true,
@@ -109,10 +112,8 @@ func TestSlackIntegrationSendSafeRetriesAndUncertainPublication(t *testing.T) {
 			posts, reads := 0, 0
 			var change *executionstore.ChangeAgentConfigInput
 			if scenario == "config-removed-during-retry" || scenario == "unrelated-config-during-retry" {
-				source, err := agentconfig.ParseSource(
-					agentconfig.SourceFormat(f.AgentConfig.SourceFormat),
-					[]byte(f.AgentConfig.Source),
-				)
+				source, err := agentconfig.ParseSource(agentconfig.SourceFormat(f.AgentConfig.SourceFormat),
+					[]byte(f.AgentConfig.Source))
 				require.NoError(t, err)
 				if scenario == "config-removed-during-retry" {
 					delete(source.Tools, toolcatalog.IntegrationToolName("chat", toolcatalog.IntegrationOperationPostMessage))
@@ -135,20 +136,17 @@ func TestSlackIntegrationSendSafeRetriesAndUncertainPublication(t *testing.T) {
 					marker = body["metadata"]
 					if scenario == "revoked-during-retry" {
 						_, _, err := f.Store.Secrets().
-							CreateSecretVersion(
-								ctx,
-								secretstore.CreateSecretVersionInput{
-									OrgID:    toolsTestOrgID,
-									SecretID: f.Install.CredentialSecretID,
-									Actor:    toolsTestUserPrincipal(f.User.ID),
-									Material: secrets.SlackAppCredentialsMaterial{
-										AccessToken:   "rotated",
-										ClientID:      "client-id",
-										ClientSecret:  "client-secret",
-										SigningSecret: "signing-secret",
-									},
+							CreateSecretVersion(ctx, secretstore.CreateSecretVersionInput{
+								OrgID:    toolsTestOrgID,
+								SecretID: f.Install.CredentialSecretID,
+								Actor:    toolsTestUserPrincipal(f.User.ID),
+								Material: secrets.SlackAppCredentialsMaterial{
+									AccessToken:   "rotated",
+									ClientID:      "client-id",
+									ClientSecret:  "client-secret",
+									SigningSecret: "signing-secret",
 								},
-							)
+							})
 						assert.NoError(t, err)
 					}
 					if change != nil && posts == 1 {
@@ -170,10 +168,8 @@ func TestSlackIntegrationSendSafeRetriesAndUncertainPublication(t *testing.T) {
 					reads++
 					messages := []any{}
 					if scenario == "unknown-found" {
-						messages = append(
-							messages,
-							map[string]any{"channel": "C123", "ts": "222.1", "metadata": marker},
-						)
+						messages = append(messages,
+							map[string]any{"channel": "C123", "ts": "222.1", "metadata": marker})
 					}
 					writeToolTestJSON(w, map[string]any{"ok": true, "messages": messages})
 				default:
@@ -182,21 +178,12 @@ func TestSlackIntegrationSendSafeRetriesAndUncertainPublication(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			call := f.recordToolCall(
-				t,
-				ctx,
-				"send",
+			call := f.recordToolCall(t, ctx, "send",
 				toolcatalog.IntegrationToolName("chat", toolcatalog.IntegrationOperationPostMessage),
-				`{"text":"reply"}`,
-				f.Now,
-			)
-			result, err := dispatchAsyncToolToTerminal(
-				t,
-				ctx,
+				`{"text":"reply"}`, f.Now)
+			result, err := dispatchAsyncToolToTerminal(t, ctx,
 				Executor{Store: f.Store, IntegrationHTTPClient: integrationProviderTestClient(server)},
-				slackIntegrationToolTurn(f),
-				call,
-			)
+				slackIntegrationToolTurn(f), call)
 			require.NoError(t, err)
 			record, err := f.Store.Execution().
 				GetToolCall(ctx, toolsTestProjectID, f.Agent.ID, f.toolCallID(t, ctx, call.ID))
@@ -232,36 +219,22 @@ func TestSlackIntegrationSendSafeRetriesAndUncertainPublication(t *testing.T) {
 }
 
 func TestSlackIntegrationTargetAloneDoesNotGrantSend(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	f := newIntegrationToolFixture(t, ctx, "no-integration-authority")
 	require.NotZero(t, f.Target.ID)
-	require.NotContains(
-		t,
-		f.IntegrationTools,
-		toolcatalog.IntegrationToolName("chat", toolcatalog.IntegrationOperationPostMessage),
-	)
+	require.NotContains(t, f.IntegrationTools,
+		toolcatalog.IntegrationToolName("chat", toolcatalog.IntegrationOperationPostMessage))
 	posts := 0
-	server := httptest.NewServer(
-		http.HandlerFunc(
-			func(w http.ResponseWriter, r *http.Request) { posts++; w.WriteHeader(http.StatusInternalServerError) },
-		),
-	)
+	server := httptest.NewServer(http.HandlerFunc(
+		func(w http.ResponseWriter, r *http.Request) { posts++; w.WriteHeader(http.StatusInternalServerError) },
+	))
 	defer server.Close()
-	call := f.recordToolCall(
-		t,
-		ctx,
-		"no-integration",
-		toolcatalog.IntegrationToolName("chat", toolcatalog.IntegrationOperationPostMessage),
-		`{"text":"hello"}`,
-		f.Now,
-	)
-	_, err := dispatchAsyncToolToTerminal(
-		t,
-		ctx,
+	call := f.recordToolCall(t, ctx, "no-integration",
+		toolcatalog.IntegrationToolName("chat", toolcatalog.IntegrationOperationPostMessage), `{"text":"hello"}`, f.Now)
+	_, err := dispatchAsyncToolToTerminal(t, ctx,
 		Executor{Store: f.Store, IntegrationHTTPClient: integrationProviderTestClient(server)},
-		slackIntegrationToolTurn(f),
-		call,
-	)
+		slackIntegrationToolTurn(f), call)
 	assert.NoError(t, err)
 	assert.Zero(t, posts)
 	record, err := f.Store.Execution().GetToolCall(ctx, toolsTestProjectID, f.Agent.ID, f.toolCallID(t, ctx, call.ID))
@@ -271,6 +244,7 @@ func TestSlackIntegrationTargetAloneDoesNotGrantSend(t *testing.T) {
 }
 
 func TestSlackIntegrationReadPagination(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	f := newSlackIntegrationToolFixture(t, "read-page")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -286,38 +260,29 @@ func TestSlackIntegrationReadPagination(t *testing.T) {
 		assert.Equal(t, "111.222", r.Form.Get("ts"))
 		assert.Equal(t, "page-two", r.Form.Get("cursor"))
 		assert.Equal(t, "10", r.Form.Get("limit"))
-		writeToolTestJSON(
-			w,
-			map[string]any{
-				"ok":                true,
-				"messages":          []any{map[string]any{"ts": "222.1", "text": "message"}},
-				"response_metadata": map[string]any{"next_cursor": "page-three"},
-			},
-		)
+		writeToolTestJSON(w, map[string]any{
+			"ok":                true,
+			"messages":          []any{map[string]any{"ts": "222.1", "text": "message"}},
+			"response_metadata": map[string]any{"next_cursor": "page-three"},
+		})
 	}))
 	defer server.Close()
-	call := f.recordToolCall(
-		t,
-		ctx,
-		"read",
+	call := f.recordToolCall(t, ctx, "read",
 		toolcatalog.IntegrationToolName("chat", toolcatalog.IntegrationOperationRead),
-		`{"cursor":"page-two","limit":10}`,
-		f.Now,
-	)
-	result, err := dispatchAsyncToolToTerminal(
-		t,
-		ctx,
+		`{"cursor":"page-two","limit":10}`, f.Now)
+	result, err := dispatchAsyncToolToTerminal(t, ctx,
 		Executor{Store: f.Store, IntegrationHTTPClient: integrationProviderTestClient(server)},
-		slackIntegrationToolTurn(f),
-		call,
-	)
+		slackIntegrationToolTurn(f), call)
 	require.NoError(t, err)
 	require.Equal(t, "page-three", toolResultMapFromTestParts(t, result.ContentParts)["next_cursor"])
 }
 
 func TestSlackIntegrationLegacyContextsPreserveReadAndPost(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct{ kind, channel string }{{"dm", "D123"}, {"channel", "C123"}} {
 		t.Run(test.kind, func(t *testing.T) {
+			t.Parallel()
+
 			ctx := t.Context()
 			f := newIntegrationToolFixtureWithOptions(t, ctx, "legacy-context", toolFixtureOptions{
 				withSlackIntegration: true, withToolContext: true,

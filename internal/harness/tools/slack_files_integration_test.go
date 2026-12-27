@@ -5,7 +5,6 @@ package tools
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -30,14 +29,12 @@ func TestSlackIntegrationRejectsInvalidFiles(t *testing.T) {
 	ctx := context.Background()
 	fixture := newIntegrationToolFixtureWithOptions(t, ctx, "send-unauthorized-files",
 		toolFixtureOptions{withMemory: true, withSlackIntegration: true, withToolContext: true},
-		storage.WithBlobStore(integrationblob.MustOpen(t, ctx)),
-	)
+		storage.WithBlobStore(integrationblob.MustOpen(t, ctx)))
 	scope := memorystore.Scope{
 		OrgID: toolsTestOrgID, ProjectID: toolsTestProjectID, Principal: toolsTestUserPrincipal(fixture.User.ID),
 	}
-	unattached, err := fixture.Store.Memories().Create(
-		ctx, scope, "unattached", "", agentconfig.MemoryStoreAccessReadWrite,
-	)
+	unattached, err := fixture.Store.Memories().Create(ctx, scope, "unattached", "",
+		agentconfig.MemoryStoreAccessReadWrite)
 	require.NoError(t, err)
 	_, err = fixture.Store.Memories().Write(ctx, memorystore.WriteInput{
 		Scope: scope, StoreID: unattached.ID, Path: "secret.txt", Content: []byte("private"),
@@ -51,9 +48,8 @@ VALUES ($1, $2, 'Other Project', 'send-files-other-project', statement_timestamp
 	require.NoError(t, err)
 	otherScope := scope
 	otherScope.ProjectID = otherProjectID
-	foreign, err := fixture.Store.Memories().Create(
-		ctx, otherScope, "foreign", "", agentconfig.MemoryStoreAccessReadWrite,
-	)
+	foreign, err := fixture.Store.Memories().Create(ctx, otherScope, "foreign", "",
+		agentconfig.MemoryStoreAccessReadWrite)
 	require.NoError(t, err)
 	_, err = fixture.Store.Memories().Write(ctx, memorystore.WriteInput{
 		Scope: otherScope, StoreID: foreign.ID, Path: "secret.txt", Content: []byte("private"),
@@ -104,6 +100,7 @@ VALUES ($1, $2, 'Other Project', 'send-files-other-project', statement_timestamp
 }
 
 func TestSlackIntegrationUploadsFilesWithSafeRetries(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name                   string
 		memory                 bool
@@ -160,15 +157,13 @@ func TestSlackIntegrationUploadsFilesWithSafeRetries(t *testing.T) {
 	}
 	for index, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
 			ctx := context.Background()
 			seed := "send-artifact-" + strconv.Itoa(index)
-			fixture := newIntegrationToolFixtureWithOptions(
-				t,
-				ctx,
-				seed,
+			fixture := newIntegrationToolFixtureWithOptions(t, ctx, seed,
 				toolFixtureOptions{withMemory: tt.memory, withSlackIntegration: true, withToolContext: true},
-				storage.WithBlobStore(integrationblob.MustOpen(t, ctx)),
-			)
+				storage.WithBlobStore(integrationblob.MustOpen(t, ctx)))
 			fileCount := tt.fileCount
 			if fileCount == 0 {
 				fileCount = 1
@@ -218,23 +213,15 @@ func TestSlackIntegrationUploadsFilesWithSafeRetries(t *testing.T) {
 					MaxBytes:       1024,
 					IdempotencyKey: seed + "-" + strconv.Itoa(fileIndex),
 				})
-				if err != nil {
-					t.Fatalf("create artifact: %v", err)
-				}
+				require.NoError(t, err, "create artifact")
 				artifactID, err := publicid.Encode(publicid.KindArtifact, artifact.ID)
-				if err != nil {
-					t.Fatalf("encode artifact id: %v", err)
-				}
+				require.NoError(t, err, "encode artifact id")
 				paths = append(paths, "/artifacts/"+artifactID)
 			}
 			requests := make(map[string]int)
 			loseOwnership := func() error {
-				return fixture.Store.Execution().ReleaseAgentRuntimeLock(
-					ctx,
-					toolsTestProjectID,
-					fixture.Agent.ID,
-					fixture.Lock.ID,
-				)
+				return fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, toolsTestProjectID, fixture.Agent.ID,
+					fixture.Lock.ID)
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if serveSlackToolIdentity(w, r) {
@@ -371,33 +358,18 @@ func TestSlackIntegrationUploadsFilesWithSafeRetries(t *testing.T) {
 			}
 			if tt.loseAfterPath != "" {
 				slackTarget := slack.MessageTarget{TargetRef: "chat", Channel: "C123", ThreadTS: "111.222", BotToken: "xoxb-test"}
-				_, err := executor.sendSlackFiles(
-					ctx,
-					fixture.turn(),
-					slackTarget,
-					slackPostInput{Text: "here is the report", Paths: paths},
-				)
-				if !errors.Is(err, storeerr.ErrRuntimeLockInactive) {
-					t.Fatalf("artifact send error = %v, want ErrRuntimeLockInactive", err)
-				}
+				_, err := executor.sendSlackFiles(ctx, fixture.turn(), slackTarget,
+					slackPostInput{Text: "here is the report", Paths: paths})
+				require.ErrorIs(t, err, storeerr.ErrRuntimeLockInactive, "artifact send error = %v, want ErrRuntimeLockInactive",
+					err)
 			} else {
-				input, err := json.Marshal(map[string]any{
-					"text":  "here is the report",
-					"paths": paths,
-				})
+				input, err := json.Marshal(map[string]any{"text": "here is the report", "paths": paths})
 				require.NoError(t, err)
-				call := fixture.recordToolCall(
-					t,
-					ctx,
-					"call_"+seed,
-					toolcatalog.IntegrationToolName("chat", toolcatalog.IntegrationOperationPostMessage),
-					string(input),
-					fixture.Now.Add(20*time.Second),
-				)
+				call := fixture.recordToolCall(t, ctx, "call_"+seed,
+					toolcatalog.IntegrationToolName("chat", toolcatalog.IntegrationOperationPostMessage), string(input),
+					fixture.Now.Add(20*time.Second))
 				result, err := dispatchAsyncToolToTerminal(t, ctx, executor, slackIntegrationToolTurn(fixture), call)
-				if err != nil {
-					t.Fatalf("dispatch artifact send: %v", err)
-				}
+				require.NoError(t, err, "dispatch artifact send")
 				body := toolResultMapFromTestParts(t, result.ContentParts)
 				require.Equal(t, "chat", body["integration"])
 				if tt.wantCode == "delivered" {
@@ -407,19 +379,10 @@ func TestSlackIntegrationUploadsFilesWithSafeRetries(t *testing.T) {
 					require.Equal(t, tt.wantCode, body["error_code"])
 				}
 			}
-			if requests["/files.getUploadURLExternal"] != fileCount+tt.uploadURLFailures {
-				t.Fatalf(
-					"upload URL requests = %d, want %d", requests["/files.getUploadURLExternal"],
-					fileCount+tt.uploadURLFailures,
-				)
-			}
+			require.Equal(t, fileCount+tt.uploadURLFailures, requests["/files.getUploadURLExternal"], "upload URL requests")
 			uploadRequests := requests["/upload/v1/artifact"] + requests["/upload/v1/chart"]
-			if uploadRequests != tt.wantUploadRequests {
-				t.Fatalf("upload requests = %d, want %d", uploadRequests, tt.wantUploadRequests)
-			}
-			if requests["/files.completeUploadExternal"] != tt.wantCompletionRequests {
-				t.Fatalf("completion requests = %d, want %d", requests["/files.completeUploadExternal"], tt.wantCompletionRequests)
-			}
+			require.Equal(t, tt.wantUploadRequests, uploadRequests, "upload requests")
+			require.Equal(t, tt.wantCompletionRequests, requests["/files.completeUploadExternal"], "completion requests")
 		})
 	}
 }

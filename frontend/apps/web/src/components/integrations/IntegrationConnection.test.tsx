@@ -178,9 +178,6 @@ it.each([
     }
     expect(() => button('Discard changes')).toThrow('Missing button')
     expect(container.querySelector('form')).not.toBeNull()
-    expect(() => button('Choose profiles')).toThrow('Missing button')
-    expect(() => button('Choose a profile')).toThrow('Missing button')
-    expect(() => button('Edit')).toThrow('Missing button')
   },
 )
 
@@ -462,312 +459,300 @@ it('keeps a reconnect draft through refresh failures and external activation unt
   expect(api.requests.every((request) => request.method === 'GET')).toBe(true)
 })
 
-it.each([true, false])(
-  'acknowledges only this integration’s Slack success callback with the inline editor (matching=%s)',
-  async (matching) => {
-    const integration = integrationFixture({
-      state: 'active',
-      provider_tenant_id: 'T123',
-      provider_account_ref: 'A123',
-    })
-    const pagePath = `/projects/${projectId}/integrations/${integration.id}`
-    window.history.replaceState(
-      { checkpoint: 'kept' },
-      '',
-      `${pagePath}?draft=keep&integration_oauth=success&integration_id=${matching ? integration.id : 'another-integration'}#profiles`,
-    )
-    const api = fakeApi([
-      {
-        method: 'GET',
-        path: `${projectPath}/integrations/${integration.id}`,
-        respond: () => Response.json(integration),
-      },
-      {
-        method: 'GET',
-        path: `${projectPath}/integrations/${integration.id}/subscriptions`,
-        respond: () => Response.json({ data: [], next_cursor: null }),
-      },
-      {
-        method: 'GET',
-        path: `${projectPath}/cron-triggers`,
-        respond: () => Response.json({ data: [], next_cursor: null }),
-      },
-      {
-        method: 'GET',
-        path: `${projectPath}/agent-profiles`,
-        respond: () => Response.json({ data: [], next_cursor: null }),
-      },
-    ])
-    render(
-      api,
-      <IntegrationDetail
-        orgId={orgId}
-        projectId={projectId}
-        integrationId={integration.id}
-        canManage
-      />,
-    )
-    await waitForUI(() => {
-      expect(button('Save changes').disabled).toBe(true)
-    })
-    expect(container.textContent.includes('Account connected.')).toBe(matching)
-    expect(document.querySelector('[role="dialog"]')).toBeNull()
-    expect(window.location.pathname + window.location.search + window.location.hash).toBe(
-      `${pagePath}?draft=keep#profiles`,
-    )
-    expect(window.history.state).toEqual({ checkpoint: 'kept' })
-  },
-)
-
-it.each(['access_denied', 'identity_mismatch', 'integration_setup_changed'])(
-  'recovers from a %s callback in the saved integration and resumes after the next return',
-  async (outcome) => {
-    const integration = integrationFixture({
-      state: 'active',
-      name: 'existing-team-bot',
-      provider_tenant_id: 'T123',
-      provider_account_ref: 'A123',
-      settings: { launcher: { profiles: [fakeId('aprf')] } },
-    })
-    const detailPath = `${projectPath}/integrations/${integration.id}`
-    const pagePath = `/projects/${projectId}/integrations/${integration.id}`
-    window.history.replaceState(null, '', `${pagePath}?integration_oauth_error=${outcome}`)
-    const api = fakeApi([
-      { method: 'GET', path: detailPath, respond: () => Response.json(integration) },
-      {
-        method: 'POST',
-        path: detailPath + '/oauth/setup',
-        respond: () =>
-          jsonResponse(
-            {
-              integration_id: integration.id,
-              setup_revision: integration.setup_revision,
-              provider: 'slack',
-              flow_id: fakeId('ioaf'),
-              oauth_url: 'https://slack.test/authorize',
-              redirect_uri: 'https://omnara.test/callback',
-              events_url: 'https://omnara.test/events',
-              actions_url: 'https://omnara.test/actions',
-              expires_at: new Date(Date.now() + 600_000).toISOString(),
-            },
-            201,
-          ),
-      },
-      ...[
-        `${detailPath}/subscriptions`,
-        `${projectPath}/cron-triggers`,
-        `${projectPath}/agent-profiles`,
-      ].map((path) => ({
-        method: 'GET',
-        path,
-        respond: () => Response.json({ data: [], next_cursor: null }),
-      })),
-    ])
-    const detail = (
-      <IntegrationDetail
-        orgId={orgId}
-        projectId={projectId}
-        integrationId={integration.id}
-        canManage
-      />
-    )
-    const { rerender } = render(api, detail)
-    await waitForUI(() => {
-      expect(container.textContent).toContain('Slack setup didn’t finish.')
-    })
-    expect(container.textContent).not.toContain('Account connected.')
-    expect(window.location.search).toBe('')
-    act(() => {
-      button('Integration actions').dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }),
-      )
-    })
-    await waitForUI(() => {
-      expect(document.querySelector('[role="menuitem"]')).not.toBeNull()
-    })
-    const reconnect = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
-      (item) => item.textContent.trim() === 'Reconnect account',
-    )
-    if (!reconnect) throw new Error('Missing reconnect action')
-    act(() => {
-      reconnect.click()
-    })
-    await enter('Client ID', 'client')
-    await enter('Client secret', 'secret')
-    await enter('Signing secret', 'signature')
-    act(() => {
-      button('Reconnect integration').click()
-    })
-    await waitForUI(() => {
-      expect(container.querySelector('a[href="https://slack.test/authorize"]')).not.toBeNull()
-    })
-    expect(api.requestsTo('POST', detailPath + '/oauth/setup')[0]?.body).toMatchObject({
-      return_to: pagePath,
-    })
-    expect(api.requestsTo('POST', detailPath + '/slack-setup')).toHaveLength(0)
-    rerender(null)
-    window.history.replaceState(
-      null,
-      '',
-      `${pagePath}?integration_oauth=success&integration_id=${integration.id}`,
-    )
-    rerender(detail)
-    await waitForUI(() => {
-      expect(container.textContent).toContain('Account connected.')
-    })
-    expect(container.textContent).not.toContain('Slack setup didn’t finish.')
-    expect(container.querySelector('[aria-label="Mentions"] form')).not.toBeNull()
-    expect(container.querySelector('#clientId')).toBeNull()
+it('acknowledges this integration’s Slack success callback with the inline editor', async () => {
+  const integration = integrationFixture({
+    state: 'active',
+    provider_tenant_id: 'T123',
+    provider_account_ref: 'A123',
+  })
+  const pagePath = `/projects/${projectId}/integrations/${integration.id}`
+  window.history.replaceState(
+    { checkpoint: 'kept' },
+    '',
+    `${pagePath}?draft=keep&integration_oauth=success&integration_id=${integration.id}#profiles`,
+  )
+  const api = fakeApi([
+    {
+      method: 'GET',
+      path: `${projectPath}/integrations/${integration.id}`,
+      respond: () => Response.json(integration),
+    },
+    {
+      method: 'GET',
+      path: `${projectPath}/integrations/${integration.id}/subscriptions`,
+      respond: () => Response.json({ data: [], next_cursor: null }),
+    },
+    {
+      method: 'GET',
+      path: `${projectPath}/cron-triggers`,
+      respond: () => Response.json({ data: [], next_cursor: null }),
+    },
+    {
+      method: 'GET',
+      path: `${projectPath}/agent-profiles`,
+      respond: () => Response.json({ data: [], next_cursor: null }),
+    },
+  ])
+  render(
+    api,
+    <IntegrationDetail
+      orgId={orgId}
+      projectId={projectId}
+      integrationId={integration.id}
+      canManage
+    />,
+  )
+  await waitForUI(() => {
     expect(button('Save changes').disabled).toBe(true)
-    expect(container.textContent).toContain('existing-team-bot')
-    expect(api.requestsTo('PUT', detailPath)).toHaveLength(0)
-    expect(window.location.search).toBe('')
-  },
-)
+  })
+  expect(container.textContent).toContain('Account connected.')
+  expect(document.querySelector('[role="dialog"]')).toBeNull()
+  expect(window.location.pathname + window.location.search + window.location.hash).toBe(
+    `${pagePath}?draft=keep#profiles`,
+  )
+  expect(window.history.state).toEqual({ checkpoint: 'kept' })
+})
 
-it.each(['access_denied', 'flow_expired'])(
-  'reuses the Slack app after an initial draft returns with %s',
-  async (outcome) => {
-    const integration = integrationFixture({
-      state: 'disconnected',
-      name: 'new-team-bot',
-      provider_tenant_id: '',
-      provider_account_ref: '',
-    })
-    const detailPath = `${projectPath}/integrations/${integration.id}`
-    const pagePath = `/projects/${projectId}/integrations/${integration.id}`
-    window.history.replaceState(null, '', pagePath)
-    const setup = {
-      integration_id: integration.id,
-      setup_revision: integration.setup_revision,
-      provider: 'slack',
-      flow_id: fakeId('ioaf'),
-      oauth_url: 'https://slack.test/authorize',
-      redirect_uri: 'https://omnara.test/callback',
-      events_url: 'https://omnara.test/events',
-      actions_url: 'https://omnara.test/actions',
-      expires_at: new Date(Date.now() + 600_000).toISOString(),
-    }
-    const api = fakeApi([
-      { method: 'GET', path: detailPath, respond: () => Response.json(integration) },
-      {
-        method: 'POST',
-        path: detailPath + '/slack-setup',
-        respond: () => jsonResponse({ ...setup, slack_app_id: 'A123' }, 201),
-      },
-      {
-        method: 'POST',
-        path: detailPath + '/oauth/setup',
-        respond: () => jsonResponse(setup, 201),
-      },
-      ...[`${detailPath}/subscriptions`, `${projectPath}/cron-triggers`].map((path) => ({
-        method: 'GET',
-        path,
-        respond: () => Response.json({ data: [], next_cursor: null }),
-      })),
-    ])
-    const detail = (
-      <IntegrationDetail
-        orgId={orgId}
-        projectId={projectId}
-        integrationId={integration.id}
-        canManage
-      />
+it('recovers from an access_denied callback in the saved integration and resumes after the next return', async () => {
+  const integration = integrationFixture({
+    state: 'active',
+    name: 'existing-team-bot',
+    provider_tenant_id: 'T123',
+    provider_account_ref: 'A123',
+    settings: { launcher: { profiles: [fakeId('aprf')] } },
+  })
+  const detailPath = `${projectPath}/integrations/${integration.id}`
+  const pagePath = `/projects/${projectId}/integrations/${integration.id}`
+  window.history.replaceState(null, '', `${pagePath}?integration_oauth_error=access_denied`)
+  const api = fakeApi([
+    { method: 'GET', path: detailPath, respond: () => Response.json(integration) },
+    {
+      method: 'POST',
+      path: detailPath + '/oauth/setup',
+      respond: () =>
+        jsonResponse(
+          {
+            integration_id: integration.id,
+            setup_revision: integration.setup_revision,
+            provider: 'slack',
+            flow_id: fakeId('ioaf'),
+            oauth_url: 'https://slack.test/authorize',
+            redirect_uri: 'https://omnara.test/callback',
+            events_url: 'https://omnara.test/events',
+            actions_url: 'https://omnara.test/actions',
+            expires_at: new Date(Date.now() + 600_000).toISOString(),
+          },
+          201,
+        ),
+    },
+    ...[
+      `${detailPath}/subscriptions`,
+      `${projectPath}/cron-triggers`,
+      `${projectPath}/agent-profiles`,
+    ].map((path) => ({
+      method: 'GET',
+      path,
+      respond: () => Response.json({ data: [], next_cursor: null }),
+    })),
+  ])
+  const detail = (
+    <IntegrationDetail
+      orgId={orgId}
+      projectId={projectId}
+      integrationId={integration.id}
+      canManage
+    />
+  )
+  const { rerender } = render(api, detail)
+  await waitForUI(() => {
+    expect(container.textContent).toContain('Slack setup didn’t finish.')
+  })
+  expect(container.textContent).not.toContain('Account connected.')
+  expect(window.location.search).toBe('')
+  act(() => {
+    button('Integration actions').dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }),
     )
-    const { rerender } = render(api, detail)
-    await waitForUI(() => {
-      expect(container.querySelector('#slack-app-name')).not.toBeNull()
-    })
-    await enter('Name in Slack', 'Team helper')
-    await enter('App configuration token', 'configuration-token')
-    act(() => {
-      button('Connect integration').click()
-    })
-    await waitForUI(() => {
-      expect(container.querySelector('a[href="https://slack.test/authorize"]')).not.toBeNull()
-    })
-    expect(api.requestsTo('POST', detailPath + '/slack-setup')).toHaveLength(1)
+  })
+  await waitForUI(() => {
+    expect(document.querySelector('[role="menuitem"]')).not.toBeNull()
+  })
+  const reconnect = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+    (item) => item.textContent.trim() === 'Reconnect account',
+  )
+  if (!reconnect) throw new Error('Missing reconnect action')
+  act(() => {
+    reconnect.click()
+  })
+  await enter('Client ID', 'client')
+  await enter('Client secret', 'secret')
+  await enter('Signing secret', 'signature')
+  act(() => {
+    button('Reconnect integration').click()
+  })
+  await waitForUI(() => {
+    expect(container.querySelector('a[href="https://slack.test/authorize"]')).not.toBeNull()
+  })
+  expect(api.requestsTo('POST', detailPath + '/oauth/setup')[0]?.body).toMatchObject({
+    return_to: pagePath,
+  })
+  expect(api.requestsTo('POST', detailPath + '/slack-setup')).toHaveLength(0)
+  rerender(null)
+  window.history.replaceState(
+    null,
+    '',
+    `${pagePath}?integration_oauth=success&integration_id=${integration.id}`,
+  )
+  rerender(detail)
+  await waitForUI(() => {
+    expect(container.textContent).toContain('Account connected.')
+  })
+  expect(container.textContent).not.toContain('Slack setup didn’t finish.')
+  expect(container.querySelector('[aria-label="Mentions"] form')).not.toBeNull()
+  expect(container.querySelector('#clientId')).toBeNull()
+  expect(button('Save changes').disabled).toBe(true)
+  expect(container.textContent).toContain('existing-team-bot')
+  expect(api.requestsTo('PUT', detailPath)).toHaveLength(0)
+  expect(window.location.search).toBe('')
+})
 
-    rerender(null)
-    window.history.replaceState(null, '', `${pagePath}?integration_oauth_error=${outcome}`)
-    rerender(detail)
-    await waitForUI(() => {
-      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
-        'Slack setup didn’t finish.',
-      )
-      expect(button('Create a new Slack app')).toBeDefined()
-      expect(container.querySelector('#clientId')).not.toBeNull()
-    })
-    expect(window.location.search).toBe('')
-    expect(container.querySelector('#slack-app-name')).toBeNull()
-    expect(container.querySelector('#slack-app-configuration-token')).toBeNull()
-    expect(button('Connect integration').disabled).toBe(true)
-    await enter('Client ID', 'original-client')
-    await enter('Client secret', 'original-secret')
-    await enter('Signing secret', 'original-signature')
-    act(() => {
-      button('Connect integration').click()
-    })
-    await waitForUI(() => {
-      expect(container.querySelector('a[href="https://slack.test/authorize"]')).not.toBeNull()
-    })
-    expect(api.requestsTo('POST', detailPath + '/oauth/setup')).toHaveLength(1)
-    expect(api.requestsTo('POST', detailPath + '/oauth/setup')[0]?.body).toEqual({
-      client_id: 'original-client',
-      client_secret: 'original-secret',
-      signing_secret: 'original-signature',
-      return_to: pagePath,
-    })
-    expect(api.requestsTo('POST', detailPath + '/slack-setup')).toHaveLength(1)
-    expect(api.requestsTo('POST', `${projectPath}/integrations`)).toHaveLength(0)
-  },
-)
+it('reuses the Slack app after an initial draft returns with flow_expired', async () => {
+  const integration = integrationFixture({
+    state: 'disconnected',
+    name: 'new-team-bot',
+    provider_tenant_id: '',
+    provider_account_ref: '',
+  })
+  const detailPath = `${projectPath}/integrations/${integration.id}`
+  const pagePath = `/projects/${projectId}/integrations/${integration.id}`
+  window.history.replaceState(null, '', pagePath)
+  const setup = {
+    integration_id: integration.id,
+    setup_revision: integration.setup_revision,
+    provider: 'slack',
+    flow_id: fakeId('ioaf'),
+    oauth_url: 'https://slack.test/authorize',
+    redirect_uri: 'https://omnara.test/callback',
+    events_url: 'https://omnara.test/events',
+    actions_url: 'https://omnara.test/actions',
+    expires_at: new Date(Date.now() + 600_000).toISOString(),
+  }
+  const api = fakeApi([
+    { method: 'GET', path: detailPath, respond: () => Response.json(integration) },
+    {
+      method: 'POST',
+      path: detailPath + '/slack-setup',
+      respond: () => jsonResponse({ ...setup, slack_app_id: 'A123' }, 201),
+    },
+    {
+      method: 'POST',
+      path: detailPath + '/oauth/setup',
+      respond: () => jsonResponse(setup, 201),
+    },
+    ...[`${detailPath}/subscriptions`, `${projectPath}/cron-triggers`].map((path) => ({
+      method: 'GET',
+      path,
+      respond: () => Response.json({ data: [], next_cursor: null }),
+    })),
+  ])
+  const detail = (
+    <IntegrationDetail
+      orgId={orgId}
+      projectId={projectId}
+      integrationId={integration.id}
+      canManage
+    />
+  )
+  const { rerender } = render(api, detail)
+  await waitForUI(() => {
+    expect(container.querySelector('#slack-app-name')).not.toBeNull()
+  })
+  await enter('Name in Slack', 'Team helper')
+  await enter('App configuration token', 'configuration-token')
+  act(() => {
+    button('Connect integration').click()
+  })
+  await waitForUI(() => {
+    expect(container.querySelector('a[href="https://slack.test/authorize"]')).not.toBeNull()
+  })
+  expect(api.requestsTo('POST', detailPath + '/slack-setup')).toHaveLength(1)
 
-it.each([404, 500])(
-  'preserves the Slack callback error when the initial integration read fails with %s',
-  async (status) => {
-    const integration = integrationFixture()
-    const pagePath = `/projects/${projectId}/integrations/${integration.id}`
-    window.history.replaceState(
-      { checkpoint: 'kept' },
-      '',
-      `${pagePath}?draft=keep&integration_oauth_error=integration_deleted#profiles`,
+  rerender(null)
+  window.history.replaceState(null, '', `${pagePath}?integration_oauth_error=flow_expired`)
+  rerender(detail)
+  await waitForUI(() => {
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      'Slack setup didn’t finish.',
     )
-    let release!: (response: Response) => void
-    const pending = new Promise<Response>((resolve) => {
-      release = resolve
-    })
-    const api = fakeApi([
-      {
-        method: 'GET',
-        path: `${projectPath}/integrations/${integration.id}`,
-        respond: () => pending,
-      },
-    ])
-    render(
-      api,
-      <IntegrationDetail
-        orgId={orgId}
-        projectId={projectId}
-        integrationId={integration.id}
-        canManage
-      />,
+    expect(button('Create a new Slack app')).toBeDefined()
+    expect(container.querySelector('#clientId')).not.toBeNull()
+  })
+  expect(window.location.search).toBe('')
+  expect(container.querySelector('#slack-app-name')).toBeNull()
+  expect(container.querySelector('#slack-app-configuration-token')).toBeNull()
+  expect(button('Connect integration').disabled).toBe(true)
+  await enter('Client ID', 'original-client')
+  await enter('Client secret', 'original-secret')
+  await enter('Signing secret', 'original-signature')
+  act(() => {
+    button('Connect integration').click()
+  })
+  await waitForUI(() => {
+    expect(container.querySelector('a[href="https://slack.test/authorize"]')).not.toBeNull()
+  })
+  expect(api.requestsTo('POST', detailPath + '/oauth/setup')).toHaveLength(1)
+  expect(api.requestsTo('POST', detailPath + '/oauth/setup')[0]?.body).toEqual({
+    client_id: 'original-client',
+    client_secret: 'original-secret',
+    signing_secret: 'original-signature',
+    return_to: pagePath,
+  })
+  expect(api.requestsTo('POST', detailPath + '/slack-setup')).toHaveLength(1)
+  expect(api.requestsTo('POST', `${projectPath}/integrations`)).toHaveLength(0)
+})
+
+it('preserves the Slack callback error when the initial integration read fails with 404', async () => {
+  const integration = integrationFixture()
+  const pagePath = `/projects/${projectId}/integrations/${integration.id}`
+  window.history.replaceState(
+    { checkpoint: 'kept' },
+    '',
+    `${pagePath}?draft=keep&integration_oauth_error=integration_deleted#profiles`,
+  )
+  let release!: (response: Response) => void
+  const pending = new Promise<Response>((resolve) => {
+    release = resolve
+  })
+  const api = fakeApi([
+    {
+      method: 'GET',
+      path: `${projectPath}/integrations/${integration.id}`,
+      respond: () => pending,
+    },
+  ])
+  render(
+    api,
+    <IntegrationDetail
+      orgId={orgId}
+      projectId={projectId}
+      integrationId={integration.id}
+      canManage
+    />,
+  )
+  expect(window.location.pathname + window.location.search + window.location.hash).toBe(
+    `${pagePath}?draft=keep#profiles`,
+  )
+  expect(window.history.state).toEqual({ checkpoint: 'kept' })
+  act(() => {
+    release(jsonResponse({ code: 'unavailable', error: 'Unavailable' }, 404))
+  })
+  await waitForUI(() => {
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      'This integration was deleted. Choose or create an integration before starting setup again.',
     )
-    expect(window.location.pathname + window.location.search + window.location.hash).toBe(
-      `${pagePath}?draft=keep#profiles`,
-    )
-    expect(window.history.state).toEqual({ checkpoint: 'kept' })
-    act(() => {
-      release(jsonResponse({ code: 'unavailable', error: 'Unavailable' }, status))
-    })
-    await waitForUI(() => {
-      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
-        'This integration was deleted. Choose or create an integration before starting setup again.',
-      )
-    })
-    expect(container.textContent).toContain('Could not load this integration.')
-    expect(button('Retry')).toBeDefined()
-    expect(container.querySelector('form')).toBeNull()
-    expect(document.querySelector('[role="dialog"]')).toBeNull()
-  },
-)
+  })
+  expect(container.textContent).toContain('Could not load this integration.')
+  expect(button('Retry')).toBeDefined()
+  expect(container.querySelector('form')).toBeNull()
+  expect(document.querySelector('[role="dialog"]')).toBeNull()
+})

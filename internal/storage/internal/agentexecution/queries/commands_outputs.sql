@@ -9,14 +9,13 @@ FROM model_outputs o JOIN agent_events e ON e.agent_id=o.agent_id AND e.model_ou
 WHERE o.agent_id=sqlc.arg(agent_id) AND o.model_call_context_id=sqlc.arg(context_id);
 
 -- name: CreateExecutionToolProposal :batchone
-INSERT INTO tool_calls(id,agent_id,model_output_id,provider_call_id,name,input,type,state,created_at)
-SELECT sqlc.arg(id),sqlc.arg(agent_id),o.id,sqlc.arg(provider_call_id),sqlc.arg(name),sqlc.arg(input)::jsonb,
- sqlc.arg(type),'awaiting_authorization',o.created_at FROM model_outputs o
- WHERE o.agent_id=sqlc.arg(agent_id) AND o.id=sqlc.arg(output_id)
- RETURNING id,created_at,state;
+INSERT INTO tool_calls(id,project_id,agent_id,model_output_id,provider_call_id,name,input,type,timeout_seconds,state,created_at)
+SELECT sqlc.arg(id),sqlc.arg(project_id),sqlc.arg(agent_id),o.id,sqlc.arg(provider_call_id),sqlc.arg(name),sqlc.arg(input)::jsonb,
+ sqlc.arg(type),sqlc.narg(timeout_seconds)::integer,'awaiting_authorization',o.created_at FROM model_outputs o
+ WHERE o.agent_id=sqlc.arg(agent_id) AND o.id=sqlc.arg(output_id) RETURNING id,created_at,state;
 
 -- name: ReadExecutionProposals :batchmany
-SELECT c.id,c.provider_call_id,c.name,c.input,c.type FROM tool_calls c
+SELECT c.id,c.provider_call_id,c.name,c.input,c.type,c.timeout_seconds FROM tool_calls c
 WHERE c.agent_id=sqlc.arg(agent_id) AND c.model_output_id=(SELECT o.id FROM model_outputs o WHERE o.agent_id=sqlc.arg(agent_id)
  AND o.model_call_context_id=sqlc.arg(context_id)) ORDER BY c.provider_call_id;
 

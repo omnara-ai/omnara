@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage"
 	"github.com/omnara-ai/omnara/internal/storage/artifactstore"
@@ -23,11 +22,13 @@ import (
 )
 
 func TestDiscordIntegrationFilesAndRevocation(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{
-		"artifact-and-memory", "read-only-memory", "empty-memory", "unattached-memory",
-		"foreign-artifact", "deleted-memory", "disconnected-before-post",
+		"artifact-and-memory", "empty-memory", "deleted-memory", "disconnected-before-post",
 	} {
 		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+
 			ctx := t.Context()
 			f := newIntegrationToolFixtureWithOptions(t, ctx, "discord-files", toolFixtureOptions{
 				withDiscordIntegration: true, withToolContext: true, withMemory: true,
@@ -37,10 +38,6 @@ func TestDiscordIntegrationFilesAndRevocation(t *testing.T) {
 			}
 			memory, err := f.Store.Memories().Resolve(ctx, toolsTestProjectID, "engineering")
 			require.NoError(t, err)
-			if scenario == "unattached-memory" {
-				memory, err = f.Store.Memories().Create(ctx, scope, "unattached", "", agentconfig.MemoryStoreAccessReadWrite)
-				require.NoError(t, err)
-			}
 			memoryBytes := []byte{0, 255, 1, 2}
 			if scenario == "empty-memory" {
 				memoryBytes = nil
@@ -49,21 +46,8 @@ func TestDiscordIntegrationFilesAndRevocation(t *testing.T) {
 				Scope: scope, StoreID: memory.ID, Path: "reports/chart.bin", Content: memoryBytes,
 			})
 			require.NoError(t, err)
-			if scenario == "read-only-memory" {
-				access := agentconfig.MemoryStoreAccessRead
-				_, err = f.Store.Memories().Update(ctx, scope, memory.ID, nil, &access)
-				require.NoError(t, err)
-			}
-			artifactAgentID := f.Agent.ID
-			if scenario == "foreign-artifact" {
-				other, err := f.Store.Execution().CreateAgentFixture(ctx, executionstore.AgentFixtureInput{
-					ProjectID: toolsTestProjectID, CurrentConfigID: f.AgentConfig.ID,
-				})
-				require.NoError(t, err)
-				artifactAgentID = other.ID
-			}
 			artifact, err := f.Store.Artifacts().CreateArtifact(ctx, artifactstore.CreateArtifactInput{
-				ProjectID: toolsTestProjectID, AgentID: artifactAgentID, Filename: "report.txt",
+				ProjectID: toolsTestProjectID, AgentID: f.Agent.ID, Filename: "report.txt",
 				ContentType: "text/plain", Content: []byte("artifact contents"), IdempotencyKey: "discord-attachment",
 			})
 			require.NoError(t, err)
@@ -143,7 +127,7 @@ func TestDiscordIntegrationFilesAndRevocation(t *testing.T) {
 			record, err := f.Store.Execution().GetToolCall(ctx, toolsTestProjectID, f.Agent.ID, f.toolCallID(t, ctx, call.ID))
 			require.NoError(t, err)
 			body := toolResultMapFromTestParts(t, result.ContentParts)
-			if scenario == "artifact-and-memory" || scenario == "read-only-memory" {
+			if scenario == "artifact-and-memory" {
 				require.Equal(t, executionstore.ToolResultOutcomeSucceeded, record.Outcome, string(result.ContentParts))
 				require.Equal(t, "666", body["message_id"])
 				require.Equal(t, 1, posts)

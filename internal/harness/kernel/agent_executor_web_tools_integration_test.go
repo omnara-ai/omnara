@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,11 +17,13 @@ import (
 	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
 	"github.com/omnara-ai/omnara/internal/webaccess"
+	"github.com/stretchr/testify/require"
 )
 
 const kernelTestExaSecret = "kernel-test-exa-secret-key"
 
 func TestAgentExecutorWebToolsAsyncLifecycle(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 
@@ -44,9 +45,7 @@ func TestAgentExecutorWebToolsAsyncLifecycle(t *testing.T) {
 
 	agentID, userID := fixture.createAgent(t, ctx, "openai/kernel-test", fixture.Now, "web_search", "web_fetch")
 	fetchInput, err := json.Marshal(map[string]string{"url": pageServer.URL})
-	if err != nil {
-		t.Fatalf("marshal fetch input: %v", err)
-	}
+	require.NoError(t, err, "marshal fetch input")
 	modelClient := &sequenceKernelModel{
 		providerModelSlug: "kernel-test",
 		responses: []model.Response{
@@ -76,58 +75,40 @@ func TestAgentExecutorWebToolsAsyncLifecycle(t *testing.T) {
 		Now: func() time.Time { return fixture.Now.Add(2 * time.Second) },
 	}
 	turn := fixture.admitContentInputTurn(t, ctx, agentID, userID, "research go releases", fixture.Now.Add(time.Second))
-	if err := executor.ExecuteModelWork(ctx, turn); err != nil {
-		t.Fatalf("persist web tool output: %v", err)
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, turn), "persist web tool output")
 	scope := executeNextToolWork(t, ctx, fixture, executor, turn)
 	select {
 	case <-scope.Done():
 	case <-time.After(15 * time.Second):
 		t.Fatal("web tool work did not finish")
 	}
-	if err := scope.Err(); err != nil {
-		t.Fatalf("execute web tool work: %v", err)
-	}
+	require.NoError(t, scope.Err(), "execute web tool work")
 	executeNextModelWork(t, ctx, fixture, executor, turn)
 
 	// Both tool calls completed with text content parts.
-	completed, err := storagetest.ListCompletedToolCallsForTurn(
-		ctx,
-		fixture.Store,
-		kernelTestProjectID,
-		agentID,
-		turn.TurnID,
-	)
-	if err != nil {
-		t.Fatalf("list completed tool calls: %v", err)
-	}
+	completed, err := storagetest.ListCompletedToolCallsForTurn(ctx, fixture.Store, kernelTestProjectID, agentID,
+		turn.TurnID)
+	require.NoError(t, err, "list completed tool calls")
 	partsByCall := map[string]string{}
 	for _, call := range completed {
 		partsByCall[call.ProviderCallID] = string(call.ResultContentParts)
 	}
 	for _, providerCallID := range []string{"call_web_search", "call_web_fetch"} {
 		resultParts, ok := partsByCall[providerCallID]
-		if !ok {
-			t.Fatalf("%s missing from completed tool calls: %v", providerCallID, partsByCall)
-		}
-		if !strings.Contains(resultParts, `"text"`) {
-			t.Fatalf("%s content parts missing text: %s", providerCallID, resultParts)
-		}
-		if strings.Contains(resultParts, kernelTestExaSecret) {
-			t.Fatalf("%s content parts leak the provider API key", providerCallID)
-		}
+		require.True(t, ok, "%s missing from completed tool calls: %v", providerCallID, partsByCall)
+		require.Contains(t, resultParts, `"text"`, "%s content parts missing text: %s", providerCallID,
+			resultParts)
+		require.NotContains(t, resultParts, kernelTestExaSecret, "%s content parts leak the provider API key",
+			providerCallID)
 	}
-	if searchParts := partsByCall["call_web_search"]; !strings.Contains(searchParts, "go.dev/blog/release") ||
-		!strings.Contains(searchParts, "Go Release Notes") {
-		t.Fatalf("search parts missing results: %s", searchParts)
-	}
-	if fetchParts := partsByCall["call_web_fetch"]; !strings.Contains(fetchParts, "fetched page body") {
-		t.Fatalf("fetch parts missing page content: %s", fetchParts)
-	}
+	searchParts := partsByCall["call_web_search"]
+	require.Contains(t, searchParts, "go.dev/blog/release", "search parts missing results")
+	require.Contains(t, searchParts, "Go Release Notes", "search parts missing results")
+	require.Contains(t, partsByCall["call_web_fetch"], "fetched page body", "fetch parts missing page content")
 
 	// The API key never appears in durable model-visible records.
 	var leaked int
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT
   count(*)
 FROM content_blocks block
@@ -138,16 +119,12 @@ WHERE agent.project_id = $1
     coalesce(block.text_content, '') LIKE '%' || $3 || '%'
     OR coalesce(block.structured_data, 'null'::jsonb)::text LIKE '%' || $3 || '%'
   )
-`, kernelTestProjectID, agentID, kernelTestExaSecret).Scan(&leaked); err != nil {
-		t.Fatalf("scan for key leak: %v", err)
-	}
-	if leaked > 0 {
-		t.Fatalf("provider API key leaked into %d durable records", leaked)
-	}
+`, kernelTestProjectID, agentID, kernelTestExaSecret).Scan(&leaked), "scan for key leak")
+	require.LessOrEqual(t, leaked, 0, "provider API key leaked into")
 
 	// Final model output produced after the wake.
 	var finalOutputs int
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT count(*)
 FROM agent_events event
 JOIN content_blocks block
@@ -158,27 +135,18 @@ WHERE agent.project_id = $1 AND event.agent_id = $2
   AND event.event_kind = 'model_output'
   AND block.block_kind = 'text'
   AND block.text_content = 'web research finished'
-`, kernelTestProjectID, agentID).Scan(&finalOutputs); err != nil {
-		t.Fatalf("count final output: %v", err)
-	}
-	if finalOutputs != 1 {
-		t.Fatalf("final outputs = %d, want 1", finalOutputs)
-	}
+`, kernelTestProjectID, agentID).Scan(&finalOutputs), "count final output")
+	require.Equal(t, 1, finalOutputs, "final outputs")
 }
 
 func kernelTestExaProvider(t *testing.T, server *httptest.Server) webaccess.ExaProvider {
 	t.Helper()
 	target, err := url.Parse(server.URL)
-	if err != nil {
-		t.Fatalf("parse Exa test server URL: %v", err)
-	}
+	require.NoError(t, err, "parse Exa test server URL")
 	client := server.Client()
 	return webaccess.ExaProvider{
-		APIKey: kernelTestExaSecret,
-		HTTPClient: &http.Client{Transport: kernelExaTransport{
-			target: target,
-			base:   client.Transport,
-		}},
+		APIKey:     kernelTestExaSecret,
+		HTTPClient: &http.Client{Transport: kernelExaTransport{target: target, base: client.Transport}},
 	}
 }
 
@@ -223,13 +191,11 @@ func (g *gatedSearchProvider) Search(
 }
 
 func TestAgentExecutorWebSearchRemovesRunningToolCallFromToolWork(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 
-	provider := &gatedSearchProvider{
-		release: make(chan struct{}),
-		started: make(chan struct{}, 1),
-	}
+	provider := &gatedSearchProvider{release: make(chan struct{}), started: make(chan struct{}, 1)}
 	agentID, userID := fixture.createAgent(t, ctx, "openai/kernel-test", fixture.Now, "web_search")
 	modelClient := &sequenceKernelModel{
 		providerModelSlug: "kernel-test",
@@ -256,12 +222,10 @@ func TestAgentExecutorWebSearchRemovesRunningToolCallFromToolWork(t *testing.T) 
 	}
 	turn := fixture.admitContentInputTurn(t, ctx, agentID, userID, "gated search", fixture.Now.Add(time.Second))
 
-	if err := executor.ExecuteModelWork(ctx, turn); err != nil {
-		t.Fatalf("persist gated search output: %v", err)
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, turn), "persist gated search output")
 	scope := executeNextToolWork(t, ctx, fixture, executor, turn)
 	var state string
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT state
 FROM tool_call_read_projection
 WHERE project_id = $1
@@ -272,12 +236,8 @@ WHERE project_id = $1
     WHERE project_id = $1 AND agent_id = $2 AND provider_call_id = 'call_gated_search'
   )
 `, kernelTestProjectID, agentID).
-		Scan(&state); err != nil {
-		t.Fatalf("load running call: %v", err)
-	}
-	if state != "running" {
-		t.Fatalf("state after first dispatch = %q, want running", state)
-	}
+		Scan(&state), "load running call")
+	require.Equal(t, "running", state, "state after first dispatch")
 	select {
 	case <-provider.started:
 	case <-time.After(2 * time.Second):
@@ -285,47 +245,35 @@ WHERE project_id = $1
 	}
 
 	var runnable int
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT count(*)
 FROM agent_execution_state h JOIN agents a ON a.id=h.agent_id
 WHERE a.project_id=$1 AND h.agent_id=$2 AND EXISTS(SELECT 1 FROM tool_calls t
  WHERE t.agent_id=h.agent_id AND t.model_output_id=h.pending_tool_output_id
  AND (t.state='awaiting_authorization' OR t.state='ready' AND t.type IN ('built_in','mcp')))
-`, kernelTestProjectID, agentID).Scan(&runnable); err != nil {
-		t.Fatalf("count runnable tool work: %v", err)
-	}
-	if runnable != 0 {
-		t.Fatalf("running web search exposed %d tool-work frontiers, want 0", runnable)
-	}
-	if calls := provider.calls.Load(); calls != 1 {
-		t.Fatalf("web search calls = %d, want exactly 1", calls)
-	}
+`, kernelTestProjectID, agentID).Scan(&runnable), "count runnable tool work")
+	require.Equal(t, 0, runnable, "running web search exposed")
+	require.Equal(t, int32(1), provider.calls.Load(), "web search calls")
 	close(provider.release)
 	select {
 	case <-scope.Done():
 	case <-time.After(15 * time.Second):
 		t.Fatal("gated web search did not finish")
 	}
-	if err := scope.Err(); err != nil {
-		t.Fatalf("gated web search completion: %v", err)
-	}
+	require.NoError(t, scope.Err(), "gated web search completion")
 	executeNextModelWork(t, ctx, fixture, executor, turn)
 
 	var terminalResults int
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT count(*)
 FROM tool_call_results result
 JOIN tool_call_read_projection call ON call.id = result.tool_call_id
   AND call.agent_id = result.agent_id
 WHERE call.project_id = $1 AND call.agent_id = $2 AND call.provider_call_id = 'call_gated_search'
-`, kernelTestProjectID, agentID).Scan(&terminalResults); err != nil {
-		t.Fatalf("count terminal results: %v", err)
-	}
-	if terminalResults != 1 {
-		t.Fatalf("terminal results = %d, want exactly 1", terminalResults)
-	}
+`, kernelTestProjectID, agentID).Scan(&terminalResults), "count terminal results")
+	require.Equal(t, 1, terminalResults, "terminal results")
 	var toolResultEvents int
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT count(*)
 FROM agent_events event
 JOIN tool_call_results result ON result.id = event.tool_call_result_id
@@ -336,10 +284,6 @@ WHERE call.project_id = $1
   AND event.agent_id = $2
   AND event.event_kind = 'tool_result'
   AND call.provider_call_id = 'call_gated_search'
-`, kernelTestProjectID, agentID).Scan(&toolResultEvents); err != nil {
-		t.Fatalf("count tool result events: %v", err)
-	}
-	if toolResultEvents != 1 {
-		t.Fatalf("tool result events = %d, want exactly 1", toolResultEvents)
-	}
+`, kernelTestProjectID, agentID).Scan(&toolResultEvents), "count tool result events")
+	require.Equal(t, 1, toolResultEvents, "tool result events")
 }

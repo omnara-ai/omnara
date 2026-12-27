@@ -71,12 +71,14 @@ func TestIntegrationLaunchWorkflowRejectsUntrustedRecipients(t *testing.T) {
 }
 
 func TestIntegrationLaunchExistingRecipientsArchiveBeforeDecisionOrAdmission(t *testing.T) {
+	t.Parallel()
 	for _, archiveBeforeDecision := range []bool{true, false} {
 		name := "after freeze"
 		if archiveBeforeDecision {
 			name = "before decision"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			pool, store, ids, integrationID := integrationWorkerFixture(t)
 			ctx := t.Context()
 			principal := identitystore.NewUserPrincipal(ids.ProviderAdminUserID)

@@ -18,16 +18,18 @@ import (
 )
 
 func TestGitHubToolTokenReuseRetainsLiveAuthority(t *testing.T) {
+	t.Parallel()
 	for _, change := range []string{"credential version", "disconnected", "tool removed"} {
 		t.Run(change, func(t *testing.T) {
+			t.Parallel()
+
 			ctx := t.Context()
 			f := newIntegrationToolFixtureWithOptions(t, ctx, "github-token-cache", toolFixtureOptions{
 				withGitHubIntegration: true, withToolContext: true,
 			})
 			call := f.recordToolCall(t, ctx, "read", "int__chat__read", "{}", f.Now)
-			record, err := f.Store.Execution().GetToolCall(
-				ctx, f.Agent.ProjectID, f.Agent.ID, f.toolCallID(t, ctx, call.ID),
-			)
+			record, err := f.Store.Execution().GetToolCall(ctx, f.Agent.ProjectID, f.Agent.ID,
+				f.toolCallID(t, ctx, call.ID))
 			require.NoError(t, err)
 			var requests, mints atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -82,9 +84,8 @@ func TestGitHubToolTokenReuseRetainsLiveAuthority(t *testing.T) {
 				})
 				require.NoError(t, err)
 			case "tool removed":
-				source, err := agentconfig.ParseSource(
-					agentconfig.SourceFormat(f.AgentConfig.SourceFormat), []byte(f.AgentConfig.Source),
-				)
+				source, err := agentconfig.ParseSource(agentconfig.SourceFormat(f.AgentConfig.SourceFormat),
+					[]byte(f.AgentConfig.Source))
 				require.NoError(t, err)
 				delete(source.Tools, record.Name)
 				_, err = f.Store.Execution().ChangeAgentConfig(ctx, integrationToolConfigChangeInput(t, f, source))

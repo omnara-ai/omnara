@@ -19,7 +19,11 @@ import {
   projectAgentChat,
   sequenceNumber,
 } from './agent-chat-messages'
-import type { AgentChatStatus, AgentChatTransport } from './agent-chat-types'
+import type {
+  AgentChatStatus,
+  AgentChatTransport,
+  CreateAgentInputResult,
+} from './agent-chat-types'
 
 const transport = {
   createAgentInput: vi.fn<AgentChatTransport['createAgentInput']>(),
@@ -42,6 +46,9 @@ export function event(overrides: Partial<ModelOutputEvent> = {}): ModelOutputEve
     org_id: 'org',
     project_id: 'project',
     agent_id: 'agent',
+    agent_profile_id: null,
+    parent_agent_id: null,
+    root_agent_id: 'agent',
     turn_id: 'turn',
     turn_sequence: 2,
     is_opening_event: false,
@@ -55,12 +62,31 @@ export function event(overrides: Partial<ModelOutputEvent> = {}): ModelOutputEve
   }
 }
 
+export function acceptedInput(id: string, text: string): CreateAgentInputResult {
+  return {
+    data: {
+      agent_input: {
+        id,
+        agent_id: 'agent',
+        state: 'received',
+        delivery_mode: 'queued',
+        input_kind: 'content',
+        content_blocks: [{ type: 'text', text }],
+        queued_at: '2026-07-14T00:00:00Z',
+      },
+    },
+  }
+}
+
 export function userInputEvent(overrides: Partial<AgentInputEvent> = {}): AgentInputEvent {
   return {
     id: 'input-event',
     org_id: 'org',
     project_id: 'project',
     agent_id: 'agent',
+    agent_profile_id: null,
+    parent_agent_id: null,
+    root_agent_id: 'agent',
     turn_id: 'turn',
     turn_sequence: 2,
     is_opening_event: true,
@@ -80,6 +106,9 @@ export function toolResultEvent(overrides: Partial<ToolResultEvent> = {}): ToolR
     org_id: 'org',
     project_id: 'project',
     agent_id: 'agent',
+    agent_profile_id: null,
+    parent_agent_id: null,
+    root_agent_id: 'agent',
     turn_id: 'turn',
     turn_sequence: 2,
     is_opening_event: false,

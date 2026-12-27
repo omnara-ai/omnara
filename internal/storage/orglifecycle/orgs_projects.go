@@ -24,6 +24,7 @@ type CreateOrgForUserInput struct {
 	IdempotencyKey                string
 	DefaultMachinePools           []executionstore.DefaultMachinePoolTemplate
 	ProvisionDefaultModelProvider bool
+	Budgets                       []identitystore.BudgetAttachment
 }
 
 func (s *Service) CreateOrgForUser(
@@ -66,6 +67,11 @@ func (s *Service) CreateOrgForUser(
 		return identitystore.CreateOrgForUserRecord{}, err
 	}
 	if record.Created {
+		if err := identitystore.CreateBudgetsTx(
+			ctx, tx, identitystore.CreateBudgetInput{OrgID: record.Org.ID}, input.Budgets,
+		); err != nil {
+			return identitystore.CreateOrgForUserRecord{}, err
+		}
 		if err := s.execution.ProvisionOrganizationDefaultsTx(
 			ctx,
 			tx,
@@ -158,6 +164,9 @@ func deleteProjectOwnedContentTx(
 	skillArchives, err := skillops.ListArchiveRefs(ctx, q, orgID, &projectID)
 	if err != nil {
 		return nil, err
+	}
+	if err := q.DeleteBudgetsForProjectDeletion(ctx, dbsqlc.DeleteBudgetsForProjectDeletionParams{OrgID: orgID, ProjectID: projectID}); err != nil {
+		return nil, fmt.Errorf("delete project budgets: %w", err)
 	}
 	if err := q.DeleteSkillsForOwner(ctx, dbsqlc.DeleteSkillsForOwnerParams{OrgID: orgID, OwnerProjectID: &projectID}); err != nil {
 		return nil, fmt.Errorf("delete project skills: %w", err)
@@ -497,6 +506,16 @@ func (s *Service) deleteProjectOnce(
 	if err != nil {
 		return nil, err
 	}
+	if err := q.DeleteProjectOtelExporters(ctx, dbsqlc.DeleteProjectOtelExportersParams{
+		OrgID: orgID, ProjectID: projectID,
+	}); err != nil {
+		return nil, fmt.Errorf("delete project otel exporters: %w", err)
+	}
+	if err := q.DeleteProjectOtelExportDeliveries(ctx, dbsqlc.DeleteProjectOtelExportDeliveriesParams{
+		OrgID: orgID, ProjectID: projectID,
+	}); err != nil {
+		return nil, fmt.Errorf("delete project otel export deliveries: %w", err)
+	}
 	rows, err := q.DeleteProject(ctx, dbsqlc.DeleteProjectParams{OrgID: orgID, ID: projectID})
 	if err != nil {
 		return nil, fmt.Errorf("delete project: %w", err)
@@ -522,15 +541,11 @@ func (s *Service) DeleteOrganization(
 	if deletedBy.ID == uuid.Nil {
 		return nil, errors.New("actor is required")
 	}
-	actor, err := executionstore.OmnaraActorParams(orgID, deletedBy)
-	if err != nil {
-		return nil, err
-	}
 	return agentexecution.Retry(ctx,
 		"delete_organization",
 		func(ctx context.Context) ([]executionstore.MachineRecord,
 			error) {
-			return s.deleteOrganizationOnce(ctx, orgID, actor)
+			return s.deleteOrganizationOnce(ctx, orgID, deletedBy)
 		})
 }
 
@@ -538,8 +553,12 @@ func (s *Service) DeleteOrganization(
 func (s *Service) deleteOrganizationOnce(
 	ctx context.Context,
 	orgID uuid.UUID,
-	actor *executionstore.ActorParams,
+	deletedBy identitystore.PrincipalRecord,
 ) ([]executionstore.MachineRecord, error) {
+	actor, err := executionstore.OmnaraActorParams(orgID, deletedBy)
+	if err != nil {
+		return nil, err
+	}
 	unit, err := s.cell.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -557,6 +576,9 @@ func (s *Service) deleteOrganizationOnce(
 	}
 	if !active {
 		return nil, storeerr.ErrNotFound
+	}
+	if err := identitystore.RequireOrgOwner(ctx, q, orgID, deletedBy); err != nil {
+		return nil, err
 	}
 	orgProjectIDs, err := q.ListActiveProjectIDsForOrganization(
 		ctx,
@@ -631,6 +653,9 @@ func (s *Service) deleteOrganizationOnce(
 	skillArchives, err := skillops.ListArchiveRefs(ctx, q, orgID, nil)
 	if err != nil {
 		return nil, err
+	}
+	if err := q.DeleteOrganizationBudgets(ctx, dbsqlc.DeleteOrganizationBudgetsParams{OrgID: orgID}); err != nil {
+		return nil, fmt.Errorf("delete organization budgets: %w", err)
 	}
 	if err := q.DeleteSkillsForOwner(ctx, dbsqlc.DeleteSkillsForOwnerParams{OrgID: orgID, OwnerProjectID: nil}); err != nil {
 		return nil, fmt.Errorf("delete organization skills: %w", err)

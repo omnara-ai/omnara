@@ -38,7 +38,7 @@ func TestInteractionSelectionFollowsLastAdmittedContent(t *testing.T) {
 				var err error
 				switch origin {
 				case "agent", "external-agent":
-					actor, err = executionstore.SubagentActorParams(testOrgID, executionstore.AgentRecord{ID: f.process.AgentID})
+					actor, err = executionstore.AgentActorParams(testOrgID, executionstore.AgentRecord{ID: f.process.AgentID})
 					require.NoError(t, err)
 					if origin == "external-agent" {
 						actor.Provider = executionstore.ActorProviderExternal
@@ -77,9 +77,8 @@ func TestInteractionSelectionFollowsLastAdmittedContent(t *testing.T) {
 			selection, err := f.store.Execution().GetInteractionSelection(f.ctx, testProjectID, f.process.AgentID)
 			require.NoError(t, err)
 			require.Equal(t, before, selection, "waiting inputs must not retarget the current turn")
-			admitted, found := admitNextAgentInputAndOpenTurnForTest(
-				t, f.ctx, f.store, testProjectID, f.process.AgentID, f.process.Lock.ID,
-			)
+			admitted, found := admitNextAgentInputAndOpenTurnForTest(t, f.ctx, f.store, testProjectID,
+				f.process.AgentID, f.process.Lock.ID)
 			require.True(t, found)
 			require.Len(t, admitted.Inputs, len(ids))
 			for i := range ids {
@@ -140,9 +139,8 @@ func TestInteractionSelectionToolControlsAutomaticMode(t *testing.T) {
 	selection, err := f.store.Execution().GetInteractionSelection(f.ctx, testProjectID, f.process.AgentID)
 	require.NoError(t, err)
 	require.Equal(t, dashboard, selection, "receipt must preserve the dashboard-only pin")
-	admitted, found := admitNextAgentInputAndOpenTurnForTest(
-		t, f.ctx, f.store, testProjectID, f.process.AgentID, f.process.Lock.ID,
-	)
+	admitted, found := admitNextAgentInputAndOpenTurnForTest(t, f.ctx, f.store, testProjectID, f.process.AgentID,
+		f.process.Lock.ID)
 	require.True(t, found)
 	require.Len(t, admitted.Inputs, 1)
 	require.Equal(t, received.AgentInput.ID, admitted.Inputs[0].ID)

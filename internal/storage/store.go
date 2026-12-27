@@ -5,8 +5,10 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/omnara-ai/omnara/internal/blobstore"
+	"github.com/omnara-ai/omnara/internal/modelprice"
 	"github.com/omnara-ai/omnara/internal/notifications"
 	"github.com/omnara-ai/omnara/internal/secrets"
+	"github.com/omnara-ai/omnara/internal/ssrf"
 	"github.com/omnara-ai/omnara/internal/storage/accountsecurity"
 	"github.com/omnara-ai/omnara/internal/storage/artifactstore"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
@@ -43,6 +45,8 @@ type storeConfig struct {
 	memoryRecorder        *metrics.MemoryRecorder
 	machinePoolProviders  executionstore.MachinePoolProviders
 	modelCallRetryBackoff func(int, string) time.Duration
+	endpointAllowlist     *ssrf.Allowlist
+	modelCostEstimator    modelprice.Estimator
 }
 
 type Option func(*storeConfig)
@@ -83,6 +87,18 @@ func WithMachinePoolProviders(machinePoolProviders executionstore.MachinePoolPro
 	}
 }
 
+func WithEndpointAllowlist(endpointAllowlist *ssrf.Allowlist) Option {
+	return func(config *storeConfig) {
+		config.endpointAllowlist = endpointAllowlist
+	}
+}
+
+func WithModelCostEstimator(estimator modelprice.Estimator) Option {
+	return func(config *storeConfig) {
+		config.modelCostEstimator = estimator
+	}
+}
+
 func NewStore(pool *pgxpool.Pool, opts ...Option) *Store {
 	config := storeConfig{}
 	for _, opt := range opts {
@@ -93,7 +109,7 @@ func NewStore(pool *pgxpool.Pool, opts ...Option) *Store {
 		blobs: config.blobs,
 	}
 	store.identity = identitystore.New(pool, config.secretKeyWrapper, config.blobs)
-	store.models = modelstore.New(pool)
+	store.models = modelstore.New(pool, modelstore.Config{EndpointAllowlist: config.endpointAllowlist})
 	store.secrets = secretstore.New(pool, config.secretKeyWrapper, store.identity)
 	store.skills = skillstore.New(pool, config.blobs, store.identity)
 	store.memories = memorystore.New(pool, config.memoryFS, config.memoryRecorder)
@@ -104,11 +120,13 @@ func NewStore(pool *pgxpool.Pool, opts ...Option) *Store {
 	store.execution = executionstore.New(pool, executionstore.Config{
 		PostCommitPublisher:   config.postCommitPublisher,
 		ModelCallRetryBackoff: config.modelCallRetryBackoff,
+		ModelCostEstimator:    config.modelCostEstimator,
 		Integrations:          store.integrations,
 		MachinePoolProviders:  config.machinePoolProviders,
 		Identity:              store.identity,
 		Secrets:               store.secrets,
 		Artifacts:             store.artifacts,
+		EndpointAllowlist:     config.endpointAllowlist,
 	})
 	store.organizations = orglifecycle.New(pool, orglifecycle.Config{
 		Blobs:               config.blobs,
@@ -117,6 +135,7 @@ func NewStore(pool *pgxpool.Pool, opts ...Option) *Store {
 		Execution:           store.execution,
 		Models:              store.models,
 		Secrets:             store.secrets,
+		EndpointAllowlist:   config.endpointAllowlist,
 	})
 	store.accountSecurity = accountsecurity.New(
 		pool,

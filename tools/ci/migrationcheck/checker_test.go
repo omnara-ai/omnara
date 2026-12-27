@@ -175,24 +175,14 @@ func TestCompareSnapshotsFreezesReleasedGoMigration(t *testing.T) {
 func TestCompareReleasedRepositoryUsesIndependentReleaseStreams(t *testing.T) {
 	root := newMigrationGitRepository(t)
 	writeMigrationTestFile(t, root, "migrations/000001_initial.sql", "server released")
-	writeMigrationTestFile(
-		t,
-		root,
-		"internal/machinedaemon/statedb/migrations/000001_initial.sql",
-		"daemon released",
-	)
+	writeMigrationTestFile(t, root, "internal/machinedaemon/statedb/migrations/000001_initial.sql", "daemon released")
 	runMigrationGit(t, root, "add", ".")
 	runMigrationGit(t, root, "commit", "-m", "first release")
 	runMigrationGit(t, root, "tag", "cluster-v1.0.0")
 	runMigrationGit(t, root, "tag", "omnarad-v1.0.0")
 
 	writeMigrationTestFile(t, root, "migrations/000002_draft.sql", "server draft one")
-	writeMigrationTestFile(
-		t,
-		root,
-		"internal/machinedaemon/statedb/migrations/000002_next.sql",
-		"daemon released two",
-	)
+	writeMigrationTestFile(t, root, "internal/machinedaemon/statedb/migrations/000002_next.sql", "daemon released two")
 	runMigrationGit(t, root, "add", ".")
 	runMigrationGit(t, root, "commit", "-m", "daemon release")
 	runMigrationGit(t, root, "tag", "omnarad-v1.1.0")
@@ -202,12 +192,8 @@ func TestCompareReleasedRepositoryUsesIndependentReleaseStreams(t *testing.T) {
 		t.Fatalf("edit unreleased server migration: %v", err)
 	}
 
-	writeMigrationTestFile(
-		t,
-		root,
-		"internal/machinedaemon/statedb/migrations/000002_next.sql",
-		"changed daemon release",
-	)
+	writeMigrationTestFile(t, root, "internal/machinedaemon/statedb/migrations/000002_next.sql",
+		"changed daemon release")
 	err := compareReleasedRepository(root, "refs/tags")
 	if err == nil || !strings.Contains(err.Error(), "release omnarad-v1.1.0") ||
 		!strings.Contains(err.Error(), "released migration") {
@@ -218,12 +204,7 @@ func TestCompareReleasedRepositoryUsesIndependentReleaseStreams(t *testing.T) {
 func TestCompareReleasedRepositoryUsesOnlyConfiguredReleaseRefs(t *testing.T) {
 	root := newMigrationGitRepository(t)
 	writeMigrationTestFile(t, root, "migrations/000001_initial.sql", "server released")
-	writeMigrationTestFile(
-		t,
-		root,
-		"internal/machinedaemon/statedb/migrations/000001_initial.sql",
-		"daemon released",
-	)
+	writeMigrationTestFile(t, root, "internal/machinedaemon/statedb/migrations/000001_initial.sql", "daemon released")
 	runMigrationGit(t, root, "add", ".")
 	runMigrationGit(t, root, "commit", "-m", "trusted release")
 	releaseCommit := runMigrationGit(t, root, "rev-parse", "HEAD")
@@ -232,24 +213,14 @@ func TestCompareReleasedRepositoryUsesOnlyConfiguredReleaseRefs(t *testing.T) {
 	runMigrationGit(t, root, "update-ref", releaseRefRoot+"/omnarad-v1.0.0", releaseCommit)
 
 	writeMigrationTestFile(t, root, "migrations/000002_draft.sql", "server draft one")
-	writeMigrationTestFile(
-		t,
-		root,
-		"internal/machinedaemon/statedb/migrations/000002_draft.sql",
-		"daemon draft one",
-	)
+	writeMigrationTestFile(t, root, "internal/machinedaemon/statedb/migrations/000002_draft.sql", "daemon draft one")
 	runMigrationGit(t, root, "add", ".")
 	runMigrationGit(t, root, "commit", "-m", "local-only tags")
 	runMigrationGit(t, root, "tag", "cluster-v999.0.0")
 	runMigrationGit(t, root, "tag", "omnarad-v999.0.0")
 
 	writeMigrationTestFile(t, root, "migrations/000002_draft.sql", "server draft two")
-	writeMigrationTestFile(
-		t,
-		root,
-		"internal/machinedaemon/statedb/migrations/000002_draft.sql",
-		"daemon draft two",
-	)
+	writeMigrationTestFile(t, root, "internal/machinedaemon/statedb/migrations/000002_draft.sql", "daemon draft two")
 	if err := compareReleasedRepository(root, releaseRefRoot); err != nil {
 		t.Fatalf("configured release refs should ignore ambient tags: %v", err)
 	}

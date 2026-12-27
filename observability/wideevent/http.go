@@ -3,10 +3,12 @@ package wideevent
 import (
 	"context"
 	"errors"
+	"io"
+	"net"
 	"net/http"
+	"syscall"
+	"time"
 )
-
-const statusClientClosedRequest = 499
 
 func HTTPRequest(
 	ctx context.Context,
@@ -19,9 +21,15 @@ func HTTPRequest(
 		"http.user_agent": r.UserAgent(),
 	})
 	rec := NewResponseRecorder(w)
+	body := &requestBody{ReadCloser: r.Body}
+	if r.Body != nil && r.Body != http.NoBody {
+		r.Body = body
+	}
 	event.beforeDoneFunc(func(f Finalizer) {
-		status := rec.StatusCode()
+		status := rec.TelemetryStatusCode()
+		canceledOnly := false
 		if errors.Is(ctx.Err(), context.Canceled) {
+			rec.canceled = true
 			fields := Fields{
 				"http.request.cancel_cause":  context.Cause(ctx).Error(),
 				"http.request.cancel_source": "request_context",
@@ -31,7 +39,7 @@ func HTTPRequest(
 			}
 			f.Attach(fields)
 			if OnlyCanceled(f.e.err) {
-				status = statusClientClosedRequest
+				canceledOnly = true
 				f.e.err = nil
 				f.e.level = InfoLevel
 				f.e.levelSet = true
@@ -44,15 +52,22 @@ func HTTPRequest(
 				"http.response_aborted":    true,
 				"http.written_status_code": rec.StatusCode(),
 			})
-			status = http.StatusInternalServerError
 		}
-		rec.telemetryStatus = status
+		if rec.writeFailure != "" {
+			f.Attach(Fields{"http.response_write_failure": rec.writeFailure})
+		}
 		f.Attach(Fields{
 			"http.status_code":    status,
 			"http.response_bytes": rec.BytesWritten(),
 		})
+		if body.read {
+			f.Attach(Fields{
+				"http.request_bytes":        body.bytes,
+				"http.request_body_read_ms": body.wait.Milliseconds(),
+			})
+		}
 		switch {
-		case status >= http.StatusInternalServerError:
+		case status >= http.StatusInternalServerError && (!canceledOnly || rec.aborted):
 			f.Escalate(ErrorLevel)
 		case status >= http.StatusBadRequest:
 			f.Level(WarnLevel)
@@ -62,12 +77,29 @@ func HTTPRequest(
 	return WithEvent(ctx, event), rec, event
 }
 
+type requestBody struct {
+	io.ReadCloser
+	read  bool
+	bytes int64
+	wait  time.Duration
+}
+
+func (b *requestBody) Read(p []byte) (int, error) {
+	started := time.Now()
+	n, err := b.ReadCloser.Read(p)
+	b.read = true
+	b.wait += time.Since(started)
+	b.bytes += int64(n)
+	return n, err
+}
+
 type ResponseRecorder struct {
 	http.ResponseWriter
-	status          int
-	telemetryStatus int
-	bytes           int64
-	aborted         bool
+	status       int
+	bytes        int64
+	aborted      bool
+	canceled     bool
+	writeFailure string
 }
 
 func NewResponseRecorder(w http.ResponseWriter) *ResponseRecorder {
@@ -90,16 +122,38 @@ func (r *ResponseRecorder) Write(body []byte) (int, error) {
 	}
 	n, err := r.ResponseWriter.Write(body)
 	r.bytes += int64(n)
+	if err != nil {
+		r.recordWriteFailure(err)
+	}
 	return n, err
 }
 
-func (r *ResponseRecorder) Flush() {
-	if flusher, ok := r.ResponseWriter.(http.Flusher); ok {
-		flusher.Flush()
+func (r *ResponseRecorder) Flush() { _ = r.FlushError() }
+
+func (r *ResponseRecorder) FlushError() error {
+	err := http.NewResponseController(r.ResponseWriter).Flush()
+	if err != nil && !errors.Is(err, http.ErrNotSupported) {
+		r.recordWriteFailure(err)
+	}
+	return err
+}
+
+func (r *ResponseRecorder) recordWriteFailure(err error) {
+	if r.writeFailure != "" {
 		return
 	}
-	_ = http.NewResponseController(r.ResponseWriter).Flush()
+	var networkError net.Error
+	switch {
+	case errors.As(err, &networkError) && networkError.Timeout():
+		r.writeFailure = "timeout"
+	case errors.Is(err, syscall.EPIPE), errors.Is(err, syscall.ECONNRESET), errors.Is(err, context.Canceled):
+		r.writeFailure = "disconnect"
+	default:
+		r.writeFailure = "other"
+	}
 }
+
+func (r *ResponseRecorder) WriteFailure() string { return r.writeFailure }
 
 func (r *ResponseRecorder) Started() bool { return r.status != 0 }
 
@@ -115,11 +169,13 @@ func (r *ResponseRecorder) StatusCode() int {
 }
 
 func (r *ResponseRecorder) TelemetryStatusCode() int {
-	if r.telemetryStatus == 0 {
-		return r.StatusCode()
+	if r.aborted {
+		return http.StatusInternalServerError
 	}
-	return r.telemetryStatus
+	return r.StatusCode()
 }
+
+func (r *ResponseRecorder) Canceled() bool { return r.canceled }
 
 func (r *ResponseRecorder) BytesWritten() int64 { return r.bytes }
 

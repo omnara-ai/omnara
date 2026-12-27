@@ -71,16 +71,17 @@ func (h *Handle) queueOutputSuccess(ctx context.Context, batch *factsBatch,
 	if err != nil {
 		return err
 	}
+	args.EffectiveCost, args.EffectiveCostKind = h.costColumns(ctx, source, evidence)
 	args.AgentID = h.route.AgentID
 	args.ID = source.ID
 	args.RuntimeID = source.RuntimeLockID
 	args.State = "succeeded"
 	args.ErrorDetails = json.RawMessage(`{}`)
-	writes := executiondb.New().QueueExecutionSuccess(ctx, batch,
-		[]executiondb.QueueExecutionSuccessParams{executiondb.QueueExecutionSuccessParams(args)})
+	writes := executiondb.New().FinishExecutionAttempt(ctx, batch,
+		[]executiondb.FinishExecutionAttemptParams{args})
 	batch.readers = append(batch.readers, func() {
-		writes.QueryRow(func(_ int, id uuid.UUID, err error) {
-			if errors.Is(err, pgx.ErrNoRows) || err == nil && id != source.ID {
+		writes.QueryRow(func(_ int, n int64, err error) {
+			if errors.Is(err, pgx.ErrNoRows) || err == nil && n != 1 {
 				err = storeerr.ErrRuntimeLockInactive
 			}
 			batch.err = errors.Join(batch.err, err)

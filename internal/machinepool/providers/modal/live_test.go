@@ -11,6 +11,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/testutil/providercontract"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestModalProviderLiveSmoke(t *testing.T) {
@@ -27,25 +29,17 @@ func TestModalProviderLiveSmoke(t *testing.T) {
 	credential := providerCredential{TokenID: tokenID, TokenSecret: tokenSecret}
 	config := providerConfig{App: app, Environment: strings.TrimSpace(os.Getenv("OMNARA_MODAL_TEST_ENVIRONMENT"))}
 	rawConfig, err := json.Marshal(config)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	rawCredential, err := json.Marshal(credential)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	p, err := newProvider(rawConfig, providers.RuntimeConfig{
 		ProviderAuthToken: string(rawCredential), OmnaraAPIURL: "https://api.omnara.test/v1",
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	machineID := uuid.New()
 	provisioning := testProvisioning(t, strings.TrimSpace(os.Getenv("OMNARA_MODAL_TEST_REGION")))
 	rawImage, err := json.Marshal(image)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	provisioning.ProviderOptions["image"] = rawImage
 	provisioning.ProviderOptions["startup_script"] = json.RawMessage(`"sleep 300"`)
 	t.Cleanup(func() {
@@ -59,9 +53,7 @@ func TestModalProviderLiveSmoke(t *testing.T) {
 		if !found {
 			return
 		}
-		if err := p.DeleteMachine(ctx, testInstallationID(), machineID, provisioning, id); err != nil {
-			t.Errorf("cleanup live sandbox: %v", err)
-		}
+		assert.NoError(t, p.DeleteMachine(ctx, testInstallationID(), machineID, provisioning, id), "cleanup live sandbox")
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
@@ -82,9 +74,8 @@ func TestModalProviderLiveSmoke(t *testing.T) {
 	}
 	created := first.result
 	adopted, err := p.ProvisionMachine(ctx, testInstallationID(), machineID, provisioning, "live-smoke-token", nil, true)
-	if err != nil || adopted.ProviderResourceID != created.ProviderResourceID {
-		t.Fatalf("adopt: %+v, %v", adopted, err)
-	}
+	require.NoError(t, err, "adopt: %+v", adopted)
+	require.Equal(t, created.ProviderResourceID, adopted.ProviderResourceID, "adopt: %+v", adopted)
 	id, found, err := p.InspectMachine(ctx, testInstallationID(), machineID, provisioning, created.ProviderResourceID)
 	if err != nil || !found || id != created.ProviderResourceID {
 		t.Fatalf("inspect: %q, %v, %v", id, found, err)
@@ -103,37 +94,29 @@ func TestModalProviderLiveSmoke(t *testing.T) {
 	foreign := target
 	foreign.MachineID = uuid.New()
 	observation, err := p.ObserveRuntimeState(ctx, foreign)
-	if err != nil || observation.State != providers.RuntimeStateUnknown {
-		t.Fatalf("foreign observation: %+v, %v", observation, err)
-	}
-	if err := p.DeleteMachine(ctx, testInstallationID(), foreign.MachineID, provisioning, id); err == nil {
-		t.Fatal("deletion with mismatched ownership succeeded")
-	}
+	require.NoError(t, err, "foreign observation: %+v", observation)
+	require.Equal(t, providers.RuntimeStateUnknown, observation.State, "foreign observation: %+v", observation)
+	require.Error(t, p.DeleteMachine(ctx, testInstallationID(), foreign.MachineID, provisioning, id),
+		"deletion with mismatched ownership succeeded")
 	observation, err = p.ObserveRuntimeState(ctx, target)
-	if err != nil || observation.State != providers.RuntimeStateRunning {
-		t.Fatalf("sandbox after refused deletion: %+v, %v", observation, err)
-	}
+	require.NoError(t, err, "sandbox after refused deletion: %+v", observation)
+	require.Equal(t, providers.RuntimeStateRunning, observation.State, "sandbox after refused deletion: %+v", observation)
 	unauthorized := *p
 	unauthorized.credential.TokenSecret = "intentionally-invalid"
 	authCtx, stopAuth := context.WithTimeout(ctx, 10*time.Second)
 	observation, err = unauthorized.ObserveRuntimeState(authCtx, target)
 	stopAuth()
-	if err == nil || observation.State != providers.RuntimeStateUnknown {
-		t.Fatalf("unauthorized observation: %+v, %v", observation, err)
-	}
+	require.Error(t, err, "unauthorized observation: %+v", observation)
+	require.Equal(t, providers.RuntimeStateUnknown, observation.State, "unauthorized observation: %+v", observation)
 	for range 2 {
-		if err := p.DeleteMachine(ctx, testInstallationID(), machineID, provisioning, id); err != nil {
-			t.Fatalf("delete: %v", err)
-		}
+		require.NoError(t, p.DeleteMachine(ctx, testInstallationID(), machineID, provisioning, id), "delete")
 	}
 	terminationStarted := time.Now()
 	terminationCtx, stopWaiting := context.WithTimeout(ctx, 2*time.Minute)
 	defer stopWaiting()
 	for {
 		observation, err = p.ObserveRuntimeState(terminationCtx, target)
-		if err != nil {
-			t.Fatalf("terminated observation: %+v, %v", observation, err)
-		}
+		require.NoError(t, err, "terminated observation: %+v", observation)
 		if observation.State == providers.RuntimeStateTerminated {
 			break
 		}
@@ -149,7 +132,5 @@ func TestModalProviderLiveSmoke(t *testing.T) {
 		t.Fatalf("reprovision terminated sandbox: %+v, %v", recreated, err)
 	}
 	err = p.DeleteMachine(ctx, testInstallationID(), machineID, provisioning, recreated.ProviderResourceID)
-	if err != nil {
-		t.Fatalf("delete replacement sandbox: %v", err)
-	}
+	require.NoError(t, err, "delete replacement sandbox")
 }

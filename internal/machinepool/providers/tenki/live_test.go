@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/testutil/providercontract"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -62,23 +63,20 @@ func TestTenkiProviderLiveSmoke(t *testing.T) {
 		if id == "" {
 			return
 		}
-		if err := machineProvider.DeleteMachine(cleanupCtx, installationID, machineID, provisioning, id); err != nil {
-			t.Errorf("delete live tenki session: %v", err)
-		}
+		assert.NoError(t, machineProvider.DeleteMachine(cleanupCtx, installationID, machineID, provisioning, id),
+			"delete live tenki session")
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 
-	result, err := machineProvider.ProvisionMachine(
-		ctx, installationID, machineID, provisioning, "live-smoke-token", nil, true,
-	)
+	result, err := machineProvider.ProvisionMachine(ctx, installationID, machineID, provisioning, "live-smoke-token",
+		nil, true)
 	resourceID = result.ProviderResourceID
 	require.NoError(t, err)
 	require.NotEmpty(t, resourceID)
 	require.Eventually(t, func() bool {
-		existing, err := machineProvider.ProvisionMachine(
-			ctx, installationID, machineID, provisioning, "live-smoke-token", nil, false,
-		)
+		existing, err := machineProvider.ProvisionMachine(ctx, installationID, machineID, provisioning,
+			"live-smoke-token", nil, false)
 		return err == nil && existing.ProviderResourceID == resourceID
 	}, time.Minute, time.Second)
 	current, found, err := liveAPI.Get(ctx, resourceID)
@@ -105,9 +103,8 @@ func TestTenkiProviderLiveSmoke(t *testing.T) {
 	observations, err := observer.ObserveRuntimeStates(ctx, []providers.RuntimeTarget{target})
 	require.NoError(t, err)
 	require.Len(t, observations, 1)
-	providercontract.AssertRuntimeObservation(
-		t, target, observations[0], providers.RuntimeStateRunning, providers.RuntimeStateInactive,
-	)
+	providercontract.AssertRuntimeObservation(t, target, observations[0], providers.RuntimeStateRunning,
+		providers.RuntimeStateInactive)
 	missingTarget := target
 	missingTarget.MachineID = uuid.New()
 	missingTarget.ProviderResourceID = uuid.NewString()

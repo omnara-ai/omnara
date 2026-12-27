@@ -9,76 +9,44 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
+	"github.com/stretchr/testify/require"
 )
 
 func TestListOrgMembershipsForUser(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
+	_, store := newSeededIntegrationStore(t, ctx)
 	now := time.Date(2026, 5, 20, 9, 0, 0, 0, time.UTC)
 
-	user, err := store.CreateVerifiedUser(
-		ctx,
-		CreateVerifiedUserInput{Email: "member@example.com", DisplayName: "Member"},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
+	user, err := store.CreateVerifiedUser(ctx,
+		CreateVerifiedUserInput{Email: "member@example.com", DisplayName: "Member"})
+	require.NoError(t, err, "create user")
 
 	alphaOrgID := testID("org_alpha")
-	if _, err := store.pool.Exec(
-		ctx,
-		`INSERT INTO orgs(id, name, created_at, updated_at) VALUES ($1, 'Alpha Org', $2, $2)`,
-		alphaOrgID,
-		now,
-	); err != nil {
-		t.Fatalf("seed alpha org: %v", err)
-	}
-	if _, err := store.Identity().AddOrgMembership(
-		ctx,
-		identitystore.AddOrgMembershipInput{OrgID: testOrgID, UserID: user.ID, Role: "owner"},
-	); err != nil {
-		t.Fatalf("add owner membership: %v", err)
-	}
-	if _, err := store.Identity().AddOrgMembership(
-		ctx,
-		identitystore.AddOrgMembershipInput{OrgID: alphaOrgID, UserID: user.ID, Role: "member"},
-	); err != nil {
-		t.Fatalf("add member membership: %v", err)
-	}
+	_, err = store.pool.Exec(ctx, `INSERT INTO orgs(id, name, created_at, updated_at) VALUES ($1, 'Alpha Org', $2, $2)`,
+		alphaOrgID, now)
+	require.NoError(t, err, "seed alpha org")
+	_, err = store.Identity().AddOrgMembership(ctx,
+		identitystore.AddOrgMembershipInput{OrgID: testOrgID, UserID: user.ID, Role: "owner"})
+	require.NoError(t, err, "add owner membership")
+	_, err = store.Identity().AddOrgMembership(ctx,
+		identitystore.AddOrgMembershipInput{OrgID: alphaOrgID, UserID: user.ID, Role: "member"})
+	require.NoError(t, err, "add member membership")
 
-	other, err := store.CreateVerifiedUser(
-		ctx,
-		CreateVerifiedUserInput{Email: "elsewhere@example.com", DisplayName: "Elsewhere"},
-	)
-	if err != nil {
-		t.Fatalf("create other user: %v", err)
-	}
+	other, err := store.CreateVerifiedUser(ctx,
+		CreateVerifiedUserInput{Email: "elsewhere@example.com", DisplayName: "Elsewhere"})
+	require.NoError(t, err, "create other user")
 	otherOrgID := testID("org_other")
-	if _, err := store.pool.Exec(
-		ctx,
-		`INSERT INTO orgs(id, name, created_at, updated_at) VALUES ($1, 'Zeta Org', $2, $2)`,
-		otherOrgID,
-		now,
-	); err != nil {
-		t.Fatalf("seed other org: %v", err)
-	}
-	if _, err := store.Identity().AddOrgMembership(
-		ctx,
-		identitystore.AddOrgMembershipInput{OrgID: otherOrgID, UserID: other.ID, Role: "owner"},
-	); err != nil {
-		t.Fatalf("add other membership: %v", err)
-	}
+	_, err = store.pool.Exec(ctx, `INSERT INTO orgs(id, name, created_at, updated_at) VALUES ($1, 'Zeta Org', $2, $2)`,
+		otherOrgID, now)
+	require.NoError(t, err, "seed other org")
+	_, err = store.Identity().AddOrgMembership(ctx,
+		identitystore.AddOrgMembershipInput{OrgID: otherOrgID, UserID: other.ID, Role: "owner"})
+	require.NoError(t, err, "add other membership")
 
 	memberships, err := store.Identity().ListOrgMembershipsForUser(ctx, user.ID)
-	if err != nil {
-		t.Fatalf("list org memberships: %v", err)
-	}
-	if len(memberships) != 2 {
-		t.Fatalf("expected exactly the caller's 2 memberships, got %+v", memberships)
-	}
+	require.NoError(t, err, "list org memberships")
+	require.Len(t, memberships, 2, "expected exactly the caller's 2 memberships")
 	if memberships[0].OrgName != "Alpha Org" || memberships[0].Role != "member" || memberships[0].OrgID != alphaOrgID {
 		t.Fatalf("first membership = %+v, want Alpha Org/member/%s", memberships[0], alphaOrgID)
 	}
@@ -90,88 +58,53 @@ func TestListOrgMembershipsForUser(t *testing.T) {
 func TestGetUserAndPrimaryVerifiedUserEmail(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
+	_, store := newSeededIntegrationStore(t, ctx)
 
-	withEmail, err := store.CreateVerifiedUser(
-		ctx,
-		CreateVerifiedUserInput{Email: "primary@example.com", DisplayName: "Primary"},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
+	withEmail, err := store.CreateVerifiedUser(ctx,
+		CreateVerifiedUserInput{Email: "primary@example.com", DisplayName: "Primary"})
+	require.NoError(t, err, "create user")
 	got, err := store.Identity().GetUser(ctx, withEmail.ID)
-	if err != nil {
-		t.Fatalf("get user: %v", err)
-	}
-	if got.ID != withEmail.ID || got.DisplayName != "Primary" {
-		t.Fatalf("unexpected user: %+v", got)
-	}
+	require.NoError(t, err, "get user")
+	require.Equal(t, withEmail.ID, got.ID, "unexpected user: %+v", got)
+	require.Equal(t, "Primary", got.DisplayName, "unexpected user: %+v", got)
 	email, err := store.Identity().PrimaryVerifiedUserEmail(ctx, withEmail.ID)
-	if err != nil {
-		t.Fatalf("primary email: %v", err)
-	}
-	if email != "primary@example.com" {
-		t.Fatalf("primary email = %q, want primary@example.com", email)
-	}
+	require.NoError(t, err, "primary email")
+	require.Equal(t, "primary@example.com", email, "primary email")
 
 	noEmail, err := store.Identity().CreateUser(ctx, identitystore.CreateUserInput{DisplayName: "No Email"})
-	if err != nil {
-		t.Fatalf("create no-email user: %v", err)
-	}
+	require.NoError(t, err, "create no-email user")
 	email, err = store.Identity().PrimaryVerifiedUserEmail(ctx, noEmail.ID)
-	if err != nil {
-		t.Fatalf("primary email (none): %v", err)
-	}
-	if email != "" {
-		t.Fatalf("expected empty primary email, got %q", email)
-	}
+	require.NoError(t, err, "primary email (none)")
+	require.Equal(t, "", email, "expected empty primary email")
 
 	splitUser, err := store.Identity().CreateUser(ctx, identitystore.CreateUserInput{DisplayName: "Split"})
-	if err != nil {
-		t.Fatalf("create split user: %v", err)
-	}
-	if _, err := store.Identity().CreateUserEmail(ctx, identitystore.CreateUserEmailInput{
+	require.NoError(t, err, "create split user")
+	_, err = store.Identity().CreateUserEmail(ctx, identitystore.CreateUserEmailInput{
 		UserID:    splitUser.ID,
 		Email:     "unverified-primary@example.com",
 		IsPrimary: true,
-	}); err != nil {
-		t.Fatalf("create unverified primary email: %v", err)
-	}
-	if _, err := store.Identity().CreateUserEmail(ctx, identitystore.CreateUserEmailInput{
+	})
+	require.NoError(t, err, "create unverified primary email")
+	_, err = store.Identity().CreateUserEmail(ctx, identitystore.CreateUserEmailInput{
 		UserID:    splitUser.ID,
 		Email:     "verified-secondary@example.com",
 		Verified:  true,
 		IsPrimary: false,
-	}); err != nil {
-		t.Fatalf("create verified secondary email: %v", err)
-	}
+	})
+	require.NoError(t, err, "create verified secondary email")
 	email, err = store.Identity().PrimaryVerifiedUserEmail(ctx, splitUser.ID)
-	if err != nil {
-		t.Fatalf("primary email (unverified primary): %v", err)
-	}
-	if email != "" {
-		t.Fatalf("expected empty email when primary is unverified, got %q", email)
-	}
+	require.NoError(t, err, "primary email (unverified primary)")
+	require.Equal(t, "", email, "expected empty email when primary is unverified")
 	emails, err := store.Identity().PrimaryVerifiedUserEmails(ctx, []uuid.UUID{withEmail.ID, noEmail.ID, splitUser.ID})
-	if err != nil {
-		t.Fatalf("primary emails batch: %v", err)
-	}
-	if emails[withEmail.ID] != "primary@example.com" {
-		t.Fatalf("primary emails batch withEmail = %q, want primary@example.com", emails[withEmail.ID])
-	}
-	if _, ok := emails[noEmail.ID]; ok {
-		t.Fatalf("primary emails batch should omit no-email user, got %+v", emails)
-	}
-	if _, ok := emails[splitUser.ID]; ok {
-		t.Fatalf("primary emails batch should omit user without verified primary, got %+v", emails)
-	}
-	if _, err := store.Identity().PrimaryVerifiedUserEmails(ctx, []uuid.UUID{withEmail.ID, uuid.Nil}); err == nil {
-		t.Fatal("expected primary emails batch to reject nil user id")
-	}
+	require.NoError(t, err, "primary emails batch")
+	require.Equal(t, "primary@example.com", emails[withEmail.ID], "primary emails batch withEmail")
+	_, ok := emails[noEmail.ID]
+	require.False(t, ok, "primary emails batch should omit no-email user, got %+v", emails)
+	_, ok = emails[splitUser.ID]
+	require.False(t, ok, "primary emails batch should omit user without verified primary, got %+v", emails)
+	_, err = store.Identity().PrimaryVerifiedUserEmails(ctx, []uuid.UUID{withEmail.ID, uuid.Nil})
+	require.Error(t, err, "expected primary emails batch to reject nil user id")
 
-	if _, err := store.Identity().GetUser(ctx, testID("missing-user")); err == nil {
-		t.Fatalf("expected error for missing user")
-	}
+	_, err = store.Identity().GetUser(ctx, testID("missing-user"))
+	require.Error(t, err, "expected error for missing user")
 }

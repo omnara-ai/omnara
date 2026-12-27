@@ -50,20 +50,15 @@ func (e Executor) prepareRecordedToolCallPermission(
 		return proposal, nil
 	}
 	spec, configured := turn.Tools[call.Name]
-	if !configured {
-		return executionstore.ToolCallRecord{}, e.completeInvalidToolCall(
-			ctx,
-			turn,
-			proposal.ID,
-			"unsupported",
-			toolAvailabilityError(call.Name, turn.Tools, false),
-		)
-	}
 	selection := spec.Permission
-	toolType := spec.Type
-	implementation, implemented, err := toolImplementationFor(call.Name)
+	toolType := proposal.Type
+	implementation, implemented, err := toolImplementationFor(toolType, call.Name)
 	if err != nil {
 		return executionstore.ToolCallRecord{}, err
+	}
+	executable := configured && (implemented || toolType == toolcatalog.ToolTypeCustom)
+	if err := toolAvailabilityError(call.Name, toolType, turn.Tools, executable); err != nil {
+		return executionstore.ToolCallRecord{}, e.completeInvalidToolCall(ctx, turn, proposal.ID, "unsupported", err)
 	}
 	modeHandler, modeDescriptor, supported, err := permissionModeForTool(
 		toolType,
@@ -86,15 +81,8 @@ func (e Executor) prepareRecordedToolCallPermission(
 			inputErr = fmt.Errorf("tool \"%s\" input: %w", call.Name, err)
 		}
 	}
-	executable := implemented || toolType == toolcatalog.ToolTypeCustom
-	unsupportedErr := toolAvailabilityError(call.Name, turn.Tools, executable)
-	if inputErr != nil || unsupportedErr != nil {
-		errorCode := "unsupported"
-		if inputErr != nil {
-			errorCode = "malformed"
-		}
-		cause := firstError(inputErr, unsupportedErr)
-		return executionstore.ToolCallRecord{}, e.completeInvalidToolCall(ctx, turn, proposal.ID, errorCode, cause)
+	if inputErr != nil {
+		return executionstore.ToolCallRecord{}, e.completeInvalidToolCall(ctx, turn, proposal.ID, "malformed", inputErr)
 	}
 	if !supported {
 		return executionstore.ToolCallRecord{}, fmt.Errorf(
@@ -160,9 +148,7 @@ func (e Executor) prepareRecordedToolCallPermission(
 			*disposition = AuthorizationOnDispatch
 			return proposal, nil
 		}
-		return e.Store.Execution().MarkToolCallReady(ctx, executionstore.MarkToolCallReadyInput{
-			ProjectID: turn.ProjectID, AgentID: turn.AgentID, ID: proposal.ID, RuntimeLockID: turn.RuntimeLockID,
-		})
+		return turn.toolAuthority().markReady(ctx, e, turn, proposal.ID)
 	case permissionModeDeny:
 		return executionstore.ToolCallRecord{}, e.completeDeniedToolCall(
 			ctx,
@@ -177,21 +163,41 @@ func (e Executor) prepareRecordedToolCallPermission(
 			call.Name,
 		)
 	}
-	interaction, err := e.Store.Execution().CreatePermissionInteraction(
-		ctx,
-		executionstore.CreatePermissionInteractionInput{
-			ProjectID:     turn.ProjectID,
-			AgentID:       turn.AgentID,
-			ToolCallID:    proposal.ID,
-			RuntimeLockID: turn.RuntimeLockID,
-			Request:       modeResult.request,
-		},
-	)
+	interaction, err := turn.toolAuthority().openPermission(ctx, e, turn, proposal.ID, modeResult.request)
 	if err != nil {
 		return executionstore.ToolCallRecord{}, err
 	}
 	e.enqueueIntegrationPromptCopy(turn, interaction)
 	return executionstore.ToolCallRecord{}, nil
+}
+
+func (e Executor) programApprovalHolds(
+	ctx context.Context, turn Turn, record executionstore.ToolCallRecord,
+) (bool, error) {
+	spec, configured := turn.Tools[record.Name]
+	if !configured {
+		return true, nil
+	}
+	selection, err := toolpermission.NormalizeSelection(spec.Permission)
+	if err != nil {
+		return false, fmt.Errorf("tool \"%s\" runtime permission: %w", record.Name, err)
+	}
+	if selection.Mode == toolpermission.ModeAlwaysAllow {
+		return true, nil
+	}
+	if selection.Mode != toolpermission.ModeAlwaysDeny {
+		permission, found, err := e.Store.Execution().GetAgentInteractionByToolCallKind(
+			ctx, turn.ProjectID, turn.AgentID, record.ID, executionstore.AgentInteractionKindPermission)
+		if err != nil {
+			return false, err
+		}
+		call := model.ToolCall{ID: record.ProviderCallID, Name: record.Name, Input: record.Input}
+		if found && toolCallPermissionMatches(permission, call, record.ID, selection) {
+			return true, nil
+		}
+	}
+	return false, e.completeDeniedToolCall(ctx, turn, record.ID,
+		"The tool's permission changed after this call was approved. Make the call again.")
 }
 
 func (e Executor) evaluateExistingPermissionInteraction(
@@ -207,12 +213,7 @@ func (e Executor) evaluateExistingPermissionInteraction(
 	}
 	switch permission.State {
 	case executionstore.AgentInteractionStateOpen:
-		if err := e.Store.Execution().EnsureRuntimeLockActive(
-			ctx,
-			turn.ProjectID,
-			turn.AgentID,
-			turn.RuntimeLockID,
-		); err != nil {
+		if err := turn.toolAuthority().ensureActive(ctx, e, turn); err != nil {
 			return err
 		}
 		return nil
@@ -280,16 +281,8 @@ func (e Executor) completeInvalidToolCall(
 	if err != nil {
 		return fmt.Errorf("marshal invalid tool content parts: %w", err)
 	}
-	_, err = e.Store.Execution().CompleteToolCall(
-		ctx,
-		executionstore.CompleteToolCallInput{
-			ProjectID:          turn.ProjectID,
-			AgentID:            turn.AgentID,
-			ID:                 toolCallID,
-			Outcome:            executionstore.ToolResultOutcomeFailed,
-			RuntimeLockID:      turn.RuntimeLockID,
-			ResultContentParts: contentParts,
-		},
+	_, err = turn.toolAuthority().complete(
+		ctx, e, turn, toolCallID, executionstore.ToolResultOutcomeFailed, contentParts,
 	)
 	return err
 }
@@ -304,25 +297,10 @@ func (e Executor) completeToolCallPreparationFailure(
 	if err != nil {
 		return fmt.Errorf("marshal tool preparation failure content parts: %w", err)
 	}
-	_, err = e.Store.Execution().CompleteToolCall(
-		ctx,
-		executionstore.CompleteToolCallInput{
-			ProjectID:          turn.ProjectID,
-			AgentID:            turn.AgentID,
-			ID:                 toolCallID,
-			Outcome:            executionstore.ToolResultOutcomeFailed,
-			RuntimeLockID:      turn.RuntimeLockID,
-			ResultContentParts: contentParts,
-		},
+	_, err = turn.toolAuthority().complete(
+		ctx, e, turn, toolCallID, executionstore.ToolResultOutcomeFailed, contentParts,
 	)
 	return err
-}
-
-func firstError(left error, right error) error {
-	if left != nil {
-		return left
-	}
-	return right
 }
 
 func (e Executor) completeDeniedToolCall(
@@ -342,16 +320,8 @@ func (e Executor) completeDeniedToolCall(
 	if err != nil {
 		return fmt.Errorf("marshal denied tool content parts: %w", err)
 	}
-	_, err = e.Store.Execution().CompleteToolCall(
-		ctx,
-		executionstore.CompleteToolCallInput{
-			ProjectID:          turn.ProjectID,
-			AgentID:            turn.AgentID,
-			ID:                 toolCallID,
-			Outcome:            executionstore.ToolResultOutcomeDenied,
-			RuntimeLockID:      turn.RuntimeLockID,
-			ResultContentParts: contentParts,
-		},
+	_, err = turn.toolAuthority().complete(
+		ctx, e, turn, toolCallID, executionstore.ToolResultOutcomeDenied, contentParts,
 	)
 	return err
 }
@@ -370,15 +340,16 @@ func (e Executor) completeAsyncToolFailure(
 	// Provider failures may carry a confirmed receipt or delivery uncertainty.
 	// Preserve that evidence even when the underlying cause is a timeout.
 	if !content.isSet && (errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded)) {
-		errorMessage = executionpolicy.InterruptedToolMessage
 		var err error
 		content, err = structuredToolResultContent(map[string]any{
-			"error_code": "async_tool_interrupted",
-			"message":    errorMessage,
+			"error_code": "outcome_unknown",
+			"message":    executionpolicy.InterruptedToolMessage,
+			"error":      errorMessage,
 		})
 		if err != nil {
 			return fmt.Errorf("marshal interrupted async tool result: %w", err)
 		}
+		content.outcomeUnknown = true
 	}
 	if !content.isSet {
 		failure := map[string]any{"error": errorMessage}
@@ -394,7 +365,7 @@ func (e Executor) completeAsyncToolFailure(
 		}
 	}
 	err := e.completeAsyncToolResult(ctx, turn, toolCallID, content, executionstore.ToolResultOutcomeFailed)
-	if errors.Is(err, storeerr.ErrRuntimeLockInactive) {
+	if onlyRuntimeLockInactive(err) {
 		return nil
 	}
 	return err
@@ -411,19 +382,14 @@ func (e Executor) completeAsyncToolResult(
 	if err != nil {
 		return fmt.Errorf("marshal async tool result: %w", err)
 	}
-	input := executionstore.CompleteRuntimeToolCallInput{
-		ProjectID:          turn.ProjectID,
-		AgentID:            turn.AgentID,
-		ID:                 toolCallID,
-		RuntimeLockID:      turn.RuntimeLockID,
-		Outcome:            outcome,
-		ResultContentParts: parts,
-	}
 	persist := func(ctx context.Context) error {
-		_, err := e.Store.Execution().CompleteRuntimeToolCall(ctx, input)
+		_, err := turn.toolAuthority().completeRunning(ctx, e, turn, toolCallID, outcome, parts)
 		return err
 	}
 	err = retryAsyncToolPersistence(ctx, persist)
+	if err == nil && content.outcomeUnknown {
+		turn.markOutcomeUnknown()
+	}
 	if err == nil || errors.Is(err, storeerr.ErrRuntimeLockInactive) ||
 		errors.Is(err, storeerr.ErrStateTransitionConflict) || errors.Is(err, storeerr.ErrIdempotencyConflict) ||
 		errors.Is(err, storeerr.ErrInvalidToolCallDisposition) || errors.Is(err, storeerr.ErrNotFound) {
@@ -447,11 +413,11 @@ func (e Executor) completeAsyncToolResult(
 	if fallbackErr != nil {
 		return errors.Join(err, fallbackErr)
 	}
-	input.ResultContentParts, fallbackErr = fallback.contentParts()
+	parts, fallbackErr = fallback.contentParts()
 	if fallbackErr != nil {
 		return errors.Join(err, fallbackErr)
 	}
-	input.Outcome = executionstore.ToolResultOutcomeFailed
+	outcome = executionstore.ToolResultOutcomeFailed
 	completionCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), asyncToolCompletionTimeout)
 	defer cancel()
 	if fallbackErr := retryAsyncToolPersistence(completionCtx, persist); fallbackErr != nil {

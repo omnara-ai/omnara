@@ -16,13 +16,12 @@ import (
 )
 
 func TestAgentExecutorPreservesCheckpointAcrossTerminalOverflowAndLaterTurn(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	fixture, agentID, userID := seedCompactionHistory(t, ctx)
 	summary := "CHECKPOINT_HEAD " + strings.Repeat("Preserve the complete saved context. ", 40) + " CHECKPOINT_TAIL"
-	client := compactionRecoveryClient(
-		completeProgressiveSummaryResponse(summary),
-		completeProgressiveSummaryResponse("The later turn completed."),
-	)
+	client := compactionRecoveryClient(completeProgressiveSummaryResponse(summary),
+		completeProgressiveSummaryResponse("The later turn completed."))
 	client.errs = []error{nil, model.ProviderError{
 		Kind: model.ErrorKindContextWindow, Source: "test", Code: "context_length", Message: "Request exceeds capacity",
 	}}
@@ -34,9 +33,8 @@ func TestAgentExecutorPreservesCheckpointAcrossTerminalOverflowAndLaterTurn(t *t
 	require.True(t, isCompactionRequestBundle(client.responded[0].Bundle))
 	watermark, err := fixture.Store.Execution().MaxEventSequence(ctx, kernelTestProjectID, agentID)
 	require.NoError(t, err)
-	checkpoint, found, err := fixture.Store.Execution().GetLatestApplicableContextCheckpoint(
-		ctx, kernelTestProjectID, agentID, watermark,
-	)
+	checkpoint, found, err := fixture.Store.Execution().GetLatestApplicableContextCheckpoint(ctx, kernelTestProjectID,
+		agentID, watermark)
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, summary, checkpoint.Summary)
@@ -47,8 +45,7 @@ func TestAgentExecutorPreservesCheckpointAcrossTerminalOverflowAndLaterTurn(t *t
 	require.Zero(t, pendingModelWork(t, ctx, fixture, agentID))
 	var terminalOutputs int
 	require.NoError(t, fixture.Pool.QueryRow(ctx,
-		`SELECT count(*) FROM model_outputs WHERE agent_id=$1 AND stop_reason='error'`, agentID,
-	).Scan(&terminalOutputs))
+		`SELECT count(*) FROM model_outputs WHERE agent_id=$1 AND stop_reason='error'`, agentID).Scan(&terminalOutputs))
 	require.Equal(t, 1, terminalOutputs)
 
 	fixture.releaseModelRuntimeLock(t, ctx, work)
@@ -74,6 +71,7 @@ func TestAgentExecutorPreservesCheckpointAcrossTerminalOverflowAndLaterTurn(t *t
 }
 
 func TestAgentExecutorClampsPreferredRawTailToSerializedModelBudget(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	now := fixture.Now
@@ -105,26 +103,16 @@ func TestAgentExecutorClampsPreferredRawTailToSerializedModelBudget(t *testing.T
 		Now:           func() time.Time { return seedNow },
 	}
 	oldTurn := fixture.admitContentInputTurn(t, ctx, agentID, userID, "older completed turn", now.Add(time.Second))
-	if err := seedExecutor.ExecuteModelWork(ctx, oldTurn); err != nil {
-		t.Fatalf("execute older turn: %v", err)
-	}
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx, kernelTestProjectID, agentID, oldTurn.RuntimeLockID,
-	); err != nil {
-		t.Fatalf("release older turn runtime: %v", err)
-	}
+	require.NoError(t, seedExecutor.ExecuteModelWork(ctx, oldTurn), "execute older turn")
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, kernelTestProjectID, agentID,
+		oldTurn.RuntimeLockID), "release older turn runtime")
 
 	recentInput := "RECENT_COMPLETED_INPUT " + strings.Repeat("recent detail ", 120)
 	recentTurn := fixture.admitContentInputTurn(t, ctx, agentID, userID, recentInput, now.Add(3*time.Second))
 	seedNow = now.Add(3500 * time.Millisecond)
-	if err := seedExecutor.ExecuteModelWork(ctx, recentTurn); err != nil {
-		t.Fatalf("execute recent completed turn: %v", err)
-	}
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx, kernelTestProjectID, agentID, recentTurn.RuntimeLockID,
-	); err != nil {
-		t.Fatalf("release recent turn runtime: %v", err)
-	}
+	require.NoError(t, seedExecutor.ExecuteModelWork(ctx, recentTurn), "execute recent completed turn")
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, kernelTestProjectID, agentID,
+		recentTurn.RuntimeLockID), "release recent turn runtime")
 
 	currentInput := "CURRENT_UNANSWERED_INPUT " + strings.Repeat("current detail ", 30)
 	turn := fixture.admitContentInputTurn(t, ctx, agentID, userID, currentInput, now.Add(4*time.Second))
@@ -133,21 +121,11 @@ func TestAgentExecutorClampsPreferredRawTailToSerializedModelBudget(t *testing.T
 		MaxOutputTokens:        new(1_024),
 		DefaultMaxOutputTokens: 1_024,
 	}
-	preferredTailTokens := compaction.RecentTailTargetTokens(model.UsableInputTokensForRequest(
-		capabilities,
-		model.RequestPolicyFromCapabilities(capabilities),
-	))
-	events, err := loadContextEventsForCompaction(
-		ctx,
-		fixture.Store.Execution(),
-		kernelTestProjectID,
-		agentID,
-		0,
-		turn.OpeningEventSequence,
-	)
-	if err != nil {
-		t.Fatalf("load retention-clamp events: %v", err)
-	}
+	preferredTailTokens := compaction.RecentTailTargetTokens(model.UsableInputTokensForRequest(capabilities,
+		model.RequestPolicyFromCapabilities(capabilities)))
+	events, err := loadContextEventsForCompaction(ctx, fixture.Store.Execution(), kernelTestProjectID, agentID, 0,
+		turn.OpeningEventSequence)
+	require.NoError(t, err, "load retention-clamp events")
 	preferred := retainFromForRecentEvents(events, preferredTailTokens)
 	preferred, ok, err := compaction.SelectRetainFromEventSequence(compaction.RetainBoundaryInput{
 		SourceEventSequenceStart:  1,
@@ -156,15 +134,9 @@ func TestAgentExecutorClampsPreferredRawTailToSerializedModelBudget(t *testing.T
 		MaximumRetainFromSequence: turn.OpeningEventSequence,
 		Events:                    events,
 	})
-	if err != nil || !ok || preferred >= turn.OpeningEventSequence {
-		t.Fatalf(
-			"test setup preferred retain boundary = %d ok=%t err=%v, want history retained before opening %d",
-			preferred,
-			ok,
-			err,
-			turn.OpeningEventSequence,
-		)
-	}
+	require.NoError(t, err, "test setup preferred retain boundary")
+	require.True(t, ok, "test setup preferred retain boundary")
+	require.Less(t, preferred, turn.OpeningEventSequence, "test setup preferred retain boundary")
 
 	modelClient := &sequenceKernelModel{
 		providerModelSlug: "retention-clamp-model",
@@ -197,22 +169,14 @@ func TestAgentExecutorClampsPreferredRawTailToSerializedModelBudget(t *testing.T
 		ToolExecutor:  tools.Executor{Store: fixture.Store},
 		Now:           func() time.Time { return currentNow },
 	}
-	if err := executor.ExecuteModelWork(ctx, turn); err != nil {
-		t.Fatalf("execute retention-clamp compaction: %v", err)
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, turn), "execute retention-clamp compaction")
 	retry := continueTurnOnNewLeaseForKernelTest(t, ctx, fixture, turn, now.Add(6*time.Second))
 	currentNow = retry.Now
-	if err := executor.ExecuteModelWork(ctx, retry); err != nil {
-		t.Fatalf("execute retention-clamp retry: %v", err)
-	}
-	if modelClient.respondedCount() != 2 {
-		t.Fatalf("retention-clamp provider calls = %d, want 2", modelClient.respondedCount())
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, retry), "execute retention-clamp retry")
+	require.Equal(t, 2, modelClient.respondedCount(), "retention-clamp provider calls")
 	summaryRequest := string(modelClient.responded[0].ProviderRequest)
-	if !strings.Contains(summaryRequest, "RECENT_COMPLETED_INPUT") ||
-		!strings.Contains(summaryRequest, "RECENT_COMPLETED_OUTPUT") {
-		t.Fatalf("clamped summary request omitted completed recent turn: %s", summaryRequest)
-	}
+	require.Contains(t, summaryRequest, "RECENT_COMPLETED_INPUT", "clamped summary request omitted completed recent turn")
+	require.Contains(t, summaryRequest, "RECENT_COMPLETED_OUTPUT", "clamped summary request omitted completed recent turn")
 	finalRequest := string(modelClient.responded[1].ProviderRequest)
 	if !strings.Contains(finalRequest, "The completed turns were compacted.") ||
 		!strings.Contains(finalRequest, "CURRENT_UNANSWERED_INPUT") ||
@@ -221,21 +185,13 @@ func TestAgentExecutorClampsPreferredRawTailToSerializedModelBudget(t *testing.T
 	}
 
 	var summarizedThrough int64
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT checkpoint.summarized_through_event_sequence
 FROM context_checkpoints checkpoint
 JOIN agents agent ON agent.id = checkpoint.agent_id
 WHERE agent.project_id = $1 AND checkpoint.agent_id = $2
 ORDER BY checkpoint.summarized_through_event_sequence DESC
 LIMIT 1
-`, kernelTestProjectID, agentID).Scan(&summarizedThrough); err != nil {
-		t.Fatalf("load retention-clamp checkpoint: %v", err)
-	}
-	if summarizedThrough != turn.OpeningEventSequence-1 {
-		t.Fatalf(
-			"checkpoint summarized through %d, want all completed history through %d",
-			summarizedThrough,
-			turn.OpeningEventSequence-1,
-		)
-	}
+`, kernelTestProjectID, agentID).Scan(&summarizedThrough), "load retention-clamp checkpoint")
+	require.Equal(t, turn.OpeningEventSequence-1, summarizedThrough, "checkpoint summarized through")
 }

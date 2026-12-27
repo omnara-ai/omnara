@@ -167,7 +167,7 @@ since everything it does appears under that account.
 
 1. `npx omnara grant models list --json` lists `model.provider_config` and
    `model.name` pairs. The agent looks at screenshots, so the model must
-   accept images. Use `anthropic/claude-opus-5.5` on `omnara-openrouter` if
+   accept images. Use `anthropic/claude-opus-5.6` on `omnara-openrouter` if
    it's granted, otherwise the strongest image-capable model listed.
 2. `npx omnara grant pools list --json` lists the pools as
    `machine_pool.name`. Use `default-pool` if it's granted; its machines

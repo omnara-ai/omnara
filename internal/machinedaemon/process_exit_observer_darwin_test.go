@@ -7,28 +7,21 @@ import (
 	"os/exec"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestDarwinFastExitBeforeObserverRegistrationRemainsTruthful(t *testing.T) {
 	for _, mode := range []string{"pipe", "pty"} {
 		t.Run(mode, func(t *testing.T) {
 			command := exec.Command("/usr/bin/true")
-			runner := &localProcessRunner{
-				cmd:                 command,
-				terminalResultReady: make(chan struct{}),
-			}
+			runner := &localProcessRunner{cmd: command, terminalResultReady: make(chan struct{})}
 			switch mode {
 			case "pipe":
-				if err := setupProcessCommand(command); err != nil {
-					t.Fatalf("set up process group: %v", err)
-				}
-				if err := command.Start(); err != nil {
-					t.Fatalf("start fast command: %v", err)
-				}
+				require.NoError(t, setupProcessCommand(command), "set up process group")
+				require.NoError(t, command.Start(), "start fast command")
 			case "pty":
-				if err := startPTYProcessCommand(command, runner); err != nil {
-					t.Fatalf("start fast PTY command: %v", err)
-				}
+				require.NoError(t, startPTYProcessCommand(command, runner), "start fast PTY command")
 			}
 			reaped := false
 			t.Cleanup(func() {
@@ -40,30 +33,13 @@ func TestDarwinFastExitBeforeObserverRegistrationRemainsTruthful(t *testing.T) {
 			})
 
 			waitDarwinZombie(t, command.Process.Pid)
-			if err := afterStartProcessCommand(runner); err != nil {
-				t.Fatalf("register observer after child exit: %v", err)
-			}
-			closure := closeAndReapProcessCommand(
-				context.Background(),
-				runner,
-				waitProcessCommandLeaderExit(runner),
-			)
+			require.NoError(t, afterStartProcessCommand(runner), "register observer after child exit")
+			closure := closeAndReapProcessCommand(context.Background(), runner, waitProcessCommandLeaderExit(runner))
 			reaped = true
-			if closure.WaitErr != nil {
-				t.Fatalf("wait fast command: %v", closure.WaitErr)
-			}
-			if closure.ContainmentErr != nil {
-				t.Fatalf(
-					"close fast command containment: %v",
-					closure.ContainmentErr,
-				)
-			}
-			if err := runner.waitOutputDrain(); err != nil {
-				t.Fatalf("drain fast command output: %v", err)
-			}
-			if err := releaseProcessCommand(context.Background(), runner); err != nil {
-				t.Fatalf("release fast command containment: %v", err)
-			}
+			require.NoError(t, closure.WaitErr, "wait fast command")
+			require.NoError(t, closure.ContainmentErr, "close fast command containment")
+			require.NoError(t, runner.waitOutputDrain(), "drain fast command output")
+			require.NoError(t, releaseProcessCommand(context.Background(), runner), "release fast command containment")
 		})
 	}
 }
@@ -73,15 +49,11 @@ func waitDarwinZombie(t *testing.T, pid int) {
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		zombie, err := darwinProcessIsZombie(pid)
-		if err != nil {
-			t.Fatalf("inspect fast command: %v", err)
-		}
+		require.NoError(t, err, "inspect fast command")
 		if zombie {
 			return
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("process %d did not become a zombie", pid)
-		}
+		require.False(t, time.Now().After(deadline), "process %d did not become a zombie", pid)
 		time.Sleep(time.Millisecond) //nolint:omnaralint // No exit signal exists that would not reap the zombie.
 	}
 }

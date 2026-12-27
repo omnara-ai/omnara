@@ -48,9 +48,8 @@ func TestAgentIntegrationLaunchOwnerLookup(t *testing.T) {
 			case "integration deleted":
 				f.exec(t, `UPDATE integrations SET deleted_at=now() WHERE id=$1`, f.integrationID)
 			case "agent archived":
-				_, _, err := executionstore.New(f.pool, executionstore.Config{}).ArchiveAgent(
-					f.ctx, f.project, f.agentID, identitystore.NewUserPrincipal(f.user),
-				)
+				_, _, err := executionstore.New(f.pool, executionstore.Config{}).ArchiveAgent(f.ctx, f.project,
+					f.agentID, identitystore.NewUserPrincipal(f.user))
 				require.NoError(t, err)
 			case "project deleted":
 				f.exec(t, `UPDATE projects SET deleted_at=now() WHERE id=$1`, f.project)

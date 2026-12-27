@@ -14,18 +14,31 @@ func TestConversationBoundIntegrationToolActionSchemas(t *testing.T) {
 	for _, integrationKind := range []integrationdefinition.Kind{
 		integrationdefinition.SlackThread, integrationdefinition.DiscordThread, integrationdefinition.GitHubPR,
 	} {
-		definition, ok := integrationdefinition.Lookup(integrationKind)
-		require.True(t, ok)
-		for _, operation := range definition.Tools {
-			t.Run(string(definition.IntegrationKind)+"/"+operation, func(t *testing.T) {
-				tool, ok := LookupIntegrationTool(definition.IntegrationKind, operation)
-				require.True(t, ok)
+		for _, tool := range IntegrationTools(integrationKind) {
+			operation := tool.Operation
+			t.Run(string(integrationKind)+"/"+operation, func(t *testing.T) {
+				if operation == IntegrationOperationListAttachedPullRequests {
+					require.Equal(t, IntegrationToolScopeIntegration, tool.Scope)
+					entry, err := tool.Prepare(IntegrationToolName("engineering-team", operation))
+					require.NoError(t, err)
+					require.NoError(t, jsonschema.Validate(entry.InputSchema, []byte(`{"offset":20,"limit":10}`)))
+					require.Error(t, jsonschema.Validate(entry.InputSchema, []byte(`{"limit":101}`)))
+					return
+				}
+				if operation == IntegrationOperationAttachPullRequest || operation == IntegrationOperationDetachPullRequest {
+					require.Equal(t, IntegrationToolScopeIntegration, tool.Scope)
+					entry, err := tool.Prepare(IntegrationToolName("engineering-team", operation))
+					require.NoError(t, err)
+					require.NoError(t, jsonschema.Validate(entry.InputSchema, []byte(`{"repository_id":1,"pull_request":2}`)))
+					require.Error(t, jsonschema.Validate(entry.InputSchema, []byte(`{"repository_id":1}`)))
+					return
+				}
 				require.Equal(t, IntegrationToolScopeConversation, tool.Scope)
 				action := `{}`
 				switch operation {
 				case IntegrationOperationPostMessage:
 					action = `{"text":"hello"}`
-					if definition.IntegrationKind == integrationdefinition.DiscordThread {
+					if integrationKind == integrationdefinition.DiscordThread {
 						action = `{"content":"hello"}`
 					}
 				case IntegrationOperationDiscussionComment:
@@ -40,6 +53,8 @@ func TestConversationBoundIntegrationToolActionSchemas(t *testing.T) {
 					action = `{"review_id":42}`
 				case IntegrationOperationReply:
 					action = `{"body":"reply","comment_id":9007199254740995}`
+				case IntegrationOperationResolveThread:
+					action = `{"review_thread_id":"PRRT_1"}`
 				}
 				entry, err := tool.Prepare(IntegrationToolName("engineering-team", operation))
 				require.NoError(t, err)
@@ -48,11 +63,20 @@ func TestConversationBoundIntegrationToolActionSchemas(t *testing.T) {
 					Properties map[string]json.RawMessage `json:"properties"`
 				}
 				require.NoError(t, json.Unmarshal(entry.InputSchema, &schema))
-				for _, field := range []string{
-					"channel_id", "thread_ts", "guild_id", "thread_id", "repository_id", "pull_request",
-				} {
-					require.NotContains(t, schema.Properties, field, "model cannot select a conversation")
+				for _, field := range []string{"channel_id", "thread_ts", "guild_id", "thread_id"} {
+					require.NotContains(t, schema.Properties, field, "model cannot select a channel or thread")
 				}
+				var fields map[string]any
+				require.NoError(t, json.Unmarshal([]byte(action), &fields))
+				fields["repository_id"] = 1
+				partial, err := json.Marshal(fields)
+				require.NoError(t, err)
+				require.Error(t, jsonschema.Validate(entry.InputSchema, partial), "repository_id requires pull_request")
+				fields["pull_request"] = 2
+				targeted, err := json.Marshal(fields)
+				require.NoError(t, err)
+				require.Equal(t, integrationKind == integrationdefinition.GitHubPR,
+					jsonschema.Validate(entry.InputSchema, targeted) == nil, "only GitHub tools name a pull request")
 				require.Error(t, jsonschema.Validate(entry.InputSchema, []byte(`null`)))
 				if operation != IntegrationOperationRead {
 					require.Error(t, jsonschema.Validate(entry.InputSchema, []byte(`{}`)), "action fields are required")
@@ -67,6 +91,7 @@ func TestIntegrationToolScopeDeclaration(t *testing.T) {
 		IntegrationKind: integrationdefinition.SlackThread,
 		Operation:       "lookup",
 		Description:     "Look up a user.",
+		outputSchema:    objectOutputSchema,
 	}
 	for _, scope := range []IntegrationToolScope{
 		IntegrationToolScopeIntegration,
@@ -86,18 +111,24 @@ func TestIntegrationToolScopeDeclaration(t *testing.T) {
 	}
 }
 
-func TestDeclaredIntegrationToolsHaveValidSchemas(t *testing.T) {
-	for _, integration := range integrationdefinition.All() {
-		for _, operation := range integration.Tools {
-			t.Run(string(integration.IntegrationKind)+"/"+operation, func(t *testing.T) {
-				tool, found := LookupIntegrationTool(integration.IntegrationKind, operation)
-				require.True(t, found)
-				_, err := tool.Prepare(IntegrationToolName("example", operation))
-				require.NoError(t, err)
-			})
-		}
+func TestIntegrationToolRequiresOutputSchema(t *testing.T) {
+	tool := IntegrationToolDefinition{
+		IntegrationKind: integrationdefinition.SlackThread,
+		Operation:       "lookup",
+		Scope:           IntegrationToolScopeConversation,
+		Description:     "Look up a user.",
 	}
+	_, err := tool.Prepare(IntegrationToolName("support", "lookup"))
+	require.ErrorContains(t, err, "requires an output schema")
+
+	tool.outputSchema = objectOutputSchema
+	entry, err := tool.Prepare(IntegrationToolName("support", "lookup"))
+	require.NoError(t, err)
+	require.JSONEq(t, `{"type":"object"}`, string(entry.OutputSchema))
+	require.False(t, entry.CodeMode)
 }
+
+func objectOutputSchema() (json.RawMessage, error) { return json.RawMessage(`{"type":"object"}`), nil }
 
 func TestReviewCommentDependentArguments(t *testing.T) {
 	tool, _ := LookupIntegrationTool(integrationdefinition.GitHubPR, IntegrationOperationReviewComment)
@@ -140,11 +171,7 @@ func TestReviewCommentSelectsImmediateOrPendingPublication(t *testing.T) {
 	for _, selector := range []struct {
 		value string
 		valid bool
-	}{
-		{`,"commit_id":"abc"`, true},
-		{`,"review_id":42`, true},
-		{`,"review_id":0`, false},
-	} {
+	}{{`,"commit_id":"abc"`, true}, {`,"review_id":42`, true}, {`,"review_id":0`, false}} {
 		input := `{"body":"Finding","path":"a.go","line":7,"side":"RIGHT"` + selector.value + `}`
 		err := jsonschema.Validate(entry.InputSchema, []byte(input))
 		if selector.valid {

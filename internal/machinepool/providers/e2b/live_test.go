@@ -11,6 +11,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/testutil/providercontract"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -27,10 +28,8 @@ func TestE2BProviderLiveSmoke(t *testing.T) {
 	if omnaraPublicAPIURL == "" {
 		omnaraPublicAPIURL = "https://api.omnara.com/v1"
 	}
-	machineProvider, err := newProvider(
-		rawJSON(t, map[string]any{"allowed_templates": []string{"*"}}),
-		providers.RuntimeConfig{OmnaraAPIURL: omnaraPublicAPIURL, ProviderAuthToken: token},
-	)
+	machineProvider, err := newProvider(rawJSON(t, map[string]any{"allowed_templates": []string{"*"}}),
+		providers.RuntimeConfig{OmnaraAPIURL: omnaraPublicAPIURL, ProviderAuthToken: token})
 	require.NoError(t, err)
 	liveAPI := liveTestAPI{apiClient: machineProvider.api}
 	machineProvider.api = liveAPI
@@ -59,16 +58,14 @@ func TestE2BProviderLiveSmoke(t *testing.T) {
 			}
 			id = foundID
 		}
-		if err := machineProvider.DeleteMachine(cleanupCtx, installationID, machineID, provisioning, id); err != nil {
-			t.Errorf("delete live e2b sandbox: %v", err)
-		}
+		assert.NoError(t, machineProvider.DeleteMachine(cleanupCtx, installationID, machineID, provisioning, id),
+			"delete live e2b sandbox")
 	})
 	provision := func(firstAttempt bool) string {
 		provisionCtx, provisionCancel := context.WithTimeout(ctx, provisioningTimeout)
 		defer provisionCancel()
-		result, err := machineProvider.ProvisionMachine(
-			provisionCtx, installationID, machineID, provisioning, "live-smoke-token", nil, firstAttempt,
-		)
+		result, err := machineProvider.ProvisionMachine(provisionCtx, installationID, machineID, provisioning,
+			"live-smoke-token", nil, firstAttempt)
 		if result.ProviderResourceID != "" {
 			resourceID = result.ProviderResourceID
 		}

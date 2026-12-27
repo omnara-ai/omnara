@@ -7,6 +7,7 @@ import (
 )
 
 const launchUnavailableMessage = "The Omnara agent is unavailable. Please contact the integration owner."
+const scheduledRunSkippedMessage = "Skipped “%s”: the Omnara agent is unavailable. Please contact the integration owner."
 const launchNotSetUpMessage = "This bot isn't available for requests. Ask its owner for help."
 
 type integrationLaunchFeedback struct {

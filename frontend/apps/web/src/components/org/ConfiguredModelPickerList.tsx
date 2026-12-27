@@ -4,6 +4,7 @@ import { type KeyboardEvent, type ReactNode, type Ref, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { errorMessage } from '@/lib/submit-status'
+import { cn } from '@/lib/utils'
 
 import { CustomModelRow, DiscoveredModelRow, SelectedModelRow } from './ConfiguredModelPickerRows'
 import type { ConfiguredModelDraft } from './CreateConfiguredModelDialogState'
@@ -19,6 +20,7 @@ export function ConfiguredModelPickerList({
   catalogError,
   loading,
   empty,
+  compact,
   search,
   drafts,
   draftError,
@@ -26,6 +28,7 @@ export function ConfiguredModelPickerList({
   availableModels,
   addedModels,
   customSlug,
+  restricted,
   canAddCustom,
   disabled,
   onToggleExpanded,
@@ -42,6 +45,7 @@ export function ConfiguredModelPickerList({
   catalogError: unknown
   loading: boolean
   empty: boolean
+  compact: boolean
   search: string
   drafts: ConfiguredModelDraft[]
   draftError: (draft: ConfiguredModelDraft) => string
@@ -50,6 +54,7 @@ export function ConfiguredModelPickerList({
   /** Slugs the provider already has or that are picked, which can be configured again with other settings. */
   addedModels: DiscoveredProviderModel[]
   customSlug: string
+  restricted: boolean
   canAddCustom: boolean
   disabled: boolean
   onToggleExpanded: (id: string) => void
@@ -75,7 +80,10 @@ export function ConfiguredModelPickerList({
       <ul
         ref={listRef}
         aria-label="Models"
-        className="-mx-3 flex max-h-[min(50vh,28rem)] flex-col overflow-y-auto"
+        className={cn(
+          '@container -mx-3 flex max-h-[min(50vh,28rem)] flex-col overflow-y-auto',
+          compact ? 'min-h-11' : 'min-h-28',
+        )}
       >
         {loading ? (
           <ListStatus>
@@ -133,7 +141,13 @@ export function ConfiguredModelPickerList({
                 }}
               />
             ))}
-            {empty && <ListStatus>{emptyMessage(catalog, search)}</ListStatus>}
+            {restricted ? (
+              <ListStatus>
+                This model requires an OpenRouter provider with your own API key.
+              </ListStatus>
+            ) : (
+              empty && <ListStatus>{emptyMessage(catalog, search)}</ListStatus>
+            )}
           </>
         )}
       </ul>
@@ -206,5 +220,8 @@ function ListStatus({ children }: { children: ReactNode }) {
 function emptyMessage(catalog: ModelCatalog | undefined, search: string) {
   if (catalog?.status !== 'ok') return 'Enter a model slug above to add one.'
   if (search.trim() !== '') return 'No models match your search.'
+  if (catalog.models?.length) {
+    return 'All models in this catalog require your own OpenRouter API key. Enter a different model slug above.'
+  }
   return 'This provider didn’t report any models. Enter a model slug above to add one.'
 }

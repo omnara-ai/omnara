@@ -1,32 +1,16 @@
 /** @vitest-environment happy-dom */
 
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { expect, it } from 'vitest'
 
 import { SkillFileTree } from '@/components/skills/SkillFileTree'
-import { enableReactActEnvironment } from '@/test/react-act'
+import { setupTestRoot } from '@/test/react-act'
 
-let root: Root
-let container: HTMLDivElement
-let restore: () => void
-beforeEach(() => {
-  restore = enableReactActEnvironment()
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
-afterEach(() => {
-  act(() => {
-    root.unmount()
-  })
-  container.remove()
-  restore()
-})
+const dom = setupTestRoot()
 
 it('shows the skill files as a folder tree', () => {
   act(() => {
-    root.render(
+    dom.root.render(
       <SkillFileTree
         files={[
           { path: 'scripts/deploy.sh', size: 120 },
@@ -39,7 +23,7 @@ it('shows the skill files as a folder tree', () => {
 
   expect(fileTreeRows()).toEqual(['reference', 'flags.md', 'scripts', 'deploy.sh', 'SKILL.md'])
 
-  const scripts = [...container.querySelectorAll('button')].find(
+  const scripts = [...dom.container.querySelectorAll('button')].find(
     (folder) => folder.textContent === 'scripts',
   )
   expect(scripts?.getAttribute('aria-expanded')).toBe('true')
@@ -51,7 +35,7 @@ it('shows the skill files as a folder tree', () => {
 })
 
 function fileTreeRows() {
-  return [...container.querySelectorAll('[aria-label="Skill files"] li')].map(
+  return [...dom.container.querySelectorAll('[aria-label="Skill files"] li')].map(
     (row) => row.querySelector(':scope > button, :scope > span')?.textContent,
   )
 }
