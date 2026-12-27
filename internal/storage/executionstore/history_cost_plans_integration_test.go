@@ -34,12 +34,15 @@ func historyCostFixture(t *testing.T) (*Store, uuid.UUID) {
 	_, err = pool.Exec(ctx, `
 INSERT INTO projects(id,org_id,name,created_at,updated_at)
 SELECT md5('history-project-'||n)::uuid,$1,'History project '||n,now(),now() FROM generate_series(1,128) n;
-INSERT INTO agent_config_definitions(id,org_id,project_id,configured_model_id,compiled_definition,effective_definition_hash,created_at)
-SELECT md5('history-def-'||n)::uuid,d.org_id,md5('history-project-'||n)::uuid,d.configured_model_id,d.compiled_definition,d.effective_definition_hash,now()
+INSERT INTO agent_config_definitions(id,org_id,project_id,configured_model_id,
+ compiled_definition,effective_definition_hash,created_at)
+SELECT md5('history-def-'||n)::uuid,d.org_id,md5('history-project-'||n)::uuid,d.configured_model_id,
+ d.compiled_definition,d.effective_definition_hash,now()
 FROM agent_configs c JOIN agent_config_definitions d ON d.project_id=c.project_id AND d.id=c.definition_id
 CROSS JOIN generate_series(1,128) n WHERE c.id=$2;
 INSERT INTO agent_configs(id,org_id,project_id,definition_id,source,source_format,source_hash,created_at)
-SELECT md5('history-config-'||n)::uuid,org_id,md5('history-project-'||n)::uuid,md5('history-def-'||n)::uuid,source,source_format,source_hash,now()
+SELECT md5('history-config-'||n)::uuid,org_id,md5('history-project-'||n)::uuid,md5('history-def-'||n)::uuid,
+ source,source_format,source_hash,now()
 FROM agent_configs CROSS JOIN generate_series(1,128) n WHERE id=$2;
 INSERT INTO agents(id,org_id,project_id,state,current_config_id,root_agent_id,created_at,updated_at)
 SELECT md5('history-agent-'||n)::uuid,$1,md5('history-project-'||n)::uuid,'active',md5('history-config-'||n)::uuid,
