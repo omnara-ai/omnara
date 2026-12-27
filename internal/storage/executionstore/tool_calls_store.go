@@ -51,7 +51,7 @@ type CompleteCustomToolCallInput struct {
 }
 
 type CompleteCustomToolCallResult struct {
-	Applied       bool
+	resultID      uuid.UUID
 	ToolCall      ToolCallRecord
 	Event         TypedAgentEventRecord
 	ContentBlocks json.RawMessage
@@ -387,14 +387,9 @@ func (s *Store) CompleteCustomToolCall(
 			if err != nil {
 				return CompleteCustomToolCallResult{}, err
 			}
-			if !result.Applied && !timedOut {
-				return result, nil
-			}
 			if err := unit.Commit(ctx, "complete custom tool call"); err != nil {
-				resolved, resolveErr := s.resolveToolCompletionCommit(ctx, result.ToolCall, result.Event.ToolCallResultID, err)
-				if resolved {
-					return result, nil
-				} else {
+				resolved, resolveErr := s.resolveToolCompletionCommit(ctx, result.ToolCall, result.resultID, err)
+				if !resolved {
 					return CompleteCustomToolCallResult{}, resolveErr
 				}
 			}
@@ -423,16 +418,21 @@ func completeCustomToolCallTx(
 		return CompleteCustomToolCallResult{}, false, err
 	}
 	var event TypedAgentEventRecord
+	var resultID uuid.UUID
 	switch input.Caller {
 	case "program":
-		if _, err := h.CompleteProgramCustomTool(ctx, input.ID, string(input.Outcome), parts); err != nil {
+		completed, err := h.CompleteProgramCustomTool(ctx, input.ID, string(input.Outcome), parts)
+		if err != nil {
 			return CompleteCustomToolCallResult{}, false, err
 		}
+		resultID = completed.ResultID
 	case "model":
 		completed, err := h.CompleteCustomTool(ctx, input.ID, string(input.Outcome), parts)
-		if err != nil || completed.TimedOut {
-			return CompleteCustomToolCallResult{}, completed.TimedOut, err
+		if err != nil {
+			return CompleteCustomToolCallResult{}, false, err
 		}
+		timedOut = completed.TimedOut
+		resultID = completed.ResultID
 		event = TypedAgentEventRecord{
 			Event:            executionEvent(input.AgentID, completed.Event, events.KindToolResult),
 			TurnID:           completed.Event.TurnID,
@@ -446,8 +446,8 @@ func completeCustomToolCallTx(
 		return CompleteCustomToolCallResult{}, false, err
 	}
 	return CompleteCustomToolCallResult{
-		Applied: true, ToolCall: record, Event: event, ContentBlocks: record.ResultContentParts,
-	}, false, nil
+		resultID: resultID, ToolCall: record, Event: event, ContentBlocks: record.ResultContentParts,
+	}, timedOut, nil
 }
 
 func (s *Store) CompleteRuntimeToolCall(

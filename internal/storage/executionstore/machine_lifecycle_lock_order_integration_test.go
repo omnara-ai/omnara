@@ -2505,7 +2505,7 @@ func TestExternalToolCompletionReplayAudit(t *testing.T) {
 				complete := func() (executionstore.ToolCallRecord, error) {
 					if kind == "custom" {
 						result, err := f.Store.Execution().CompleteCustomToolCall(ctx, executionstore.CompleteCustomToolCallInput{
-							ProjectID: testProjectID, AgentID: f.AgentID, ID: id, Outcome: completion.Outcome,
+							ProjectID: testProjectID, AgentID: f.AgentID, ID: id, Caller: "model", Outcome: completion.Outcome,
 							ContentBlocks: completion.ResultContentParts,
 						})
 						return result.ToolCall, err
@@ -2550,12 +2550,22 @@ func TestExternalToolCompletionReplayAudit(t *testing.T) {
 					advance()
 					close(proceed)
 					replayed := integrationdb.Await(t, done, "external completion replay")
-					require.NoError(t, replayed.Err)
-					require.JSONEq(t, string(original.ResultContentParts), string(replayed.Value.ResultContentParts))
+					if kind == "custom" {
+						require.ErrorIs(t, replayed.Err, storeerr.ErrToolCallCompleted)
+					} else {
+						require.NoError(t, replayed.Err)
+						require.JSONEq(t, string(original.ResultContentParts), string(replayed.Value.ResultContentParts))
+					}
 				}
 				replayed, err := complete()
-				require.NoError(t, err)
-				require.JSONEq(t, string(original.ResultContentParts), string(replayed.ResultContentParts))
+				// A lost commit acknowledgement is recoverable internally. The public
+				// custom completion contract still rejects a new submission.
+				if kind == "custom" {
+					require.ErrorIs(t, err, storeerr.ErrToolCallCompleted)
+				} else {
+					require.NoError(t, err)
+					require.JSONEq(t, string(original.ResultContentParts), string(replayed.ResultContentParts))
+				}
 				var results, leases int
 				require.NoError(t, f.Store.pool.QueryRow(ctx, `SELECT
  (SELECT count(*) FROM tool_call_results WHERE tool_call_id=$1),

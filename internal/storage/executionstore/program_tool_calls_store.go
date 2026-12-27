@@ -52,6 +52,7 @@ func (ref ProgramToolCallRef) validate() error {
 }
 
 type ProgramToolCallRecord struct {
+	resultID uuid.UUID
 	ToolCallRecord
 	ProcessID uuid.UUID
 	ClaimID   uuid.UUID
@@ -134,7 +135,7 @@ func programToolCallRecordTx(
 	if err != nil {
 		return ProgramToolCallRecord{}, err
 	}
-	return ProgramToolCallRecord{ToolCallRecord: record, ProcessID: tool.ProcessID,
+	return ProgramToolCallRecord{resultID: tool.ResultID, ToolCallRecord: record, ProcessID: tool.ProcessID,
 		ClaimID: tool.ClaimID, Created: tool.Created, Applied: tool.Applied}, nil
 }
 

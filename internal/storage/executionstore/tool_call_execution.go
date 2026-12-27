@@ -402,7 +402,8 @@ func (t *toolCallTransaction) completeToolCall(
 		if err != nil {
 			return ToolCallRecord{}, err
 		}
-		t.locked, t.disposition, t.applied, t.completed = true, ToolCallDispositionCompleted, true, &record.ToolCallRecord
+		t.completionID = record.resultID
+		t.locked, t.disposition, t.applied, t.completed = true, ToolCallDispositionCompleted, record.Applied, &record.ToolCallRecord
 		return record.ToolCallRecord, nil
 	}
 	record, completed, err := completeExecutionTool(ctx, t.unit, CompleteToolCallInput{
