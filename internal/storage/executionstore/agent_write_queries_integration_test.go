@@ -52,7 +52,7 @@ func TestAgentInputWriteQueries(t *testing.T) {
 	}
 	actor.Metadata = resourcemeta.Metadata{"source": "test", "extra": "kept"}
 	first := write("first", true)
-	require.EqualValues(t, 13, trace.Statements.Load())
+	require.EqualValues(t, 12, trace.Statements.Load())
 	actor.ProviderTenantID = "  " + actor.ProviderTenantID + "  "
 	actor.Metadata = resourcemeta.Metadata{"source": "test"}
 	next := write("next", true)

@@ -21,7 +21,7 @@ func TestExecutionTransitionStatementBounds(t *testing.T) {
 		t.Logf("%s statements=%d facts=%d", name, statements, facts)
 		require.Equal(t, expected, statements, name)
 		maximumFacts := 1
-		if name == "authorize" {
+		if name == "authorize" || name == "receive" {
 			maximumFacts = 0
 		}
 		require.LessOrEqual(t, facts, maximumFacts, name)
@@ -30,8 +30,8 @@ func TestExecutionTransitionStatementBounds(t *testing.T) {
 	for cycle := range cycles {
 		var prepared agentexecution.PreparedModel
 		var output agentexecution.AcceptedOutput
-		measured("receive", 6+cycle, func(h *agentexecution.Handle) { receiveCommand(t, h, "queued", "input") })
-		measured("prepare_initial", 14+cycle, func(h *agentexecution.Handle) {
+		measured("receive", 5, func(h *agentexecution.Handle) { receiveCommand(t, h, "queued", "input") })
+		measured("prepare_initial", 13+cycle, func(h *agentexecution.Handle) {
 			_, err := h.AdmitInputs(t.Context())
 			require.NoError(t, err)
 			prepared = prepareCommand(t, h, lease)
@@ -56,7 +56,7 @@ func TestExecutionTransitionStatementBounds(t *testing.T) {
 			_, err := h.RunTool(t.Context(), agentexecution.ToolRef{ID: output.Tools[0].ID, RuntimeLockID: lease})
 			require.NoError(t, err)
 		})
-		measured("complete_prepare", 17, func(h *agentexecution.Handle) {
+		measured("complete_prepare", 16, func(h *agentexecution.Handle) {
 			_, err := h.CompleteTool(t.Context(), agentexecution.ToolCompletion{
 				ToolRef: agentexecution.ToolRef{ID: output.Tools[0].ID, RuntimeLockID: lease},
 				Outcome: "succeeded", Content: []agentexecution.Content{{Kind: "text", Text: "done"}},
