@@ -57,6 +57,7 @@ type ToolCallReader struct {
 
 type toolCallTransaction struct {
 	agentAccess                *agentToolAccess
+	claimedRead                *claimedToolRead
 	unit                       *agentexecution.Unit
 	store                      *Store
 	tx                         dbsqlc.DBTX

@@ -86,6 +86,16 @@ func (r *ToolCallReader) agentToolAccess(
 	if err := tx.requireRuntime(); err != nil {
 		return nil, err
 	}
+	if read := tx.claimedRead; read != nil && tx.agentAccess == nil {
+		if read.call.ID != tx.input.ToolCallID || read.call.Name != name || read.call.Type != toolcatalog.ToolTypeBuiltIn {
+			return nil, storeerr.ErrInvalidRequest
+		}
+		original, err := agentconfig.RuntimeContractFromCompiled(read.config.CompiledDefinition, read.config.EffectiveDefinitionHash)
+		if err != nil {
+			return nil, err
+		}
+		tx.agentAccess = &agentToolAccess{name: name, original: original, originalConfigID: read.config.ID}
+	}
 	if tx.agentAccess == nil {
 		call, err := r.GetToolCall(ctx)
 		if err != nil {

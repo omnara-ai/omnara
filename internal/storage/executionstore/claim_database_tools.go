@@ -10,6 +10,14 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 )
 
+// Only used by read-only plans while the same transaction holds the caller
+// lock. Ordinary dispatch must refresh access after acquiring its locks.
+type claimedToolRead struct {
+	call   ToolCallRecord
+	config *AgentConfigRecord
+	caller *AgentRecord
+}
+
 type DatabaseToolPlan func(context.Context, *ToolCallReader) (ToolCallCompletionInput, bool, error)
 
 type DatabaseToolPlanner func(ClaimedAgentWork, ToolCallRecord) (DatabaseToolPlan, bool, error)
@@ -52,7 +60,7 @@ func (s *Store) completeClaimedDatabaseTools(
 				RuntimeLockID: claim.RuntimeLock.ID, ToolCallID: call.ID, Authorize: true,
 				BatchOutputID: claim.Tool.ModelOutputID, RequireCompletion: true,
 			},
-			observedState: call.State,
+			observedState: call.State, claimedRead: &claimedToolRead{call: call, config: &prepared.Config},
 		}
 	}
 	completions := make([]ToolCallCompletionInput, len(plans))
