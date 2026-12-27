@@ -155,6 +155,23 @@ func (s *Store) claimNextAgentWork(
 			if err != nil {
 				return executionResult{ClaimedAgentWork{}, false}, err
 			}
+			var completed []*toolCallTransaction
+			if prepare && claim.Kind == AgentWorkTool {
+				var next *agentexecution.ModelDecision
+				completed, next, err = s.completeClaimedDatabaseTools(ctx, unit, claim, input.DatabaseTools)
+				if err != nil {
+					return executionResult{}, err
+				}
+				if next != nil {
+					// One fair queue visit permits at most one model request.
+					// No provider I/O runs inside this transaction.
+					claim.Kind = AgentWorkModel
+					claim.Model = shapeModelDecision(next)
+					claim.Tool = ClaimedToolWork{}
+				} else if len(completed) > 0 {
+					claim.StepDisposition = StepFinished
+				}
+			}
 			if prepare && claim.Kind == AgentWorkModel && claim.Model.Kind != ModelWorkResume {
 				prepared, err := prepareExecutionModel(ctx, unit, PrepareNormalModelCallInput{
 					ProjectID: claim.ProjectID, AgentID: claim.AgentID, RuntimeLockID: claim.RuntimeLock.ID,
@@ -166,19 +183,11 @@ func (s *Store) claimNextAgentWork(
 				}
 				claim.Model.Prepared = &prepared
 			}
-			var completed []*toolCallTransaction
-			if prepare && claim.Kind == AgentWorkTool {
-				completed, err = s.completeClaimedDatabaseTools(ctx, unit, claim, input.DatabaseTools)
-				if err != nil {
-					return executionResult{}, err
-				}
-				if len(completed) > 0 {
-					claim.StepDisposition = StepFinished
-				}
-			}
 			claim.LocalLeaseBudgetStartedAt = started
 			if err = unit.Commit(ctx, "claim agent work"); err != nil {
-				if errors.Is(err, storeerr.ErrCommitOutcomeUnknown) && len(completed) > 0 {
+				// Tool results alone cannot establish ownership of a model lease.
+				// A continuation follows ordinary model claim recovery.
+				if errors.Is(err, storeerr.ErrCommitOutcomeUnknown) && claim.StepDisposition == StepFinished {
 					resolveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 					defer cancel()
 					for _, tool := range completed {

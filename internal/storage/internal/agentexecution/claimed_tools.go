@@ -67,22 +67,22 @@ type claimedToolBatch struct {
 }
 
 func (h *Handle) CompleteClaimedToolBatch(ctx context.Context, runtimeID, outputID uuid.UUID,
-	rows []dbsqlc.ListClaimToolCallsRow, complete func() error) error {
-	_, err := executeCommand(ctx, h, func(m *executionMutation) (bool, error) {
+	rows []dbsqlc.ListClaimToolCallsRow, complete func() error) (*ModelDecision, error) {
+	return executeCommand(ctx, h, func(m *executionMutation) (*ModelDecision, error) {
 		if h.unit.claimedAgent != h.route.AgentID || runtimeID == uuid.Nil || h.lockedRuntimeID != runtimeID ||
 			h.claimTools != nil || m.loaded == nil || m.loaded.Selection.Work != WorkTool ||
 			m.head.PendingToolOutputID != outputID || len(rows) == 0 {
-			return false, storeerr.ErrStateTransitionConflict
+			return nil, storeerr.ErrStateTransitionConflict
 		}
 		batch := &claimedToolBatch{rows: make(map[uuid.UUID]executiondb.ReadExecutionToolRow, len(rows))}
 		for _, row := range rows {
 			if !row.WholeBatch || row.BatchCount != int64(len(rows)) || row.AgentID != h.route.AgentID ||
 				row.ProjectID != h.route.ProjectID || row.ModelOutputID != outputID || row.RuntimeLockID != nil ||
 				row.HasPermission || row.Type != "built_in" || row.State != "awaiting_authorization" && row.State != "ready" {
-				return false, storeerr.ErrStateTransitionConflict
+				return nil, storeerr.ErrStateTransitionConflict
 			}
 			if _, exists := batch.rows[row.ID]; exists {
-				return false, storeerr.ErrStateTransitionConflict
+				return nil, storeerr.ErrStateTransitionConflict
 			}
 			batch.rows[row.ID] = executiondb.ReadExecutionToolRow{
 				ID: row.ID, AgentID: row.AgentID, CreatedAt: row.CreatedAt, ModelOutputID: row.ModelOutputID,
@@ -100,11 +100,11 @@ func (h *Handle) CompleteClaimedToolBatch(ctx context.Context, runtimeID, output
 		h.claimTools = batch
 		defer func() { h.claimTools = nil }()
 		if err := complete(); err != nil {
-			return false, err
+			return nil, err
 		}
 		if len(batch.completed) != len(rows) || len(batch.rows) != 0 || m.loaded == nil ||
 			m.loaded.View.ToolBatch == nil || !batch.turnAdvanced {
-			return false, ErrInvalidState
+			return nil, ErrInvalidState
 		}
 		var last ExecutionEvent
 		var ready time.Time
@@ -122,15 +122,29 @@ func (h *Handle) CompleteClaimedToolBatch(ctx context.Context, runtimeID, output
 		tools.Completion = &BatchCompletion{LastResultSequence: last.Sequence, ReadyAt: ready}
 		m.toolBatchChanged = false
 		if err := m.selectLoaded(); err != nil {
-			return false, err
+			return nil, err
+		}
+		// Only the just-completed batch can use this lease for its successor.
+		// LoadExecution refreshes the database clock if completion was later
+		// than the original claim snapshot. Steering still wins selection.
+		snapshot, err := h.LoadExecution(ctx)
+		if err != nil {
+			return nil, err
+		}
+		next := snapshot.Selection.Model
+		if snapshot.Selection.Work == WorkModel && next != nil && next.Kind == ModelContinue &&
+			next.Origin == OriginTools && next.SourceOutputID == outputID {
+			// Preparing the attempt will fence the lease and read the new
+			// watermark, which must include every tool result.
+			h.claimBoundary = nil
+			return next, nil
 		}
 		if err := h.FenceRuntime(ctx, runtimeID); err != nil {
-			return false, err
+			return nil, err
 		}
 		if err := h.finishRuntime(ctx, m, runtimeID); err != nil {
-			return false, err
+			return nil, err
 		}
-		return true, nil
+		return nil, nil
 	})
-	return err
 }

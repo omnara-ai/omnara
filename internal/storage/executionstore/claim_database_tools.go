@@ -24,13 +24,13 @@ type DatabaseToolPlanner func(ClaimedAgentWork, ToolCallRecord) (DatabaseToolPla
 
 func (s *Store) completeClaimedDatabaseTools(
 	ctx context.Context, unit *agentexecution.Unit, claim ClaimedAgentWork, planner DatabaseToolPlanner,
-) ([]*toolCallTransaction, error) {
+) ([]*toolCallTransaction, *agentexecution.ModelDecision, error) {
 	if planner == nil || claim.Tool.Prepared == nil || claim.Tool.Prepared.FirstCall == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	prepared := claim.Tool.Prepared
 	if prepared.databaseBlocked {
-		return nil, nil
+		return nil, nil, nil
 	}
 	calls := prepared.databaseCalls
 	plans := make([]DatabaseToolPlan, len(calls))
@@ -39,19 +39,19 @@ func (s *Store) completeClaimedDatabaseTools(
 	var err error
 	for i, call := range calls {
 		if call.Type != "built_in" || call.State != ToolCallStateAwaitingAuthorization && call.State != ToolCallStateReady {
-			return nil, nil
+			return nil, nil, nil
 		}
 		if call.TurnID != claim.Tool.TurnID || call.ModelCallContextID != claim.Tool.ModelCallContextID ||
 			call.SourceEventID != claim.Tool.SourceEventID {
-			return nil, storeerr.ErrStateTransitionConflict
+			return nil, nil, storeerr.ErrStateTransitionConflict
 		}
 		var eligible bool
 		plans[i], eligible, err = planner(claim, call)
 		if err != nil || !eligible {
-			return nil, databaseToolFallbackError(err)
+			return nil, nil, databaseToolFallbackError(err)
 		}
 		if plans[i] == nil {
-			return nil, errors.New("database tool planner returned no plan")
+			return nil, nil, errors.New("database tool planner returned no plan")
 		}
 		transactions[i] = &toolCallTransaction{
 			unit: unit, store: s, tx: unit.DB(), q: q, notifications: unit.Notifications(),
@@ -68,15 +68,15 @@ func (s *Store) completeClaimedDatabaseTools(
 		var complete bool
 		completions[i], complete, err = plan(ctx, &ToolCallReader{transaction: transactions[i]})
 		if err != nil || !complete {
-			return nil, databaseToolFallbackError(err)
+			return nil, nil, databaseToolFallbackError(err)
 		}
 	}
 	if len(transactions) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	h, err := unit.Handle(claim.ProjectID, claim.AgentID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	complete := func() error {
 		for i, tx := range transactions {
@@ -90,23 +90,24 @@ func (s *Store) completeClaimedDatabaseTools(
 		return nil
 	}
 	if prepared.wholeBatch {
-		if err := h.CompleteClaimedToolBatch(ctx, claim.RuntimeLock.ID, claim.Tool.ModelOutputID,
-			prepared.databaseRows, complete); err != nil {
-			return nil, err
+		next, err := h.CompleteClaimedToolBatch(ctx, claim.RuntimeLock.ID, claim.Tool.ModelOutputID,
+			prepared.databaseRows, complete)
+		if err != nil {
+			return nil, nil, err
 		}
-		return transactions, nil
+		return transactions, next, nil
 	}
 	if err := complete(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	finished, transferred, err := h.FinishToolBatch(ctx, claim.RuntimeLock.ID, claim.Tool.ModelOutputID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !finished || transferred {
-		return nil, errors.New("database tool batch did not finish its claim")
+		return nil, nil, errors.New("database tool batch did not finish its claim")
 	}
-	return transactions, nil
+	return transactions, nil, nil
 }
 
 func databaseToolFallbackError(err error) error {

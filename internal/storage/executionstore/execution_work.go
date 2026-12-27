@@ -47,17 +47,8 @@ func shapeClaimedWork(
 		result.Tool.Prepared, err = prepareToolWorkTx(ctx, q, projectID, agentID, result.Tool, databaseTools, known)
 		return result, err
 	}
-	selected := work.Selection.Model
 	result.Kind = AgentWorkModel
-	result.Model = ClaimedModelWork{Kind: ModelWorkKind(selected.Kind), TurnID: selected.TurnID,
-		InputIDs: selected.Opening.InputIDs, OpeningEventSequence: selected.Opening.EventSequence}
-	if selected.Kind == agentexecution.ModelResume {
-		result.Model.ModelCallContextID = selected.SourceContextID
-	}
-	if selected.Kind == agentexecution.ModelContinue {
-		result.Model.SourceModelCallContextID = selected.SourceContextID
-		result.Model.SourceModelOutputID = selected.SourceOutputID
-	}
+	result.Model = shapeModelDecision(work.Selection.Model)
 	if work.Admission.TurnID != uuid.Nil {
 		result.Model.AdmittedInputTurn, err = shapeAdmission(ctx, q, projectID, agentID, work.Admission)
 		if err != nil {
@@ -66,6 +57,19 @@ func shapeClaimedWork(
 	}
 
 	return result, nil
+}
+
+func shapeModelDecision(selected *agentexecution.ModelDecision) ClaimedModelWork {
+	model := ClaimedModelWork{Kind: ModelWorkKind(selected.Kind), TurnID: selected.TurnID,
+		InputIDs: selected.Opening.InputIDs, OpeningEventSequence: selected.Opening.EventSequence}
+	if selected.Kind == agentexecution.ModelResume {
+		model.ModelCallContextID = selected.SourceContextID
+	}
+	if selected.Kind == agentexecution.ModelContinue {
+		model.SourceModelCallContextID = selected.SourceContextID
+		model.SourceModelOutputID = selected.SourceOutputID
+	}
+	return model
 }
 
 func shapePreparedModel(
