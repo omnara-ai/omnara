@@ -41,8 +41,14 @@ const check: Verbs = ['check', 'Checking', 'Checked']
 const str = (value: string | undefined) => value?.trim() ?? ''
 /** Keeps long values, like a shell command, to one readable line. */
 function short(value: string, max = 60) {
-  const line = value.split('\n')[0] ?? ''
-  return line.length > max || value.includes('\n') ? `${line.slice(0, max).trimEnd()}…` : line
+  let preview = ''
+  let count = 0
+  for (const character of value) {
+    if (character === '\n' || count === max) return `${preview.trimEnd()}…`
+    preview += character
+    count++
+  }
+  return preview
 }
 const quoted = (value: string | undefined, fallback: string) =>
   str(value) ? `"${short(str(value))}"` : fallback

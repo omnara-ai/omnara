@@ -134,3 +134,9 @@ describe('summarizeActivity', () => {
     expect(summarizeActivity([{ kind: 'reasoning', status: 'done' }])).toBe('Reasoned')
   })
 })
+
+it('keeps a supplementary character intact at the command preview boundary', () => {
+  const prefix = 'a'.repeat(59)
+  const command = prefix + '🚀x'
+  expect(describeTool('run_command', { command }, 'done').target).toBe(prefix + '🚀…')
+})
