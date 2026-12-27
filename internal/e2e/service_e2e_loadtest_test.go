@@ -1105,12 +1105,19 @@ func TestServiceE2ELoadAgents(t *testing.T) {
 				}
 			}
 			mu.Unlock()
+			// Take one consistent snapshot of the two busy sets. Under a
+			// generic prepared plan, probing both indexes for every waiting
+			// agent made the driver itself a top query at 10,000 agents.
 			rows, err := env.db.Query(driverCtx, `
-SELECT a.id::text
-FROM unnest($1::text[]) AS raw(id)
-CROSS JOIN LATERAL (SELECT raw.id::uuid AS id) a
-WHERE NOT EXISTS (SELECT 1 FROM agent_wakeups w WHERE w.agent_id = a.id)
-  AND NOT EXISTS (SELECT 1 FROM agent_runtime_locks l WHERE l.agent_id = a.id)`, ids)
+SELECT id::text
+FROM (
+    SELECT raw.id::uuid AS id FROM unnest($1::text[]) AS raw(id)
+    EXCEPT (
+        SELECT agent_id FROM agent_wakeups
+        UNION ALL
+        SELECT agent_id FROM agent_runtime_locks
+    )
+) idle`, ids)
 			if err != nil {
 				continue
 			}
