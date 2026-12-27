@@ -1126,3 +1126,48 @@ func TestDetectAuthTreatsForbiddenDiscoverAsFinal(t *testing.T) {
 	require.Contains(t, err.Error(), "403", "DetectAuth error")
 	require.Equal(t, int32(1), requests.Load(), "probe requests")
 }
+
+func TestOAuthTokenEndpointsRejectBlockedAddressesBeforeSendingCredentials(t *testing.T) {
+	t.Parallel()
+	client := &http.Client{Transport: unexpectedRoundTripper{t: t}}
+	for _, endpoint := range []string{
+		"https://169.254.169.254/token",
+		"https://[::ffff:169.254.169.254]/token",
+		"https://[fe80::1%25eth0]/token",
+	} {
+		_, err := mcp.ExchangeOAuthCode(t.Context(), mcp.OAuthCodeExchangeInput{
+			TokenEndpoint: endpoint,
+			ClientID:      "client",
+			RedirectURI:   "https://app.example.com/callback",
+			Code:          "code",
+			CodeVerifier:  "verifier",
+			Resource:      "https://mcp.example.com",
+			HTTPClient:    client,
+		})
+		require.ErrorIs(t, err, ssrf.ErrBlockedAddress)
+		_, err = mcp.RefreshOAuthToken(t.Context(), mcp.OAuthRefreshInput{
+			TokenEndpoint: endpoint,
+			ClientID:      "client",
+			RefreshToken:  "refresh",
+			Resource:      "https://mcp.example.com",
+			HTTPClient:    client,
+		})
+		require.ErrorIs(t, err, ssrf.ErrBlockedAddress)
+	}
+}
+
+func TestOAuthTokenExchangeDefaultsToProtectedTransport(t *testing.T) {
+	t.Parallel()
+	for _, transport := range []http.RoundTripper{nil, http.DefaultTransport} {
+		client := &http.Client{Transport: transport, Timeout: time.Second}
+		_, err := mcp.RefreshOAuthToken(t.Context(), mcp.OAuthRefreshInput{
+			TokenEndpoint: "https://127.0.0.1/token",
+			ClientID:      "client",
+			RefreshToken:  "refresh",
+			Resource:      "https://mcp.example.com",
+			HTTPClient:    client,
+		})
+		require.ErrorIs(t, err, ssrf.ErrBlockedAddress)
+		require.Equal(t, transport, client.Transport)
+	}
+}

@@ -20,6 +20,28 @@ func RequireHTTPSOrPrivateEndpoint(rawURL string, endpointAllowlist *ssrf.Allowl
 	if err != nil {
 		return fmt.Errorf("parse URL: %w", err)
 	}
+	return validateEndpoint(parsed, endpointAllowlist)
+}
+
+// ParseOAuthTokenEndpoint validates the exact destination used to send
+// credentials. Private HTTPS destinations may be explicitly allowlisted.
+// The transport must still check every resolved IP at dial time.
+func ParseOAuthTokenEndpoint(raw string) (*url.URL, error) {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return nil, errors.New("invalid token endpoint URL")
+	}
+	if err := validateEndpoint(parsed, nil); err != nil {
+		return nil, err
+	}
+	host := ssrf.ClassifyURLHost(parsed.Hostname())
+	if strings.Contains(parsed.Hostname(), "%") || (host.IP != nil && ssrf.IsAlwaysBlockedIP(host.IP)) {
+		return nil, ssrf.ErrBlockedAddress
+	}
+	return parsed, nil
+}
+
+func validateEndpoint(parsed *url.URL, endpointAllowlist *ssrf.Allowlist) error {
 	if parsed.Hostname() == "" || parsed.Opaque != "" {
 		return errors.New("URL must be absolute and include a host")
 	}

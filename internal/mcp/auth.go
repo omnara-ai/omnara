@@ -800,16 +800,17 @@ func retrieveOAuthToken(
 	authStyle oauth2.AuthStyle,
 	client *http.Client,
 ) (OAuthTokenSet, error) {
-	if err := urlpolicy.RequireHTTPSOrLoopback(tokenEndpoint); err != nil {
+	endpoint, err := urlpolicy.ParseOAuthTokenEndpoint(tokenEndpoint)
+	if err != nil {
 		return OAuthTokenSet{}, fmt.Errorf("token endpoint: %w", err)
 	}
 	client = clientWithoutRedirects(client)
 	if authStyle != oauth2.AuthStyleAutoDetect {
-		return retrieveOAuthTokenOnce(ctx, tokenEndpoint, clientID, clientSecret, tokenRequestValues, authStyle, client)
+		return retrieveOAuthTokenOnce(ctx, endpoint, clientID, clientSecret, tokenRequestValues, authStyle, client)
 	}
 	token, err := retrieveOAuthTokenOnce(
 		ctx,
-		tokenEndpoint,
+		endpoint,
 		clientID,
 		clientSecret,
 		tokenRequestValues,
@@ -821,7 +822,7 @@ func retrieveOAuthToken(
 	}
 	return retrieveOAuthTokenOnce(
 		ctx,
-		tokenEndpoint,
+		endpoint,
 		clientID,
 		clientSecret,
 		tokenRequestValues,
@@ -889,7 +890,8 @@ func sanitizeOAuthErrorCode(code string) string {
 
 func retrieveOAuthTokenOnce(
 	ctx context.Context,
-	tokenEndpoint, clientID, clientSecret string,
+	endpoint *url.URL,
+	clientID, clientSecret string,
 	tokenRequestValues url.Values,
 	authStyle oauth2.AuthStyle,
 	client *http.Client,
@@ -905,7 +907,7 @@ func retrieveOAuthTokenOnce(
 	tokenRequest, err := http.NewRequestWithContext(
 		ctx,
 		http.MethodPost,
-		tokenEndpoint,
+		endpoint.String(),
 		strings.NewReader(requestForm.Encode()),
 	)
 	if err != nil {
@@ -1028,8 +1030,11 @@ func cloneValues(values url.Values) url.Values {
 }
 
 func clientWithoutRedirects(client *http.Client) *http.Client {
-	if client == nil {
-		client = outboundhttp.NewPublicClient(outboundhttp.PublicClientOptions{})
+	client = outboundhttp.CloneRejectingRedirects(client)
+	// A client with only a timeout must not fall back to the unrestricted
+	// default transport. Explicit transports own their dial policy.
+	if client.Transport == nil || client.Transport == http.DefaultTransport {
+		client.Transport = ssrf.NewTransport(ssrf.TransportOptions{PlainHTTP: ssrf.PlainHTTPLoopbackOnly})
 	}
-	return outboundhttp.CloneRejectingRedirects(client)
+	return client
 }

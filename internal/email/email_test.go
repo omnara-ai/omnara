@@ -524,3 +524,26 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
 }
+
+func TestParseMailboxRejectsNewlinesBeforeAndAfterDecoding(t *testing.T) {
+	for _, raw := range []string{
+		"user@example.com\r\nBcc: other@example.com",
+		"User\n <user@example.com>",
+		"=?UTF-8?Q?User=0D=0ABcc=3A_other?= <user@example.com>",
+	} {
+		_, err := parseMailbox(raw)
+		require.ErrorContains(t, err, "newlines")
+	}
+	address, err := parseMailbox("=?UTF-8?Q?Jos=C3=A9?= <user@example.com>")
+	require.NoError(t, err)
+	require.Equal(t, "José", address.Name)
+}
+
+func TestMultipartAlternativeMessageRejectsAddressHeaderNewlines(t *testing.T) {
+	valid := &mail.Address{Address: "user@example.com"}
+	invalid := &mail.Address{Address: "user@example.com\r\nBcc: other@example.com"}
+	_, err := multipartAlternativeMessage(valid, invalid, "Subject", "", "", time.Now())
+	require.ErrorContains(t, err, "newlines")
+	_, err = multipartAlternativeMessage(invalid, valid, "Subject", "", "", time.Now())
+	require.ErrorContains(t, err, "newlines")
+}

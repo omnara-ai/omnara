@@ -107,6 +107,25 @@ func (s SMTPSender) SendPasswordChangedNotice(ctx context.Context, to string) er
 	return s.send(ctx, to, passwordChangedMessage())
 }
 
+func parseMailbox(raw string) (*mail.Address, error) {
+	if strings.ContainsAny(raw, "\r\n") {
+		return nil, errors.New("email address must not contain newlines")
+	}
+	address, err := mail.ParseAddress(raw)
+	if err != nil {
+		return nil, err
+	}
+	// ParseAddress decodes MIME encoded words in the display name.
+	if mailboxHasNewline(address) {
+		return nil, errors.New("decoded email address must not contain newlines")
+	}
+	return address, nil
+}
+
+func mailboxHasNewline(address *mail.Address) bool {
+	return strings.ContainsAny(address.Name, "\r\n") || strings.ContainsAny(address.Address, "\r\n")
+}
+
 func (s SMTPSender) send(ctx context.Context, to string, email message) error {
 	if s.Addr == "" {
 		return errors.New("smtp addr is required")
@@ -121,11 +140,11 @@ func (s SMTPSender) send(ctx context.Context, to string, email message) error {
 	if splitHost, _, err := net.SplitHostPort(s.Addr); err == nil {
 		host = splitHost
 	}
-	from, err := mail.ParseAddress(s.From)
+	from, err := parseMailbox(s.From)
 	if err != nil {
 		return fmt.Errorf("parse email from address: %w", err)
 	}
-	recipient, err := mail.ParseAddress(to)
+	recipient, err := parseMailbox(to)
 	if err != nil {
 		return fmt.Errorf("parse email recipient: %w", err)
 	}
@@ -164,6 +183,13 @@ func multipartAlternativeMessage(
 	if strings.ContainsAny(subject, "\r\n") {
 		return nil, errors.New("email subject must not contain newlines")
 	}
+	if mailboxHasNewline(from) || mailboxHasNewline(to) {
+		return nil, errors.New("email address must not contain newlines")
+	}
+	fromHeader, toHeader := from.String(), to.String()
+	if strings.ContainsAny(fromHeader, "\r\n") || strings.ContainsAny(toHeader, "\r\n") {
+		return nil, errors.New("email address header must not contain newlines")
+	}
 	var multipartBody bytes.Buffer
 	writer := multipart.NewWriter(&multipartBody)
 	if err := writeEmailPart(writer, "text/plain; charset=utf-8", text); err != nil {
@@ -177,8 +203,8 @@ func multipartAlternativeMessage(
 	}
 
 	var message bytes.Buffer
-	message.WriteString("From: " + from.String() + "\r\n")
-	message.WriteString("To: " + to.String() + "\r\n")
+	message.WriteString("From: " + fromHeader + "\r\n")
+	message.WriteString("To: " + toHeader + "\r\n")
 	message.WriteString("Date: " + now.Format(time.RFC1123Z) + "\r\n")
 	message.WriteString("Subject: " + subject + "\r\n")
 	message.WriteString("MIME-Version: 1.0\r\n")
@@ -305,11 +331,11 @@ func (s SendGridSender) send(ctx context.Context, to string, email message, labe
 	if s.From == "" {
 		return errors.New("email from address is required")
 	}
-	from, err := mail.ParseAddress(s.From)
+	from, err := parseMailbox(s.From)
 	if err != nil {
 		return fmt.Errorf("parse email from address: %w", err)
 	}
-	recipient, err := mail.ParseAddress(to)
+	recipient, err := parseMailbox(to)
 	if err != nil {
 		return fmt.Errorf("parse email recipient: %w", err)
 	}
