@@ -10,12 +10,13 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	webhookconfig "github.com/omnara-ai/omnara/internal/eventwebhook/config"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/storage"
+	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
-	"github.com/omnara-ai/omnara/internal/testutil/storagefixture"
 	"github.com/stretchr/testify/require"
 )
 
@@ -23,10 +24,12 @@ func stepFixture(t *testing.T) (executionFixture, uuid.UUID) {
 	t.Helper()
 	f := migratedExecutionFixture(t)
 	store := storage.NewStore(f.pool)
-	config := storagefixture.SeedAgentConfig(t, t.Context(), store.Models(), store.Execution(), f.org, f.project,
-		"instruction: test\nmodel:\n  provider_config: openai-prod\n  name: test\nevent_webhook:\n  url: https://example.com/events\n  events: [model_output, tool_call_update, tool_result]\n")
-	f.config = config.ID
 	a := f.create(t, uuid.New(), uuid.Nil)
+	_, err := store.Execution().CreateEventWebhook(t.Context(), executionstore.CreateEventWebhookInput{
+		ProjectID: f.project, Scope: executionstore.EventWebhookScope{Type: executionstore.EventWebhookScopeAgent, ID: a},
+		Settings: webhookconfig.Settings{URL: "https://example.com/events", EventTypes: []string{"model_output", "tool_call_update", "tool_result"}},
+	})
+	require.NoError(t, err)
 	u, h := f.handle(t, a)
 	receiveCommand(t, h, "queued", "work")
 	require.NoError(t, u.Commit(t.Context(), "input"))
