@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"path"
-	"slices"
 	"strings"
 	"time"
 
@@ -218,16 +217,31 @@ func wrapSkillContent(
 	}
 	if len(failed) > 0 {
 		b.WriteString("\n\nSkill install failed on one or more machines.\n")
-		if slices.ContainsFunc(failed, func(o skills.BroadcastOutcome) bool {
-			return o.ErrorCode == daemonprotocol.SkillErrorInvalidArchive
-		}) {
-			b.WriteString("Invalid skill archive. Ask the owner to upload a replacement with distinct, portable file paths.\n")
-		} else {
-			b.WriteString("You may retry the skill tool to attempt installation again.\n")
-		}
+		b.WriteString(skillInstallGuidance(failed))
 	}
 	b.WriteString("</skill_content>")
 	return b.String(), nil
+}
+
+func skillInstallGuidance(failed []skills.BroadcastOutcome) string {
+	conflicts := 0
+	for _, outcome := range failed {
+		switch outcome.ErrorCode {
+		case daemonprotocol.SkillErrorInvalidArchive:
+			return "Invalid skill archive. Ask the owner to upload a replacement before installing again.\n"
+		case daemonprotocol.SkillErrorPathConflict:
+			conflicts++
+		}
+	}
+	if conflicts == 0 {
+		return "You may retry the skill tool to attempt installation again.\n"
+	}
+	message := "Archive paths conflict on some filesystems. Ask the owner to rename the conflicting files " +
+		"and upload a replacement.\n"
+	if conflicts < len(failed) {
+		message += "You may retry the skill tool for the other failed machines.\n"
+	}
+	return message
 }
 
 func joinReadyMachineIDs(outcomes []skills.BroadcastOutcome) (string, error) {

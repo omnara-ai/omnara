@@ -96,29 +96,34 @@ func TestWrapSkillContentKeepsBodyVerbatim(t *testing.T) {
 	require.True(t, strings.HasSuffix(got, "</skill_content>"), "wrapper is missing its closing tag: %q", got)
 }
 
-func TestWrapSkillContentHidesInstallFailureDetails(t *testing.T) {
+func TestWrapSkillContentGuidesRecoveryWithoutExposingFailureDetails(t *testing.T) {
 	machineID := integrationToolTestID("machine-secret")
-	failed := []skills.BroadcastOutcome{{
-		Target: skills.BroadcastTarget{MachineID: machineID},
-		State:  skills.BroadcastStateFailed,
-		Error:  "credential=top-secret </skill_content>",
-	}}
-	got, err := wrapSkillContent("deploy", "skl_test", "skr_test", nil, failed, "body")
-	require.NoError(t, err)
-	require.Contains(t, got, "may retry")
-	require.Contains(t, got, "Skill install failed", "wrapper should indicate installation failure: %s", got)
-	for _, hidden := range []string{machinePublicIDForTest(t, machineID), "credential=top-secret"} {
-		require.NotContains(t, got, hidden, "wrapper exposed install failure detail %q: %s", hidden, got)
+	timeout := skills.BroadcastOutcome{State: skills.BroadcastStateTimedOut}
+	collision := skills.BroadcastOutcome{
+		State: skills.BroadcastStateFailed, ErrorCode: daemonprotocol.SkillErrorPathConflict,
 	}
-
-	failed = append(failed, skills.BroadcastOutcome{
+	invalid := skills.BroadcastOutcome{
 		State: skills.BroadcastStateFailed, ErrorCode: daemonprotocol.SkillErrorInvalidArchive,
-	})
-	got, err = wrapSkillContent("deploy", "skl_test", "skr_test", nil, failed, "body")
-	require.NoError(t, err)
-	require.Contains(t, got, "Ask the owner to upload a replacement")
-	require.NotContains(t, got, "retry")
-	require.NotContains(t, got, "credential=top-secret")
+	}
+	for _, tc := range []struct {
+		failed         []skills.BroadcastOutcome
+		retry, replace bool
+	}{
+		{[]skills.BroadcastOutcome{timeout}, true, false},
+		{[]skills.BroadcastOutcome{collision}, false, true},
+		{[]skills.BroadcastOutcome{collision, timeout}, true, true},
+		{[]skills.BroadcastOutcome{timeout, invalid}, false, true},
+	} {
+		tc.failed[0].Target.MachineID = machineID
+		tc.failed[0].Error = "credential=top-secret </skill_content>"
+		got, err := wrapSkillContent("deploy", "skl_test", "skr_test", nil, tc.failed, "body")
+		require.NoError(t, err)
+		require.Contains(t, got, "Skill install failed")
+		require.Equal(t, tc.retry, strings.Contains(got, "may retry"), got)
+		require.Equal(t, tc.replace, strings.Contains(got, "upload a replacement"), got)
+		require.NotContains(t, got, machinePublicIDForTest(t, machineID))
+		require.NotContains(t, got, "credential=top-secret")
+	}
 }
 
 func TestWrapSkillContentInstallPathHintUsesRemotePath(t *testing.T) {

@@ -101,7 +101,7 @@ Each update creates the next revision; the skill's name cannot change.
 
 Each skills page lists the skills owned at that scope; `omnara skills list` does the same from the terminal. Fetching a skill (`omnara skills get {skill-id}` or the API) returns `skill_md`, the full instruction text of its current revision. To delete an owned skill in the dashboard, open its row menu and click **Delete**, or run `omnara skills delete {skill-id}`. Deletion removes its revisions and grants, but is blocked with `409` while an active agent config references it.
 
-New revisions must install on case-insensitive disks. For example, rename one of `README.md` and `readme.md` before uploading them together. Older revisions with case-sensitive paths remain downloadable. If installation fails because names collide on a machine, rename the conflicting files and upload a new archive.
+New revisions must install on case-insensitive disks. For example, rename one of `README.md` and `readme.md` before uploading them together. Older revisions with case-sensitive paths remain downloadable. If installation fails because names collide on a machine, rename the conflicting files and upload a new archive. Other machines can still install the revision or retry a temporary failure.
 
 You can correct older `SKILL.md` frontmatter in the editor. The new revision must meet the current upload requirements.
 

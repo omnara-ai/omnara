@@ -149,7 +149,7 @@ func (m *Manager) install(ctx context.Context, offer daemonprotocol.SkillOffer) 
 	if err := skills.ExtractInto(format, archive, stagingDir); err != nil {
 		_ = os.RemoveAll(stagingDir)
 		if errors.Is(err, skills.ErrPathConflict) {
-			return failReport(offer.RequestID, offer.SkillID, daemonprotocol.SkillErrorInvalidArchive, skills.ErrPathConflict)
+			return failReport(offer.RequestID, offer.SkillID, daemonprotocol.SkillErrorPathConflict, skills.ErrPathConflict)
 		}
 		return failReport(offer.RequestID, offer.SkillID, "extract_failed", err)
 	}

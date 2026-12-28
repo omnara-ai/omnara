@@ -365,7 +365,7 @@ func TestInstallPathCollisionRequiresReplacement(t *testing.T) {
 		report := m.install(t.Context(), daemonprotocol.SkillOffer{
 			SkillID: "skl_test", RevisionID: "skr_test", Digest: digest,
 		})
-		require.Equal(t, daemonprotocol.SkillErrorInvalidArchive, report.ErrorCode, entry)
+		require.Equal(t, daemonprotocol.SkillErrorPathConflict, report.ErrorCode, entry)
 		require.NoDirExists(t, dir)
 	}
 }
