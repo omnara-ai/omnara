@@ -184,7 +184,7 @@ func renderThreadOpening(source string, data map[string]string) (string, error) 
 	}
 	rendered, err := cronschedule.RenderMessage(source, data)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("opening message: %w", err)
 	}
 	if strings.TrimSpace(rendered) == "" || utf8.RuneCountInString(rendered) > maxThreadOpeningCodepoints {
 		return "", fmt.Errorf("rendered opening message must contain 1 to %d codepoints", maxThreadOpeningCodepoints)

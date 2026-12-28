@@ -76,7 +76,8 @@ func RenderMessage(messageTemplate string, data map[string]string) (string, erro
 		placeholder = strings.TrimSpace(placeholder)
 		value, known := data[placeholder]
 		if !closed || !known {
-			return "", fmt.Errorf("invalid message template: unsupported placeholder %.100q", placeholder)
+			line := 1 + strings.Count(messageTemplate[:len(messageTemplate)-len(action)], "\n")
+			return "", fmt.Errorf("invalid message template: unsupported placeholder on line %d", line)
 		}
 		rendered.WriteString(value)
 		rest = after

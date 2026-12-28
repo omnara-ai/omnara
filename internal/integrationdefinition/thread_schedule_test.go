@@ -85,4 +85,6 @@ func TestOpeningMessageBounds(t *testing.T) {
 	require.Error(t, err)
 	_, err = renderThreadOpening("{{.trigger.last_fired_at}}", data)
 	require.Error(t, err)
+	_, err = renderThreadOpening("{{.trigger.missing}}", data)
+	require.ErrorContains(t, err, "opening message: ")
 }

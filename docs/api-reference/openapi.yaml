@@ -17053,7 +17053,8 @@ components:
           type: string
           minLength: 1
         mcp_url:
-          description: URL of the MCP server the tokens were issued for. The tokens are only sent to this exact URL.
+          description: >-
+            URL of the MCP server the tokens were issued for. When set, the access token is only sent to this exact URL.
           type: string
           minLength: 1
         scopes:

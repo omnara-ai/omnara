@@ -773,7 +773,7 @@ func (m Manager) oauthAccessToken(
 	serverKey, endpointURL string,
 	secretPayload secretstore.SecretPayloadRecord,
 ) (string, bool, error) {
-	if mcpURL := secretPayload.Payload[secrets.KeyMCPURL]; mcpURL != "" && mcpURL != endpointURL {
+	if mcpURL := secretPayload.Payload[secrets.KeyMCPURL]; mcpURL != "" && secrets.NormalizeMCPURL(mcpURL) != endpointURL {
 		return "", false, fmt.Errorf(
 			"%w: mcp oauth secret for %q was authorized for a different mcp url",
 			ErrCredential,

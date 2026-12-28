@@ -3,8 +3,6 @@ package httpapi
 import (
 	"context"
 	"errors"
-	"net/url"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -250,7 +248,7 @@ func parseSecretMaterial(
 			AccessToken:         material.AccessToken,
 			AccessTokenLifetime: oauthAccessTokenLifetime(material.AccessTokenExpiresInSeconds, receivedAt),
 			IDToken:             valueOrEmpty(material.IdToken),
-			MCPURL:              normalizedMCPURL(valueOrEmpty(material.McpUrl)),
+			MCPURL:              valueOrEmpty(material.McpUrl),
 			Scopes:              valueOrEmpty(material.Scopes),
 			TokenType:           valueOrEmpty(material.TokenType),
 		}
@@ -290,13 +288,6 @@ func parseSecretMaterial(
 		apiErr := apierror.FromCode(openapi.ErrorCodeInvalidRequest, "unsupported secret material kind")
 		return nil, &apiErr
 	}
-}
-
-func normalizedMCPURL(raw string) string {
-	if parsed, err := url.Parse(strings.TrimSpace(raw)); err == nil && parsed.Host != "" {
-		return parsed.String()
-	}
-	return raw
 }
 
 func valueOrEmpty(value *string) string {

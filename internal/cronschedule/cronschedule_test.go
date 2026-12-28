@@ -147,9 +147,9 @@ func TestValidateMessageTemplateRejectsUnsupportedPlaceholders(t *testing.T) {
 	}
 	require.Error(t, ValidateMessageTemplate("\xc3{{.trigger.last_fired_at}}\xa9"),
 		"text must be valid before empty placeholders join it")
-	err := ValidateMessageTemplate("{{" + strings.Repeat("a", MaxMessageTemplateBytes-2))
-	require.ErrorContains(t, err, "unsupported placeholder")
-	require.Less(t, len(err.Error()), 200, "rejected placeholders must not be echoed in full")
+	err := ValidateMessageTemplate("{{.trigger.name}}\n{{printf \"Prepare the report for %s\" .trigger.name}}")
+	require.EqualError(t, err, "invalid message template: unsupported placeholder on line 2",
+		"message text must stay out of the error")
 }
 
 func TestRenderMessageRejectsDatabaseUnsafeOutput(t *testing.T) {

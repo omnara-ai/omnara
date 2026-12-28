@@ -102,6 +102,7 @@ func TestListMCPServerToolsUsesProjectSecretForOAuthAuth(t *testing.T) {
 		`{"owner":{"kind":"project","project_id":"`+project.ProjectID+`"},"name":"mcp-oauth","material":{"kind":"oauth_token_set","access_token":"oauth-access","mcp_url":"`+upstream.URL+`/mcp "}}`,
 		"", http.StatusCreated, authHeaders(project.AdminToken))
 	secretID := testutil.RequireType[string](t, secret["id"])
+	require.Equal(t, upstream.URL+"/mcp", testutil.RequireType[map[string]any](t, secret["metadata"])["mcp_url"])
 
 	response := requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/mcp-servers/tools",
 		`{"url":"`+upstream.URL+`/mcp","auth":{"type":"oauth","secret_id":"`+secretID+`"}}`, "", http.StatusOK,

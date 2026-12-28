@@ -4275,7 +4275,7 @@ export type OAuthTokenSetSecretMaterial = {
      */
     id_token?: string;
     /**
-     * URL of the MCP server the tokens were issued for. The tokens are only sent to this exact URL.
+     * URL of the MCP server the tokens were issued for. When set, the access token is only sent to this exact URL.
      */
     mcp_url?: string;
     /**
