@@ -145,3 +145,7 @@ func (c *budgetPrepareClient) Prepare(_ context.Context, input PrepareInput) (Pr
 	body, err := json.Marshal(input.Policy)
 	return PreparedRequest{Body: body, InputTokenEstimate: c.estimate}, err
 }
+
+func (c *budgetPrepareClient) Project(ctx context.Context, input PrepareInput) (PreparedRequest, error) {
+	return c.Prepare(ctx, input)
+}

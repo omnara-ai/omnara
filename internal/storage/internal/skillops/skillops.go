@@ -10,6 +10,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/blobstore"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
+	log "github.com/omnara-ai/omnara/observability/wideevent"
 )
 
 var (
@@ -101,21 +102,36 @@ func ListArchiveRefs(
 	return refs, nil
 }
 
-// Purge best-effort deletes archives after a successful database commit. The
-// soft-deleted revision rows retain their metadata and instructions.
+// Purge best-effort deletes archives. The soft-deleted revision rows retain
+// their metadata and instructions.
 func Purge(ctx context.Context, blobs blobstore.Store, archives []ArchiveRef) {
 	if blobs == nil {
 		return
 	}
+	var firstErr error
+	var failed int
 	for _, archive := range archives {
-		publicSkillID, err := publicid.Encode(publicid.KindSkill, archive.SkillID)
-		if err != nil {
-			continue
+		if err := archive.delete(ctx, blobs); err != nil {
+			failed++
+			if firstErr == nil {
+				firstErr = err
+			}
 		}
-		publicRevisionID, err := publicid.Encode(publicid.KindSkillRevision, archive.RevisionID)
-		if err != nil {
-			continue
-		}
-		_ = blobs.DeleteBlob(ctx, ArchiveKey(publicSkillID, publicRevisionID))
 	}
+	if firstErr != nil {
+		log.LoggerFromContext(ctx).WarnContext(ctx, "skill archive cleanup incomplete",
+			"archives", len(archives), "unconfirmed", failed, "error", firstErr)
+	}
+}
+
+func (a ArchiveRef) delete(ctx context.Context, blobs blobstore.Store) error {
+	skillID, err := publicid.Encode(publicid.KindSkill, a.SkillID)
+	if err != nil {
+		return err
+	}
+	revisionID, err := publicid.Encode(publicid.KindSkillRevision, a.RevisionID)
+	if err != nil {
+		return err
+	}
+	return blobs.DeleteBlob(ctx, ArchiveKey(skillID, revisionID))
 }

@@ -2363,3 +2363,11 @@ func (c drainingModelClient) Respond(ctx context.Context, request model.Request)
 		return model.Response{}, ctx.Err()
 	}
 }
+
+func (c fixedModelClient) Project(ctx context.Context, input model.PrepareInput) (model.PreparedRequest, error) {
+	return c.Prepare(ctx, input)
+}
+
+func (c *sequenceModelClient) Project(ctx context.Context, input model.PrepareInput) (model.PreparedRequest, error) {
+	return c.Prepare(ctx, input)
+}

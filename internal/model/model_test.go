@@ -44,7 +44,7 @@ func TestPrepareForSendIgnoresProviderNeutralBundleSize(t *testing.T) {
 	})
 	require.NoError(t, err, "prepare small provider request from large neutral bundle")
 	require.Equal(t, string(body), string(prepared.Body), "prepared request / estimate = %s", prepared.Body)
-	require.Equal(t, modelcontext.EstimatePreparedRequest(body, nil), prepared.InputTokenEstimate,
+	require.Equal(t, modelcontext.EstimateSerializedTextTokens(body), prepared.InputTokenEstimate,
 		"prepared request / estimate = %s", prepared.Body)
 }
 
@@ -89,14 +89,21 @@ func TestPrepareForSendAssessesSerializedRequestEstimate(t *testing.T) {
 	}
 }
 
-func TestPrepareForSendRejectsEmptyProviderRequest(t *testing.T) {
-	bundle := modelcontext.Bundle{}
-	_, err := PrepareForSend(context.Background(), prepareForSendClient{},
-		PrepareForSendInput{Context: bundle, ErrorSource: "test_api"})
-	var providerErr ProviderError
-	require.ErrorAs(t, err, &providerErr, "empty prepared request")
-	require.Equal(t, ErrorKindInvalidRequest, providerErr.Kind, "empty prepared request")
-	require.Equal(t, "empty_prepared_request", providerErr.Code, "empty prepared request")
+func TestPrepareForSendRejectsInvalidProviderRequest(t *testing.T) {
+	for _, tc := range []struct{ body, code string }{
+		{"", "empty_prepared_request"},
+		{"null", "invalid_prepared_request"},
+		{"[]", "invalid_prepared_request"},
+		{"{}{}", "invalid_prepared_request"},
+		{`{"x":1,"x":2}`, "invalid_prepared_request"},
+	} {
+		client := prepareForSendClient{prepared: PreparedRequest{Body: json.RawMessage(tc.body)}}
+		_, err := PrepareForSend(t.Context(), client, PrepareForSendInput{ErrorSource: "test_api"})
+		var providerErr ProviderError
+		require.ErrorAs(t, err, &providerErr, "body %q", tc.body)
+		require.Equal(t, ErrorKindInvalidRequest, providerErr.Kind)
+		require.Equal(t, tc.code, providerErr.Code)
+	}
 }
 
 func TestPrepareForSendValidatesOutputLimitsBeforePreparation(t *testing.T) {
@@ -553,4 +560,12 @@ func (replayIdentityClient) Prepare(context.Context, PrepareInput) (PreparedRequ
 }
 func (replayIdentityClient) Respond(context.Context, Request) (Response, error) {
 	return Response{}, nil
+}
+
+func (c prepareForSendClient) Project(ctx context.Context, input PrepareInput) (PreparedRequest, error) {
+	return c.Prepare(ctx, input)
+}
+
+func (c replayIdentityClient) Project(ctx context.Context, input PrepareInput) (PreparedRequest, error) {
+	return c.Prepare(ctx, input)
 }
