@@ -14,7 +14,7 @@
   "dependencies": {
     "@hono/node-server": "^2.1.13",
     "@omnara/sdk": "^0.1.66",
-    "hono": "^5.0.3"
+    "hono": "^5.0.4"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
