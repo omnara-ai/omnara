@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/json/jsontext"
+	"errors"
 	"math"
 
 	"github.com/google/uuid"
@@ -97,15 +98,19 @@ func applyRequestInputMeasurement(
 	prepared.UsesProviderInputUsage = true
 }
 
-func RequestInputFingerprint(body json.RawMessage, endpoint string) string {
+func RequestInputFingerprint(body json.RawMessage, endpoint string) (string, error) {
 	canonical, err := jsontext.AppendFormat(make([]byte, 0, len(body)), body,
 		jsontext.ReorderRawObjects(true), jsontext.EscapeForHTML(true), jsontext.EscapeForJS(true))
-	if err != nil || len(canonical) == 0 || canonical[0] != '{' {
-		return ""
+	if err != nil {
+		return "", err
 	}
 	d := jsontext.NewDecoder(bytes.NewBuffer(canonical))
-	if _, err := d.ReadToken(); err != nil {
-		return ""
+	startObject, err := d.ReadToken()
+	if err != nil {
+		return "", err
+	}
+	if startObject.Kind() != '{' {
+		return "", errors.New("model request must be a JSON object")
 	}
 	digest := sha256.New()
 	digest.Write([]byte("model-input-v2\x00"))
@@ -116,11 +121,11 @@ func RequestInputFingerprint(body json.RawMessage, endpoint string) string {
 		start := d.InputOffset()
 		key, err := d.ReadToken()
 		if err != nil {
-			return ""
+			return "", err
 		}
 		name := key.String()
 		if err := d.SkipValue(); err != nil {
-			return ""
+			return "", err
 		}
 		switch name {
 		case "max_tokens", "max_output_tokens", "max_completion_tokens":
@@ -134,5 +139,5 @@ func RequestInputFingerprint(body json.RawMessage, endpoint string) string {
 		digest.Write(bytes.TrimPrefix(field, []byte{','}))
 	}
 	digest.Write([]byte{'}'})
-	return hex.EncodeToString(digest.Sum(nil))
+	return hex.EncodeToString(digest.Sum(nil)), nil
 }

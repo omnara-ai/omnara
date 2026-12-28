@@ -89,14 +89,21 @@ func TestPrepareForSendAssessesSerializedRequestEstimate(t *testing.T) {
 	}
 }
 
-func TestPrepareForSendRejectsEmptyProviderRequest(t *testing.T) {
-	bundle := modelcontext.Bundle{}
-	_, err := PrepareForSend(context.Background(), prepareForSendClient{},
-		PrepareForSendInput{Context: bundle, ErrorSource: "test_api"})
-	var providerErr ProviderError
-	require.ErrorAs(t, err, &providerErr, "empty prepared request")
-	require.Equal(t, ErrorKindInvalidRequest, providerErr.Kind, "empty prepared request")
-	require.Equal(t, "empty_prepared_request", providerErr.Code, "empty prepared request")
+func TestPrepareForSendRejectsInvalidProviderRequest(t *testing.T) {
+	for _, tc := range []struct{ body, code string }{
+		{"", "empty_prepared_request"},
+		{"null", "invalid_prepared_request"},
+		{"[]", "invalid_prepared_request"},
+		{"{}{}", "invalid_prepared_request"},
+		{`{"x":1,"x":2}`, "invalid_prepared_request"},
+	} {
+		client := prepareForSendClient{prepared: PreparedRequest{Body: json.RawMessage(tc.body)}}
+		_, err := PrepareForSend(t.Context(), client, PrepareForSendInput{ErrorSource: "test_api"})
+		var providerErr ProviderError
+		require.ErrorAs(t, err, &providerErr, "body %q", tc.body)
+		require.Equal(t, ErrorKindInvalidRequest, providerErr.Kind)
+		require.Equal(t, tc.code, providerErr.Code)
+	}
 }
 
 func TestPrepareForSendValidatesOutputLimitsBeforePreparation(t *testing.T) {

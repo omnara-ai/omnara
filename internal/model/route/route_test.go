@@ -134,7 +134,7 @@ func TestClientPrepareDelegatesToProtocol(t *testing.T) {
 		"prepared provider body must not include auth material: %s", prepared.Body)
 }
 
-func TestClientPrepareValidatesRouteWithoutProviderIO(t *testing.T) {
+func TestClientValidatesRequestsBeforeProviderIO(t *testing.T) {
 	roundTrips := 0
 	client := Client{
 		ProviderModelSlug: "m",
@@ -146,9 +146,14 @@ func TestClientPrepareValidatesRouteWithoutProviderIO(t *testing.T) {
 		})}},
 		Protocol: &fakeProtocol{buildBody: json.RawMessage(`{"input":"prepared"}`)},
 	}
-	_, err := client.Prepare(context.Background(), model.PrepareInput{})
+	_, err := client.Prepare(t.Context(), model.PrepareInput{})
 	require.NoError(t, err, "prepare")
-	require.Equal(t, 0, roundTrips, "prepare performed")
+	require.Zero(t, roundTrips, "preparation reached the provider")
+
+	_, err = client.RespondStream(t.Context(), model.Request{ProviderRequest: json.RawMessage(`{"input":`)})
+	require.ErrorAs(t, err, &SetupError{})
+	require.ErrorContains(t, err, "not valid JSON")
+	require.Zero(t, roundTrips, "malformed request reached the provider")
 }
 
 func TestClientPrepareRejectsDeterministicRouteErrors(t *testing.T) {
@@ -163,7 +168,7 @@ func TestClientPrepareRejectsDeterministicRouteErrors(t *testing.T) {
 		{
 			name:     "endpoint",
 			endpoint: StaticEndpoint{BaseURL: "api.example.test"},
-			want:     "endpoint URL",
+			want:     "model endpoint URL must use http or https: api.example.test",
 			wantKind: model.ErrorKindInvalidRequest,
 		},
 		{
@@ -177,14 +182,21 @@ func TestClientPrepareRejectsDeterministicRouteErrors(t *testing.T) {
 			name:     "header value",
 			endpoint: StaticEndpoint{BaseURL: "https://example.test"},
 			auth:     Headers{"X-Test": "bad\nvalue"},
-			want:     "invalid value",
+			want:     `invalid value for model route header "X-Test"`,
 			wantKind: model.ErrorKindInvalidRequest,
 		},
 		{
 			name:     "request body",
 			endpoint: StaticEndpoint{BaseURL: "https://example.test"},
 			body:     json.RawMessage(`{"input":`),
-			want:     "invalid JSON request",
+			want:     "model protocol built an invalid JSON request",
+			wantKind: model.ErrorKindInvalidRequest,
+		},
+		{
+			name:     "duplicate request field",
+			endpoint: StaticEndpoint{BaseURL: "https://example.test"},
+			body:     json.RawMessage(`{"input":{"text":"first","text":"second"}}`),
+			want:     "model protocol built an invalid JSON request",
 			wantKind: model.ErrorKindInvalidRequest,
 		},
 	}
@@ -195,14 +207,13 @@ func TestClientPrepareRejectsDeterministicRouteErrors(t *testing.T) {
 				body = json.RawMessage(`{"input":"x"}`)
 			}
 			client := Client{Endpoint: tt.endpoint, Auth: tt.auth, Protocol: &fakeProtocol{buildBody: body}}
-			_, err := client.Prepare(context.Background(), model.PrepareInput{})
-			require.Error(t, err, "prepare error")
-			require.Contains(t, err.Error(), tt.want, "prepare error")
-			var setupErr SetupError
-			require.ErrorAs(t, err, &setupErr, "prepare error = %T, want SetupError", err)
+			_, err := client.Prepare(t.Context(), model.PrepareInput{})
+			require.ErrorAs(t, err, &SetupError{})
 			providerErr, ok := model.ClassifyError(err)
-			require.True(t, ok, "setup error classification = %+v", providerErr)
-			require.Equal(t, tt.wantKind, providerErr.Kind, "setup error classification = %+v", providerErr)
+			require.True(t, ok)
+			require.Equal(t, tt.wantKind, providerErr.Kind)
+			require.Equal(t, tt.want, providerErr.Message)
+			require.NotNil(t, providerErr.Cause)
 			require.False(t, model.IsAmbiguousProviderOutcome(err), "preflight error is ambiguous: %v", err)
 		})
 	}

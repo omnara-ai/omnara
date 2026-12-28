@@ -261,8 +261,7 @@ func PrepareForSend(
 			if err != nil {
 				return PreparedRequest{}, err
 			}
-			if measured.UsesProviderInputUsage && measured.InputFingerprint != "" &&
-				measured.InputFingerprint == prepared.InputFingerprint {
+			if measured.UsesProviderInputUsage && measured.InputFingerprint == prepared.InputFingerprint {
 				prepared.InputTokenEstimate = measured.InputTokenEstimate
 				prepared.UsesProviderInputUsage = true
 			} else {
@@ -289,7 +288,13 @@ func prepareRequest(ctx context.Context, client Client, input PrepareInput, sour
 		}
 	}
 	if prepared.InputFingerprint == "" {
-		prepared.InputFingerprint = RequestInputFingerprint(prepared.Body, "")
+		prepared.InputFingerprint, err = RequestInputFingerprint(prepared.Body, "")
+		if err != nil {
+			return PreparedRequest{}, ProviderError{
+				Kind: ErrorKindInvalidRequest, Source: source, Code: "invalid_prepared_request",
+				Message: "The configured model produced an invalid provider request.", Cause: err,
+			}
+		}
 	}
 	if prepared.InputTokenEstimate <= 0 {
 		prepared.InputTokenEstimate = modelcontext.EstimateSerializedTextTokens(prepared.Body)

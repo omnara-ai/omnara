@@ -264,11 +264,15 @@ func (t HTTPTransport) errorResponseByteLimit() int64 {
 }
 
 type SetupError struct {
-	Kind model.ErrorKind
-	Err  error
+	Kind    model.ErrorKind
+	Message string
+	Err     error
 }
 
 func (e SetupError) Error() string {
+	if e.Message != "" {
+		return e.Message
+	}
 	if e.Err == nil {
 		return "model route setup failed"
 	}
@@ -291,17 +295,6 @@ func (e SetupError) ProviderErrorClassification() model.ProviderError {
 	}
 }
 
-func (t HTTPTransport) validateRequest(
-	ctx context.Context,
-	endpoint string,
-	body json.RawMessage,
-	auth Auth,
-	streamMediaType string,
-) error {
-	_, err := t.newRequest(ctx, endpoint, body, auth, streamMediaType)
-	return err
-}
-
 func (t HTTPTransport) newRequest(
 	ctx context.Context,
 	endpoint string,
@@ -309,9 +302,6 @@ func (t HTTPTransport) newRequest(
 	auth Auth,
 	streamMediaType string,
 ) (*http.Request, error) {
-	if !json.Valid(body) {
-		return nil, SetupError{Err: errors.New("model provider request body is not valid JSON")}
-	}
 	method := t.Method
 	if method == "" {
 		method = http.MethodPost
@@ -436,8 +426,12 @@ func (c Client) Project(ctx context.Context, input model.PrepareInput) (model.Pr
 		return model.PreparedRequest{}, SetupError{Err: err}
 	}
 	body, estimate, err := modelcontext.MarshalRequest(payload)
+	var fingerprint string
+	if err == nil {
+		fingerprint, err = model.RequestInputFingerprint(body, endpoint)
+	}
 	if err != nil {
-		return model.PreparedRequest{}, SetupError{Err: fmt.Errorf("model protocol built an invalid JSON request: %w", err)}
+		return model.PreparedRequest{}, SetupError{Message: "model protocol built an invalid JSON request", Err: err}
 	}
 	if streamProtocol, ok := c.Protocol.(StreamProtocol); ok {
 		streamMediaType := streamProtocol.StreamAccept()
@@ -447,7 +441,7 @@ func (c Client) Project(ctx context.Context, input model.PrepareInput) (model.Pr
 	}
 	return model.PreparedRequest{
 		Body: body, InputTokenEstimate: estimate, RenderedMedia: input.Context.RenderedMedia,
-		InputFingerprint: model.RequestInputFingerprint(body, endpoint),
+		InputFingerprint: fingerprint,
 	}, nil
 }
 
@@ -458,7 +452,7 @@ func (c Client) validateWithCredentials(
 	streamMediaType string,
 ) error {
 	auths := CredentialAuths(c.Auth, c.Credentials)
-	err := c.Transport.validateRequest(ctx, endpoint, body, auths[0], streamMediaType)
+	_, err := c.Transport.newRequest(ctx, endpoint, body, auths[0], streamMediaType)
 	if !credentialUnavailable(err) {
 		return err
 	}
@@ -466,7 +460,7 @@ func (c Client) validateWithCredentials(
 		if ctx.Err() != nil {
 			break
 		}
-		if c.Transport.validateRequest(ctx, endpoint, body, auth, streamMediaType) == nil {
+		if _, authErr := c.Transport.newRequest(ctx, endpoint, body, auth, streamMediaType); authErr == nil {
 			return nil
 		}
 	}
