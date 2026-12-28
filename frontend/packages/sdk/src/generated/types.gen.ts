@@ -1666,7 +1666,7 @@ export type Skill = {
     description: string;
     skill_md?: string;
     /**
-     * Returned when fetching a single skill whose archive fails validation. The stored SKILL.md remains readable, but files are omitted. Upload a replacement archive before editing SKILL.md or installing the files.
+     * Returned when a stored archive fails layout or extraction safety checks. The stored SKILL.md remains readable, but files are omitted. Upload a replacement archive before editing SKILL.md or installing the files.
      */
     archive_error?: string;
     /**

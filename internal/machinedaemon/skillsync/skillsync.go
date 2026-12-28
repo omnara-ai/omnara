@@ -148,6 +148,9 @@ func (m *Manager) install(ctx context.Context, offer daemonprotocol.SkillOffer) 
 	_ = os.RemoveAll(stagingDir)
 	if err := skills.ExtractInto(format, archive, stagingDir); err != nil {
 		_ = os.RemoveAll(stagingDir)
+		if errors.Is(err, skills.ErrPathConflict) {
+			return failReport(offer.RequestID, offer.SkillID, daemonprotocol.SkillErrorInvalidArchive, skills.ErrPathConflict)
+		}
 		return failReport(offer.RequestID, offer.SkillID, "extract_failed", err)
 	}
 	// Drop the marker before touching the install dir so an interrupted swap

@@ -17,8 +17,11 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"unicode/utf8"
 
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 	"gopkg.in/yaml.v3"
 )
 
@@ -123,31 +126,58 @@ const (
 	FormatTarGz ArchiveFormat = "tar.gz"
 )
 
+type ArchiveLayout struct {
+	Format  ArchiveFormat
+	RootDir string
+	SkillMd string
+	Files   []FileEntry
+}
+
 type Metadata struct {
-	Format      ArchiveFormat
+	ArchiveLayout
 	Name        string
 	Description string
-	SkillMd     string
-	RootDir     string
-	Files       []FileEntry
 }
 
 func ExtractMetadata(raw []byte) (Metadata, error) {
-	if len(raw) == 0 {
-		return Metadata{}, errors.New("skill archive is empty")
-	}
-	if len(raw) > MaxArchiveBytes {
-		return Metadata{}, fmt.Errorf("skill archive exceeds %d bytes", MaxArchiveBytes)
-	}
-	format, ok := DetectFormat(raw)
-	if !ok {
-		return Metadata{}, errors.New("archive must be .zip or .tar.gz")
-	}
-	entries, err := readEntries(format, raw)
+	layout, err := inspectArchive(raw, true)
 	if err != nil {
 		return Metadata{}, err
 	}
-	return validateAndExtract(format, entries)
+	name, description, err := parseSkillMdFrontmatter(layout.SkillMd)
+	if err != nil {
+		return Metadata{}, err
+	}
+	if name != layout.RootDir {
+		return Metadata{}, fmt.Errorf(
+			"SKILL.md frontmatter `name` %q must match the archive's top-level directory %q",
+			name, layout.RootDir,
+		)
+	}
+	return Metadata{ArchiveLayout: layout, Name: name, Description: description}, nil
+}
+
+// InspectStoredArchive enforces safe extraction independently of new upload requirements.
+func InspectStoredArchive(raw []byte) (ArchiveLayout, error) {
+	return inspectArchive(raw, false)
+}
+
+func inspectArchive(raw []byte, requirePortablePaths bool) (ArchiveLayout, error) {
+	if len(raw) == 0 {
+		return ArchiveLayout{}, errors.New("skill archive is empty")
+	}
+	if len(raw) > MaxArchiveBytes {
+		return ArchiveLayout{}, fmt.Errorf("skill archive exceeds %d bytes", MaxArchiveBytes)
+	}
+	format, ok := DetectFormat(raw)
+	if !ok {
+		return ArchiveLayout{}, errors.New("archive must be .zip or .tar.gz")
+	}
+	entries, err := readEntries(format, raw)
+	if err != nil {
+		return ArchiveLayout{}, err
+	}
+	return validateLayout(format, entries, requirePortablePaths)
 }
 
 func DetectFormat(raw []byte) (ArchiveFormat, bool) {
@@ -172,6 +202,8 @@ func VerifyDigest(content []byte, expected string) error {
 	return nil
 }
 
+var ErrPathConflict = errors.New("skill archive paths conflict on this filesystem")
+
 // ExtractInto unpacks the archive into dst.
 func ExtractInto(format ArchiveFormat, raw []byte, dst string) error {
 	if err := os.RemoveAll(dst); err != nil {
@@ -187,12 +219,16 @@ func ExtractInto(format ArchiveFormat, raw []byte, dst string) error {
 	defer func() { _ = destination.Close() }()
 	switch format {
 	case FormatZip:
-		return extractZip(raw, destination)
+		err = extractZip(raw, destination)
 	case FormatTarGz:
-		return extractTarGz(raw, destination)
+		err = extractTarGz(raw, destination)
 	default:
 		return fmt.Errorf("unsupported skill archive format %q", format)
 	}
+	if errors.Is(err, os.ErrExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.EISDIR) {
+		return fmt.Errorf("%w: %w", ErrPathConflict, err)
+	}
+	return err
 }
 
 type FileEntry struct {
@@ -477,13 +513,12 @@ func isMacOSMetadata(cleaned string) bool {
 	return last == ".DS_Store" || strings.HasPrefix(last, "._")
 }
 
-func validateAndExtract(format ArchiveFormat, entries []archiveEntry) (Metadata, error) {
+func validateLayout(format ArchiveFormat, entries []archiveEntry, requirePortablePaths bool) (ArchiveLayout, error) {
 	if len(entries) == 0 {
-		return Metadata{}, errors.New("skill archive is empty")
+		return ArchiveLayout{}, errors.New("skill archive is empty")
 	}
 	budget := newExtractionBudget()
 	files := make([]FileEntry, 0, len(entries))
-	paths := make([]string, 0, len(entries))
 	var (
 		rootDir    string
 		skillMd    string
@@ -491,86 +526,107 @@ func validateAndExtract(format ArchiveFormat, entries []archiveEntry) (Metadata,
 	)
 	for _, entry := range entries {
 		if err := budget.accountEntry(entry.Path); err != nil {
-			return Metadata{}, err
+			return ArchiveLayout{}, err
 		}
 		if entry.IsLink {
-			return Metadata{}, fmt.Errorf("skill archive entry %q is a symlink; symlinks are not allowed", entry.Path)
+			return ArchiveLayout{}, fmt.Errorf("skill archive entry %q is a symlink; symlinks are not allowed", entry.Path)
 		}
-		segments := strings.Split(entry.Path, "/")
-		if len(segments) == 0 || segments[0] == "" {
-			return Metadata{}, fmt.Errorf("skill archive entry %q has no top-level directory", entry.Path)
+		top, rel, _ := strings.Cut(entry.Path, "/")
+		if top == "" {
+			return ArchiveLayout{}, fmt.Errorf("skill archive entry %q has no top-level directory", entry.Path)
 		}
 		if rootDir == "" {
-			rootDir = segments[0]
-		} else if segments[0] != rootDir {
-			return Metadata{}, fmt.Errorf(
+			rootDir = top
+		} else if top != rootDir {
+			return ArchiveLayout{}, fmt.Errorf(
 				"skill archive must contain exactly one top-level directory; got %q and %q",
 				rootDir,
-				segments[0],
+				top,
 			)
 		}
 		if entry.IsDir {
-			paths = append(paths, entry.Path+"/")
 			continue
 		}
-		if len(segments) < 2 {
-			return Metadata{}, fmt.Errorf("skill archive file %q must be inside the top-level directory", entry.Path)
+		if rel == "" {
+			return ArchiveLayout{}, fmt.Errorf("skill archive file %q must be inside the top-level directory", entry.Path)
 		}
-		paths = append(paths, entry.Path)
-		files = append(files, FileEntry{Path: entry.Path[len(rootDir)+1:], Size: entry.Size})
+		files = append(files, FileEntry{Path: rel, Size: entry.Size})
 		if err := budget.accountFileSize(entry.Path, entry.Size); err != nil {
-			return Metadata{}, err
+			return ArchiveLayout{}, err
 		}
-		if len(segments) == 2 && strings.EqualFold(segments[1], "SKILL.md") {
+		if strings.EqualFold(rel, "SKILL.md") {
 			if hasSkillMd {
-				return Metadata{}, errors.New("skill archive contains multiple SKILL.md files")
+				return ArchiveLayout{}, errors.New("skill archive contains multiple SKILL.md files")
 			}
 			if len(entry.Content) > MaxSkillMdBytes {
-				return Metadata{}, fmt.Errorf("SKILL.md exceeds %d bytes", MaxSkillMdBytes)
+				return ArchiveLayout{}, fmt.Errorf("SKILL.md exceeds %d bytes", MaxSkillMdBytes)
 			}
 			skillMd = string(entry.Content)
 			hasSkillMd = true
 		}
 	}
-	slices.Sort(paths)
-	for i, name := range paths {
-		if strings.HasSuffix(name, "/") {
-			continue
-		}
-		if i > 0 && paths[i-1] == name {
-			return Metadata{}, fmt.Errorf("skill archive contains duplicate file %q", name)
-		}
-		prefix := name + "/"
-		if j, _ := slices.BinarySearch(paths, prefix); j < len(paths) && strings.HasPrefix(paths[j], prefix) {
-			return Metadata{}, fmt.Errorf("skill archive uses %q as both a file and a directory", name)
-		}
+	if err := validateArchivePaths(entries, requirePortablePaths); err != nil {
+		return ArchiveLayout{}, err
 	}
 	slices.SortFunc(files, func(a, b FileEntry) int { return strings.Compare(a.Path, b.Path) })
-	if rootDir == "" {
-		return Metadata{}, errors.New("skill archive has no top-level directory")
-	}
 	if !hasSkillMd {
-		return Metadata{}, errors.New("skill archive is missing SKILL.md at the top-level directory")
+		return ArchiveLayout{}, errors.New("skill archive is missing SKILL.md at the top-level directory")
 	}
-	name, description, err := parseSkillMdFrontmatter(skillMd)
-	if err != nil {
-		return Metadata{}, err
+	return ArchiveLayout{Format: format, RootDir: rootDir, SkillMd: skillMd, Files: files}, nil
+}
+
+func validateArchivePaths(entries []archiveEntry, portable bool) error {
+	type path struct {
+		parent int
+		rest   string
+		isDir  bool
 	}
-	if name != rootDir {
-		return Metadata{}, fmt.Errorf(
-			"SKILL.md frontmatter `name` %q must match the archive's top-level directory %q",
-			name,
-			rootDir,
-		)
+	type key struct {
+		parent int
+		name   string
 	}
-	return Metadata{
-		Format:      format,
-		Name:        name,
-		Description: description,
-		SkillMd:     skillMd,
-		RootDir:     rootDir,
-		Files:       files,
-	}, nil
+	type node struct {
+		id    int
+		name  string
+		isDir bool
+	}
+
+	// Check one level at a time so implicit directories cannot multiply the entry budget.
+	paths := make([]path, len(entries))
+	for i, entry := range entries {
+		paths[i] = path{rest: entry.Path, isDir: entry.IsDir}
+	}
+	seen := make(map[key]node, len(paths))
+	fold := cases.Fold()
+	for len(paths) > 1 {
+		clear(seen)
+		next := paths[:0]
+		for _, p := range paths {
+			name, tail, more := strings.Cut(p.rest, "/")
+			k := key{parent: p.parent, name: name}
+			if portable {
+				k.name = fold.String(norm.NFC.String(name))
+			}
+			isDir := more || p.isDir
+			current, found := seen[k]
+			switch {
+			case !found:
+				current = node{id: len(seen) + 1, name: name, isDir: isDir}
+				seen[k] = current
+			case current.name != name:
+				return fmt.Errorf("skill archive names %q and %q conflict on case-insensitive filesystems", current.name, name)
+			case current.isDir != isDir:
+				return fmt.Errorf("skill archive uses %q as both a file and a directory", name)
+			case !isDir:
+				return fmt.Errorf("skill archive contains duplicate file %q", name)
+			}
+			if more {
+				next = append(next, path{parent: current.id, rest: tail, isDir: p.isDir})
+			}
+		}
+		paths = next
+	}
+	return nil
 }
 
 func parseSkillMdFrontmatter(body string) (string, string, error) {

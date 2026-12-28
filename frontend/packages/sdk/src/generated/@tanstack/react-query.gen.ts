@@ -1660,7 +1660,7 @@ export const listSkillsInfiniteOptions = (options: Options<ListSkillsData>): Omi
 /**
  * Create skill
  *
- * Uploads a skill archive. If a skill with the archive's name already exists for the requested owner, the upload becomes the skill's next revision. The owner is immutable after creation.
+ * Uploads a skill archive. If a skill with the archive's name already exists for the requested owner, the upload becomes the skill's next revision. The owner is immutable after creation. Uploaded paths must be unique even after Unicode normalization and case folding.
  */
 export const createSkillMutation = (options?: Partial<Options<CreateSkillData>>): UseMutationOptions<CreateSkillResponse, CreateSkillError, Options<CreateSkillData>> => {
     const mutationOptions: UseMutationOptions<CreateSkillResponse, CreateSkillError, Options<CreateSkillData>> = {
@@ -1718,7 +1718,7 @@ export const getSkillOptions = (options: Options<GetSkillData>): UnusedSkipToken
 /**
  * Update skill by uploading a new revision
  *
- * Creates the skill's next revision from either a replacement archive or replacement SKILL.md content (which keeps every other file from the current revision). The SKILL.md frontmatter `name` must match the skill's existing name. If the current archive fails validation, editing SKILL.md alone returns 409. Upload a replacement archive.
+ * Creates the skill's next revision from either a replacement archive or replacement SKILL.md content (which keeps every other file from the current revision). The SKILL.md frontmatter `name` must match the skill's existing name. New revisions require paths that are distinct after Unicode normalization and case folding. An unsafe archive layout requires a replacement archive (409 on an instruction-only edit). Older frontmatter can be corrected by editing SKILL.md alone.
  */
 export const updateSkillMutation = (options?: Partial<Options<UpdateSkillData>>): UseMutationOptions<UpdateSkillResponse, UpdateSkillError, Options<UpdateSkillData>> => {
     const mutationOptions: UseMutationOptions<UpdateSkillResponse, UpdateSkillError, Options<UpdateSkillData>> = {

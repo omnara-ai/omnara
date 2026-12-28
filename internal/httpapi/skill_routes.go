@@ -347,11 +347,11 @@ func (s strictOpenAPIServer) UpdateSkill(
 		if loadErr != nil {
 			return nil, skillAPIError(ctx, loadErr)
 		}
-		meta, err := skills.ExtractMetadata(current)
+		layout, err := skills.InspectStoredArchive(current)
 		if err != nil {
 			return nil, apierror.FromCode(openapi.ErrorCodeConflict, invalidSkillArchive)
 		}
-		archive, err = skills.ReplaceSkillMd(meta.Format, current, upload.skillMd)
+		archive, err = skills.ReplaceSkillMd(layout.Format, current, upload.skillMd)
 		if err != nil {
 			return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, err.Error())
 		}
@@ -609,12 +609,12 @@ func (s strictOpenAPIServer) GetSkill(
 	if err != nil {
 		return nil, skillAPIError(ctx, err)
 	}
-	meta, err := skills.ExtractMetadata(archive)
+	layout, err := skills.InspectStoredArchive(archive)
 	if err != nil {
 		message := invalidSkillArchive
 		response.ArchiveError = &message
 	} else {
-		response.Files = skillFiles(meta.Files)
+		response.Files = skillFiles(layout.Files)
 	}
 	return openapi.GetSkill200JSONResponse(response), nil
 }
@@ -854,7 +854,7 @@ func (s strictOpenAPIServer) GetDaemonSkillArchive(
 	if err != nil {
 		return nil, skillAPIError(ctx, err)
 	}
-	if _, err := skills.ExtractMetadata(content); err != nil {
+	if _, err := skills.InspectStoredArchive(content); err != nil {
 		return nil, apierror.FromCode(openapi.ErrorCodeConflict, invalidSkillArchive)
 	}
 	return daemonSkillArchiveResponse{content: content, digest: meta.Digest}, nil

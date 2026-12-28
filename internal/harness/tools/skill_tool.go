@@ -221,7 +221,7 @@ func wrapSkillContent(
 		if slices.ContainsFunc(failed, func(o skills.BroadcastOutcome) bool {
 			return o.ErrorCode == daemonprotocol.SkillErrorInvalidArchive
 		}) {
-			b.WriteString("Invalid skill archive. Ask the owner to upload a replacement before installing again.\n")
+			b.WriteString("Invalid skill archive. Ask the owner to upload a replacement with distinct, portable file paths.\n")
 		} else {
 			b.WriteString("You may retry the skill tool to attempt installation again.\n")
 		}

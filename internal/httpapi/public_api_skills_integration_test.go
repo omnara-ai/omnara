@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/textproto"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -302,7 +303,7 @@ func assertPublicSkillOwner(t *testing.T, skill map[string]any, kind, ownerID st
 	}
 }
 
-func TestPublicSkillInvalidArchiveCanBeReplaced(t *testing.T) {
+func TestPublicSkillArchiveRecovery(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	pool := openIntegrationDB(t, ctx)
@@ -316,18 +317,23 @@ func TestPublicSkillInvalidArchiveCanBeReplaced(t *testing.T) {
 	requestSkillUpload(t, handler, basePath, `{"kind":"org"}`, prefixed, project.AdminToken, http.StatusBadRequest)
 
 	const md = "---\nname: guide\ndescription: original\n---\n\n# Instructions\n"
-	var archive bytes.Buffer
-	writer := zip.NewWriter(&archive)
-	file, err := writer.Create("guide/sub/../SKILL.md")
-	require.NoError(t, err)
-	_, err = file.Write([]byte(md))
-	require.NoError(t, err)
-	require.NoError(t, writer.Close())
-	record, err := project.Store.Skills().CreateSkillRevision(ctx, skillstore.CreateSkillInput{
-		OrgID: project.OrgUUID, OwnerKind: skillstore.SkillOwnerOrg, Actor: httpUserPrincipal(project.AdminUserUUID),
-		Name: "guide", Description: "original", SkillMd: md, ArchiveBytes: archive.Bytes(),
-	})
-	require.NoError(t, err)
+	storeRevision := func(entry, body, description string) skillstore.SkillRecord {
+		t.Helper()
+		var archive bytes.Buffer
+		writer := zip.NewWriter(&archive)
+		file, err := writer.Create(entry)
+		require.NoError(t, err)
+		_, err = file.Write([]byte(body))
+		require.NoError(t, err)
+		require.NoError(t, writer.Close())
+		record, err := project.Store.Skills().CreateSkillRevision(ctx, skillstore.CreateSkillInput{
+			OrgID: project.OrgUUID, OwnerKind: skillstore.SkillOwnerOrg, Actor: httpUserPrincipal(project.AdminUserUUID),
+			Name: "guide", Description: description, SkillMd: body, ArchiveBytes: archive.Bytes(),
+		})
+		require.NoError(t, err)
+		return record
+	}
+	record := storeRevision("guide/sub/../SKILL.md", md, "original")
 	id, err := publicID(publicid.KindSkill, record.ID)
 	require.NoError(t, err)
 	path := basePath + "/" + id
@@ -361,19 +367,26 @@ func TestPublicSkillInvalidArchiveCanBeReplaced(t *testing.T) {
 			}})
 		return err
 	}
-	var conflict apierror.ResponseError
-	require.ErrorAs(t, download(got), &conflict)
-	require.Equal(t, http.StatusConflict, conflict.Status)
-
 	requestSkillUpload(t, handler, path, "", valid, project.AdminToken, http.StatusOK)
 	repaired := get()
 	require.Equal(t, float64(2), repaired["revision"])
 	require.NotContains(t, repaired, "archive_error")
 	require.Len(t, repaired["files"], 2)
 	require.NoError(t, download(repaired))
+	var conflict apierror.ResponseError
 	require.ErrorAs(t, download(got), &conflict)
 	require.Equal(t, http.StatusConflict, conflict.Status)
 
 	requestSkillUpload(t, handler, path, "", prefixed, project.AdminToken, http.StatusBadRequest)
 	require.Equal(t, repaired["revision_id"], get()["revision_id"])
+
+	longDescription := strings.Repeat("x", skills.MaxSkillDescriptionChars+1)
+	legacy := strings.Replace(md, "original", longDescription, 1)
+	storeRevision("guide/SKILL.md", legacy, longDescription)
+	current := get()
+	require.NotContains(t, current, "archive_error")
+	require.NoError(t, download(current))
+	requestSkillMdEdit(t, handler, path, legacy, project.AdminToken, http.StatusBadRequest)
+	fixed := requestSkillMdEdit(t, handler, path, md, project.AdminToken, http.StatusOK)
+	require.Equal(t, md, fixed["skill_md"])
 }

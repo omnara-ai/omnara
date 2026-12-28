@@ -86,12 +86,19 @@ func buildTarGz(t *testing.T, files map[string]string) []byte {
 	return buf.Bytes()
 }
 
+var archiveFormats = []struct {
+	format  ArchiveFormat
+	build   func(*testing.T, map[string]string) []byte
+	extract func([]byte, *os.Root) error
+}{
+	{FormatZip, buildZip, extractZip},
+	{FormatTarGz, buildTarGz, extractTarGz},
+}
+
 func TestSkillArchiveUploadAndExtraction(t *testing.T) {
-	for format, build := range map[ArchiveFormat]func(*testing.T, map[string]string) []byte{
-		FormatZip: buildZip, FormatTarGz: buildTarGz,
-	} {
-		t.Run(string(format), func(t *testing.T) {
-			raw := build(t, map[string]string{
+	for _, tc := range archiveFormats {
+		t.Run(string(tc.format), func(t *testing.T) {
+			raw := tc.build(t, map[string]string{
 				"pdf-tools/SKILL.md":           sampleSkillMd,
 				"pdf-tools/scripts/":           "",
 				"./pdf-tools/scripts/":         "",
@@ -99,7 +106,7 @@ func TestSkillArchiveUploadAndExtraction(t *testing.T) {
 			})
 			meta, err := ExtractMetadata(raw)
 			require.NoError(t, err)
-			require.Equal(t, format, meta.Format)
+			require.Equal(t, tc.format, meta.Format)
 			require.Equal(t, "pdf-tools", meta.Name)
 			require.Equal(t, "pdf-tools", meta.RootDir)
 			require.Contains(t, meta.Description, "PDFs")
@@ -163,6 +170,25 @@ func TestExtractMetadataRejectsInvalidLayouts(t *testing.T) {
 	}
 }
 
+func TestNewSkillRevisionsRequirePortablePaths(t *testing.T) {
+	for _, pair := range [][2]string{
+		{"README.md", "readme.md"},
+		{"bin", "BIN/run"},
+		{"Scripts/run", "scripts/check"},
+		{"café", "cafe\u0301"},
+	} {
+		raw := buildZip(t, map[string]string{
+			"pdf-tools/SKILL.md":   sampleSkillMd,
+			"pdf-tools/" + pair[0]: "a",
+			"pdf-tools/" + pair[1]: "b",
+		})
+		_, err := ExtractMetadata(raw)
+		require.ErrorContains(t, err, "case-insensitive", pair)
+		_, err = InspectStoredArchive(raw)
+		require.NoError(t, err, "stored revision with %v", pair)
+	}
+}
+
 func TestExtractMetadataRejectsInvalidNameGrammar(t *testing.T) {
 	for _, name := range []string{"PDF-Tools", "pdf_tools", "-pdf-tools", "pdf-tools-", "pdf--tools", "pdf tools"} {
 		t.Run(name, func(t *testing.T) {
@@ -211,36 +237,32 @@ func TestParseSkillMdFrontmatterSharedCases(t *testing.T) {
 	}
 }
 
-func TestExtractMetadataRejectsZipSymlink(t *testing.T) {
+func TestSkillArchiveRejectsZipSymlink(t *testing.T) {
 	raw := buildZipWithSymlink(t, map[string]string{
 		"pdf-tools/SKILL.md": sampleSkillMd,
 	}, "pdf-tools/link", "/etc/passwd")
 	_, err := ExtractMetadata(raw)
-	require.Error(t, err, "expected symlink rejection")
-	require.Contains(t, err.Error(), "symlink", "expected symlink rejection")
-}
-
-func TestExtractIntoZipRejectsSymlink(t *testing.T) {
-	raw := buildZipWithSymlink(t, map[string]string{
-		"pdf-tools/SKILL.md": sampleSkillMd,
-	}, "pdf-tools/link", "/etc/passwd")
+	require.ErrorContains(t, err, "symlink")
 	dst := filepath.Join(t.TempDir(), "skill")
-	err := ExtractInto(FormatZip, raw, dst)
-	require.Error(t, err, "expected symlink rejection")
-	require.Contains(t, err.Error(), "symlink", "expected symlink rejection")
+	require.ErrorContains(t, ExtractInto(FormatZip, raw, dst), "symlink")
 	_, statErr := os.Stat(filepath.Join(dst, "link"))
 	require.True(t, os.IsNotExist(statErr), "symlink entry must not be materialized; stat err = %v", statErr)
 }
 
-func TestExtractMetadataRejectsTooManyEntries(t *testing.T) {
+func TestSkillArchiveRejectsTooManyEntries(t *testing.T) {
 	files := make(map[string]string, MaxArchiveEntries+8)
 	files["skill/SKILL.md"] = sampleSkillMd
 	for i := range MaxArchiveEntries {
 		files[fmt.Sprintf("skill/f%05d.txt", i)] = "x"
 	}
-	raw := buildZip(t, files)
-	_, err := ExtractMetadata(raw)
-	require.ErrorIs(t, err, errExtractionLimitExceeded, "expected extraction-limit error, got %v", err)
+	for _, tc := range archiveFormats {
+		t.Run(string(tc.format), func(t *testing.T) {
+			raw := tc.build(t, files)
+			_, err := ExtractMetadata(raw)
+			require.ErrorIs(t, err, errExtractionLimitExceeded)
+			require.ErrorIs(t, ExtractInto(tc.format, raw, t.TempDir()), errExtractionLimitExceeded)
+		})
+	}
 }
 
 func TestExtractMetadataRejectsOversizedExpandedFile(t *testing.T) {
@@ -339,29 +361,6 @@ func TestExtractMetadataRejectsTarGzBomb(t *testing.T) {
 	require.ErrorIs(t, err, errExtractionLimitExceeded, "expected extraction-limit error, got %v", err)
 }
 
-func TestExtractMetadataRejectsTarGzTooManyEntries(t *testing.T) {
-	files := make(map[string]string, MaxArchiveEntries+8)
-	files["skill/SKILL.md"] = sampleSkillMd
-	for i := range MaxArchiveEntries {
-		files[fmt.Sprintf("skill/f%05d.txt", i)] = "x"
-	}
-	raw := buildTarGz(t, files)
-	_, err := ExtractMetadata(raw)
-	require.ErrorIs(t, err, errExtractionLimitExceeded, "expected extraction-limit error, got %v", err)
-}
-
-func TestExtractIntoZipRejectsTooManyEntries(t *testing.T) {
-	files := make(map[string]string, MaxArchiveEntries+8)
-	files["skill/SKILL.md"] = sampleSkillMd
-	for i := range MaxArchiveEntries {
-		files[fmt.Sprintf("skill/f%05d.txt", i)] = "x"
-	}
-	raw := buildZip(t, files)
-	dst := filepath.Join(t.TempDir(), "skill")
-	err := ExtractInto(FormatZip, raw, dst)
-	require.ErrorIs(t, err, errExtractionLimitExceeded, "expected extraction-limit error, got %v", err)
-}
-
 type zeroReader struct{}
 
 func (zeroReader) Read(p []byte) (int, error) {
@@ -444,34 +443,36 @@ func TestTarGzMacOSMetadataBombIsRejected(t *testing.T) {
 }
 
 func TestSkillArchiveRejectsAmbiguousPaths(t *testing.T) {
-	for format, build := range map[ArchiveFormat]func(*testing.T, map[string]string) []byte{
-		FormatZip: buildZip, FormatTarGz: buildTarGz,
-	} {
-		t.Run(string(format), func(t *testing.T) {
-			raw := build(t, map[string]string{"pdf-tools/sub/../SKILL.md": sampleSkillMd})
+	for _, tc := range archiveFormats {
+		t.Run(string(tc.format), func(t *testing.T) {
+			raw := tc.build(t, map[string]string{"pdf-tools/sub/../SKILL.md": sampleSkillMd})
 			_, err := ExtractMetadata(raw)
 			require.ErrorContains(t, err, "escapes top-level directory")
-			require.ErrorContains(t, ExtractInto(format, raw, t.TempDir()), "escapes top-level directory")
+			require.ErrorContains(t, ExtractInto(tc.format, raw, t.TempDir()), "escapes top-level directory")
 
-			raw = build(t, map[string]string{
+			raw = tc.build(t, map[string]string{
 				"pdf-tools/SKILL.md": sampleSkillMd,
 				"pdf-tools/run":      "first",
 				"./pdf-tools/run":    "second",
 			})
-			_, err = ExtractMetadata(raw)
+			_, err = InspectStoredArchive(raw)
 			require.ErrorContains(t, err, "duplicate file")
-			require.ErrorIs(t, ExtractInto(format, raw, t.TempDir()), os.ErrExist)
+			require.ErrorIs(t, ExtractInto(tc.format, raw, t.TempDir()), os.ErrExist)
 		})
 	}
 }
 
-func TestWriteSkillFileCannotFollowSymlinkOutsideDestination(t *testing.T) {
-	dir, outside := t.TempDir(), t.TempDir()
-	dst, err := os.OpenRoot(dir)
-	require.NoError(t, err)
-	defer func() { _ = dst.Close() }()
-	require.NoError(t, os.Symlink(outside, filepath.Join(dir, "scripts")))
-	err = writeSkillFile(dst, "scripts/run", strings.NewReader("body"), newExtractionBudget())
-	require.Error(t, err)
-	require.NoFileExists(t, filepath.Join(outside, "run"))
+func TestSkillExtractionStaysInsideDestination(t *testing.T) {
+	for _, tc := range archiveFormats {
+		t.Run(string(tc.format), func(t *testing.T) {
+			dir, outside := t.TempDir(), t.TempDir()
+			dst, err := os.OpenRoot(dir)
+			require.NoError(t, err)
+			defer func() { _ = dst.Close() }()
+			require.NoError(t, os.Symlink(outside, filepath.Join(dir, "scripts")))
+			raw := tc.build(t, map[string]string{"pdf-tools/scripts/run": "body"})
+			require.Error(t, tc.extract(raw, dst))
+			require.NoFileExists(t, filepath.Join(outside, "run"))
+		})
+	}
 }

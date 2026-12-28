@@ -328,6 +328,12 @@ func TestBoxdGRPCClientExchangesAPIKeyOnceAndAuthenticatesCalls(t *testing.T) {
 	for _, authorization := range server.authorizations {
 		require.Equal(t, "Bearer jwt-1", authorization, "authorization")
 	}
+
+	other := newExchangeServer(t)
+	client.authURL = other.URL
+	_, err = client.ListVMs(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, other.calls, "a different endpoint must obtain its own token")
 }
 
 func TestBoxdGRPCClientExecStreamsStdinAndReportsExitCode(t *testing.T) {
@@ -566,12 +572,4 @@ func TestBoxdGRPCClientExchangesOnceUnderConcurrency(t *testing.T) {
 		require.NoError(t, err, "concurrent list")
 	}
 	require.Equal(t, 1, exchange.calls, "exchange calls exchange shared by %d callers", callers)
-}
-
-func TestSessionTokenKeyScopesCredentialsToCacheAndEndpoint(t *testing.T) {
-	cache := newSessionTokenCache()
-	client := &grpcClient{authURL: authURL, apiKey: "first"}
-	key := cache.tokenKey(client)
-	require.NotEqual(t, key, newSessionTokenCache().tokenKey(client))
-	require.NotEqual(t, key, cache.tokenKey(&grpcClient{authURL: "https://other.example", apiKey: "first"}))
 }
