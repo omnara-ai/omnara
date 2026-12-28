@@ -49,8 +49,11 @@ subagents:
 			require.NoError(t, err)
 			_, _, _, err = f.Store.Execution().CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{ProjectID: kernelTestProjectID, AgentID: launch.Agent.ID, Actor: kernelTestOmnaraActorParams(t, kernelTestUserID), ContentBlocks: json.RawMessage(`[{"type":"text","text":"list agents"}]`), IdempotencyKey: "count-input"})
 			require.NoError(t, err)
-			var fences, releases atomic.Int64
+			var fences, releases, clockReads atomic.Int64
 			trace := &integrationdb.QueryTrace{OnQuery: func(sql string) {
+				if strings.Contains(sql, "name: ExecutionDatabaseTime ") {
+					clockReads.Add(1)
+				}
 				if strings.Contains(sql, "name: FenceModelPreparation ") {
 					fences.Add(1)
 				}
@@ -175,8 +178,9 @@ subagents:
 				require.LessOrEqual(t, toolStatements, int64(36), "merged list_agents statement count")
 			}
 			if inline {
-				require.LessOrEqual(t, toolStatements, int64(21), "tools and next model preparation")
-				require.LessOrEqual(t, trace.RoundTrips.Load()-modelTrips, int64(16))
+				require.Zero(t, clockReads.Load(), "a fresh tool result carries the database time")
+				require.LessOrEqual(t, toolStatements, int64(20), "tools and next model preparation")
+				require.LessOrEqual(t, trace.RoundTrips.Load()-modelTrips, int64(15))
 				require.EqualValues(t, 0, trace.ExecutionBase.Load())
 				require.EqualValues(t, 3, trace.ExecutionFacts.Load())
 				require.EqualValues(t, 1, trace.ExecutionContexts.Load())

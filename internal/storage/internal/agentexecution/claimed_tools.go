@@ -121,12 +121,15 @@ func (h *Handle) CompleteClaimedToolBatch(ctx context.Context, runtimeID, output
 		tools.HasRunnable = false
 		tools.Completion = &BatchCompletion{LastResultSequence: last.Sequence, ReadyAt: ready}
 		m.toolBatchChanged = false
+		// Every member was written in this claim. The last event carries
+		// PostgreSQL's statement timestamp for its result, so selection
+		// can use that observation instead of the earlier claim time.
+		m.loaded.databaseNow = last.Time
 		if err := m.selectLoaded(); err != nil {
 			return nil, err
 		}
 		// Only the just-completed batch can use this lease for its successor.
-		// LoadExecution refreshes the database clock if completion was later
-		// than the original claim snapshot. Steering still wins selection.
+		// LoadExecution still refreshes the clock for a later deadline.
 		snapshot, err := h.LoadExecution(ctx)
 		if err != nil {
 			return nil, err
