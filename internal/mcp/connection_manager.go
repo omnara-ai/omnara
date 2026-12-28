@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -773,7 +774,7 @@ func (m Manager) oauthAccessToken(
 	serverKey, endpointURL string,
 	secretPayload secretstore.SecretPayloadRecord,
 ) (string, bool, error) {
-	if mcpURL := secretPayload.Payload[secrets.KeyMCPURL]; mcpURL != "" && secrets.NormalizeMCPURL(mcpURL) != endpointURL {
+	if mcpURL := secretPayload.Payload[secrets.KeyMCPURL]; mcpURL != "" && normalizedMCPURL(mcpURL) != endpointURL {
 		return "", false, fmt.Errorf(
 			"%w: mcp oauth secret for %q was authorized for a different mcp url",
 			ErrCredential,
@@ -788,6 +789,13 @@ func (m Manager) oauthAccessToken(
 		return accessToken, true, nil
 	}
 	return accessToken, false, nil
+}
+
+func normalizedMCPURL(raw string) string {
+	if parsed, err := url.Parse(strings.TrimSpace(raw)); err == nil {
+		return parsed.String()
+	}
+	return raw
 }
 
 func mcpAuthSecretKind(authType string) (secrets.Kind, error) {

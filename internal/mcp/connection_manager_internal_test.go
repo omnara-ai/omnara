@@ -176,10 +176,11 @@ func TestManagerConnectionRefusesRowOfAnotherConfig(t *testing.T) {
 	}
 }
 
-func TestOAuthAccessTokenAcceptsPreviouslySavedURL(t *testing.T) {
-	token, _, err := Manager{}.oauthAccessToken("docs", "https://mcp.example.com/mcp", secretstore.SecretPayloadRecord{
-		Payload: secrets.Payload{secrets.KeyAccessToken: "access", secrets.KeyMCPURL: "https://mcp.example.com/mcp "},
-	})
-	require.NoError(t, err)
-	require.Equal(t, "access", token)
+func TestOAuthAccessTokenChecksPreviouslySavedURL(t *testing.T) {
+	for savedURL, wantErr := range map[string]error{"https://mcp.example.com/mcp ": nil, "#": ErrCredential} {
+		_, _, err := Manager{}.oauthAccessToken("docs", "https://mcp.example.com/mcp", secretstore.SecretPayloadRecord{
+			Payload: secrets.Payload{secrets.KeyAccessToken: "access", secrets.KeyMCPURL: savedURL},
+		})
+		require.ErrorIs(t, err, wantErr, "saved URL %q", savedURL)
+	}
 }

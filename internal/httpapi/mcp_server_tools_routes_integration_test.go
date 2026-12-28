@@ -103,6 +103,13 @@ func TestListMCPServerToolsUsesProjectSecretForOAuthAuth(t *testing.T) {
 		"", http.StatusCreated, authHeaders(project.AdminToken))
 	secretID := testutil.RequireType[string](t, secret["id"])
 	require.Equal(t, upstream.URL+"/mcp", testutil.RequireType[map[string]any](t, secret["metadata"])["mcp_url"])
+	for _, malformed := range []string{"#", "mcp.example.com/mcp", "http://mcp.example.com/mcp"} {
+		rejected := requestJSONWithHeaders(t, handler, http.MethodPost,
+			"/api/v1/orgs/"+project.OrgID+"/secrets/"+secretID+"/versions",
+			`{"material":{"kind":"oauth_token_set","access_token":"replaced","mcp_url":"`+malformed+`"}}`,
+			"", http.StatusBadRequest, authHeaders(project.AdminToken))
+		require.Contains(t, rejected["error"], "mcp_url is invalid", malformed)
+	}
 
 	response := requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/mcp-servers/tools",
 		`{"url":"`+upstream.URL+`/mcp","auth":{"type":"oauth","secret_id":"`+secretID+`"}}`, "", http.StatusOK,
@@ -128,8 +135,7 @@ func TestListMCPServerToolsRejectsOAuthSecretForDifferentServer(t *testing.T) {
 	defer upstream.Close()
 
 	for name, test := range map[string]struct{ savedURL, material string }{
-		"no-host": {"#", `"access_token":"oauth-access"`},
-		"fresh":   {upstream.URL + "/mcp/", `"access_token":"oauth-access"`},
+		"fresh": {upstream.URL + "/mcp/", `"access_token":"oauth-access"`},
 		"expiring": {upstream.URL + "/mcp?tenant=other", `"access_token":"oauth-access","access_token_expires_in_seconds":30,` +
 			`"refresh":{"refresh_token":"refresh","token_endpoint":"` + upstream.URL + `/token","client_id":"client",` +
 			`"resource":"https://mcp.example.com/mcp"}`},

@@ -1,10 +1,6 @@
 package secrets
 
-import (
-	"fmt"
-	"net/url"
-	"strings"
-)
+import "fmt"
 
 type Material interface {
 	secretMaterial()
@@ -80,7 +76,7 @@ func CanonicalizeMaterial(material Material) (CanonicalMaterial, error) {
 		canonical.Payload = Payload{KeyAccessToken: value.AccessToken}
 		canonical.OAuthAccessTokenLifetime = value.AccessTokenLifetime
 		setMaterialValue(canonical.Payload, KeyIDToken, value.IDToken)
-		setMaterialValue(canonical.Payload, KeyMCPURL, NormalizeMCPURL(value.MCPURL))
+		setMaterialValue(canonical.Payload, KeyMCPURL, value.MCPURL)
 		setMaterialValue(canonical.Payload, KeyScopes, value.Scopes)
 		setMaterialValue(canonical.Payload, KeyTokenType, value.TokenType)
 		if value.Refresh != nil {
@@ -157,13 +153,6 @@ func SlackAppCredentialsMaterialFromPayload(payload Payload) SlackAppCredentials
 		ClientSecret:  payload[KeyClientSecret],
 		SigningSecret: payload[KeySigningSecret],
 	}
-}
-
-func NormalizeMCPURL(raw string) string {
-	if parsed, err := url.Parse(strings.TrimSpace(raw)); err == nil && parsed.Host != "" {
-		return parsed.String()
-	}
-	return raw
 }
 
 func setMaterialValue(payload Payload, key, value string) {
