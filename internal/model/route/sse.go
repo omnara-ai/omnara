@@ -3,6 +3,7 @@ package route
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -86,6 +87,9 @@ func (t HTTPTransport) StreamingDo(
 	auth Auth,
 	streamMediaType string,
 ) (StreamingResponse, error) {
+	if !json.Valid(body) {
+		return StreamingResponse{}, SetupError{Err: errors.New("model provider request body is not valid JSON")}
+	}
 	req, err := t.newRequest(ctx, endpoint, body, auth, streamMediaType)
 	if err != nil {
 		return StreamingResponse{}, err

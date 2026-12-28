@@ -17,13 +17,6 @@ type deferredToolCall struct {
 	Arguments json.RawMessage `json:"arguments"`
 }
 
-type toolSearchOutput struct {
-	Pattern            string                              `json:"pattern"`
-	ToolNames          []string                            `json:"tool_names"`
-	TotalDeferredTools int                                 `json:"total_deferred_tools"`
-	Tools              []modelcontext.ToolSearchDefinition `json:"tools"`
-}
-
 func callDeferredToolDefinition(compat compat) chatToolDefinition {
 	var strict *bool
 	if compat.sendsStrictFalse {
@@ -75,21 +68,4 @@ func deferredToolNames(specs []modelcontext.ToolSpec) map[string]bool {
 		names[spec.Name] = true
 	}
 	return names
-}
-
-func toolSearchOutputContent(specs []modelcontext.ToolSpec, search modelcontext.ToolSearchResult) (string, error) {
-	output := toolSearchOutput{
-		Pattern:            search.Pattern,
-		ToolNames:          search.ToolNames,
-		TotalDeferredTools: search.TotalDeferredTools,
-		Tools:              modelcontext.DeferredToolSearchDefinitions(specs, search),
-	}
-	if output.ToolNames == nil {
-		output.ToolNames = []string{}
-	}
-	encoded, err := json.Marshal(output)
-	if err != nil {
-		return "", err
-	}
-	return string(encoded), nil
 }

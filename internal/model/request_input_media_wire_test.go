@@ -11,6 +11,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/model"
+	"github.com/omnara-ai/omnara/internal/model/anthropicmessages"
+	"github.com/omnara-ai/omnara/internal/model/openaichatcompletions"
+	"github.com/omnara-ai/omnara/internal/model/openairesponses"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
@@ -39,7 +42,7 @@ func TestPreparedAdaptersChargeReadFileImageAlongsideMeasuredInput(t *testing.T)
 		ContextWindowTokens: 200_000, DefaultMaxOutputTokens: 1_024,
 		InputModalities: []string{modelcontext.InputModalityText, modelcontext.InputModalityImage},
 	}
-	for _, tc := range adapterWireClients(wireClientConfig{capabilities: caps}) {
+	for _, tc := range budgetWireClients(wireClientConfig{capabilities: caps}) {
 		t.Run(tc.name, func(t *testing.T) {
 			openingID := uuid.New()
 			input := model.PrepareForSendInput{
@@ -61,7 +64,7 @@ func TestPreparedAdaptersChargeReadFileImageAlongsideMeasuredInput(t *testing.T)
 			first, err := model.PrepareForSend(t.Context(), tc.client, input)
 			require.NoError(t, err)
 			originalRequest := bytes.Clone(input.Context.Messages[0].Content)
-			input.Context.InputEventSequence = 3
+			input.Context.InputEventSequence = 4
 			input.Context.Messages = append(input.Context.Messages, modelcontext.Message{
 				InputFingerprint: first.InputFingerprint,
 				ID:               "read-image-output", ModelCallContextID: contextID,
@@ -75,6 +78,9 @@ func TestPreparedAdaptersChargeReadFileImageAlongsideMeasuredInput(t *testing.T)
 					OutputTokens: modelenvelope.Reported(30),
 				},
 				StopReason: modelenvelope.StopReasonToolUse,
+			}, modelcontext.Message{
+				Role: modelprotocol.RoleAssistant, Sequence: 4, StopReason: modelenvelope.StopReasonError,
+				Content: json.RawMessage(`[{"type":"error","text":"request failed"}]`),
 			})
 			input.Context.ToolResults = []modelcontext.ToolResultRef{{
 				ToolCallID: callID, ModelCallContextID: contextID, ProviderCallID: callID, Name: "storage_read",
@@ -103,6 +109,73 @@ func TestPreparedAdaptersChargeReadFileImageAlongsideMeasuredInput(t *testing.T)
 			require.Contains(t, string(next.Body), "/tmp/screenshot.png")
 			require.Equal(t, originalRequest, []byte(input.Context.Messages[0].Content))
 			require.Equal(t, resultContent, []byte(input.Context.ToolResults[0].ContentParts))
+		})
+	}
+}
+
+func TestOpenRouterFallbackModelsBudgetLargestImageCandidate(t *testing.T) {
+	const (
+		baseURL = "https://openrouter.ai/api/v1"
+		imageID = "019b18be-0000-7000-8000-00000000a035"
+		claude  = "anthropic/claude-sonnet-4.6"
+		gpt     = "openai/gpt-5.6"
+	)
+	var data bytes.Buffer
+	require.NoError(t, png.Encode(&data, image.NewGray(image.Rect(0, 0, 3840, 2160))))
+	media := modelcontext.ResolvedMedia{
+		ArtifactID: imageID, Kind: modelcontext.AttachmentKindImage, MediaType: "image/png",
+		SizeBytes: int64(data.Len()), Data: data.Bytes(),
+	}
+	caps := model.Capabilities{ContextWindowTokens: 20_000, DefaultMaxOutputTokens: 1_000}
+	for _, tc := range []struct {
+		name   string
+		client model.Client
+	}{
+		{"chat", openaichatcompletions.Client{
+			BaseURL: baseURL, EndpointPath: "/chat/completions", ModelCapabilities: caps, ProviderModelSlug: claude,
+			APIVariant: modelprotocol.APIVariantOpenRouter, APIVariantOptions: json.RawMessage(`{"models":["` + gpt + `"]}`),
+		}},
+		{"responses", openairesponses.Client{
+			BaseURL: baseURL, EndpointPath: "/responses", ModelCapabilities: caps, ProviderModelSlug: gpt,
+			APIVariantOptions: json.RawMessage(`{"models":["` + claude + `"]}`),
+		}},
+		{"messages", anthropicmessages.Client{
+			BaseURL: baseURL, EndpointPath: "/messages", ModelCapabilities: caps, ProviderModelSlug: claude,
+			APIVariantOptions: json.RawMessage(`{"fallbacks":[{"model":"` + gpt + `"}]}`),
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bundle := measuredInputBundle(t, tc.client)
+			bundle.Messages[0].Content = json.RawMessage(`[{"type":"media_ref","artifact_id":"` + imageID + `"}]`)
+			bundle.ResolvedMedia = map[string]modelcontext.ResolvedMedia{imageID: media}
+			setMeasuredInputFingerprint(t, tc.client, &bundle)
+			bundle.Messages = append(bundle.Messages, modelcontext.Message{
+				Role: modelprotocol.RoleAssistant, Sequence: 4, StopReason: modelenvelope.StopReasonError,
+				Content: json.RawMessage(`[{"type":"error","text":"failed attempt"}]`),
+			}, modelcontext.Message{
+				Role: modelprotocol.RoleUser, Sequence: 5,
+				Content: json.RawMessage(`[{"type":"text","text":"` + strings.Repeat("abc ", 10_000) + `"}]`),
+			})
+			bundle.InputEventSequence = 5
+			prepare := func(measured int) model.PreparedRequest {
+				t.Helper()
+				bundle.Messages[1].Usage.InputTokens = modelenvelope.Reported(measured)
+				p, err := model.PrepareForSend(t.Context(), tc.client, model.PrepareForSendInput{
+					Context: bundle, Policy: model.RequestPolicyFromCapabilities(caps),
+				})
+				require.NoError(t, err)
+				return p
+			}
+			cheap := prepare(2_000)
+			require.Contains(t, string(cheap.Body), claude)
+			require.Contains(t, string(cheap.Body), gpt)
+			require.Len(t, cheap.RenderedMedia, 1)
+			require.Equal(t, model.OpenAIImageTokenEstimate(gpt, media), cheap.RenderedMedia[0].TokenEstimate)
+			require.True(t, cheap.InputBudget.OverBudget(), "the retry can still route to the expensive model")
+			require.False(t, cheap.UsesProviderInputUsage)
+			expensive := prepare(12_000)
+			require.True(t, expensive.UsesProviderInputUsage)
+			require.Greater(t, expensive.InputTokenEstimate, cheap.InputTokenEstimate)
 		})
 	}
 }
