@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -145,10 +146,14 @@ func (r *continuationRun) addIncompleteCallIDs(ids map[string]bool) {
 // failureEvidence reports what the abandoned run was billed for, without any of its content.
 func (r *continuationRun) failureEvidence(hop model.Response, err error) model.Response {
 	hops := r.hops
-	if r.current != nil {
+	// A failed hop without usage doesn't by itself make the earlier hops' usage incomplete; see hopUsageUnknown.
+	if r.current != nil && r.current.Usage != nil {
 		hops = append(slices.Clone(hops), *r.current)
 	}
-	out := interactionResponseEvidence(mergeInteractionHops(hops))
+	out := interactionHopsEvidence(hops)
+	if r.current != nil {
+		out.ID = firstNonEmpty(strings.TrimSpace(r.current.ID), out.ID)
+	}
 	out.ProviderRequestID = hop.ProviderRequestID
 	hopUsageUnknown := (r.current == nil || r.current.Usage == nil) && model.IsAmbiguousProviderOutcome(err)
 	out.Usage.Incomplete = out.Usage.Incomplete || hop.Usage.Incomplete || hopUsageUnknown
@@ -176,7 +181,7 @@ func (p protocol) finishInteraction(
 	incompleteCallIDs map[string]bool,
 ) (out model.Response, done bool, err error) {
 	if p.run == nil {
-		out, err = p.parseInteractionResponse(ctx, resp, hop, incompleteCallIDs)
+		out, err = p.parseInteractionResponse(ctx, resp, []interactionResponse{hop}, incompleteCallIDs)
 		return out, true, err
 	}
 	if strings.EqualFold(strings.TrimSpace(hop.Status), "requires_continuation") {
@@ -186,8 +191,8 @@ func (p protocol) finishInteraction(
 		return interactionResponseEvidence(hop), false, nil
 	}
 	p.run.addIncompleteCallIDs(incompleteCallIDs)
-	merged := mergeInteractionHops(append(slices.Clone(p.run.hops), hop))
-	out, err = p.parseInteractionResponse(ctx, resp, merged, p.run.incompleteCallIDs)
+	hops := append(slices.Clone(p.run.hops), hop)
+	out, err = p.parseInteractionResponse(ctx, resp, hops, p.run.incompleteCallIDs)
 	if err == nil {
 		p.run.final = &out
 	}
@@ -200,6 +205,8 @@ func withHopUsage(out model.Response, hop interactionResponse) model.Response {
 	return out
 }
 
+// mergeInteractionHops joins the hops' content. Usage can't be merged before each hop's is validated, so
+// interactionHopsEvidence handles it.
 func mergeInteractionHops(hops []interactionResponse) interactionResponse {
 	merged := hops[0]
 	merged.Steps = slices.Clone(merged.Steps)
@@ -210,7 +217,6 @@ func mergeInteractionHops(hops []interactionResponse) interactionResponse {
 		merged.Status = hop.Status
 		merged.Errors = hop.Errors
 		merged.Steps = append(merged.Steps, withoutLeadingUserInput(hop.Steps)...)
-		merged.Usage = addInteractionUsage(merged.Usage, hop.Usage)
 	}
 	return merged
 }
@@ -229,45 +235,56 @@ func withoutLeadingUserInput(steps []json.RawMessage) []json.RawMessage {
 	return steps
 }
 
-func addInteractionUsage(a, b *interactionUsage) *interactionUsage {
-	if a == nil {
-		return b
+// interactionHopsEvidence reports the identity and combined usage of one response's hops.
+func interactionHopsEvidence(hops []interactionResponse) model.Response {
+	if len(hops) == 1 {
+		return interactionResponseEvidence(hops[0])
 	}
-	if b == nil {
-		return a
-	}
-	add := func(x, y modelenvelope.ReportedCount) modelenvelope.ReportedCount {
-		return modelenvelope.ReportedCount{Count: x.Count + y.Count, Reported: x.Reported || y.Reported}
-	}
-	return &interactionUsage{
-		TotalInputTokens:       add(a.TotalInputTokens, b.TotalInputTokens),
-		TotalCachedTokens:      add(a.TotalCachedTokens, b.TotalCachedTokens),
-		TotalOutputTokens:      add(a.TotalOutputTokens, b.TotalOutputTokens),
-		TotalThoughtTokens:     add(a.TotalThoughtTokens, b.TotalThoughtTokens),
-		TotalToolUseTokens:     add(a.TotalToolUseTokens, b.TotalToolUseTokens),
-		TotalTokens:            add(a.TotalTokens, b.TotalTokens),
-		InputTokensByModality:  addModalityTokens(a.InputTokensByModality, b.InputTokensByModality),
-		CachedTokensByModality: addModalityTokens(a.CachedTokensByModality, b.CachedTokensByModality),
-	}
+	out := interactionResponseEvidence(mergeInteractionHops(hops))
+	out.InputTokensCumulative = true
+	out.Usage, out.ProviderMetadata.InputAudioTokens, out.ProviderMetadata.CachedAudioTokens = sumHopUsage(hops)
+	return out
 }
 
-// addModalityTokens returns nil only when neither side reported a breakdown.
-func addModalityTokens(a, b []modalityTokens) []modalityTokens {
-	if a == nil {
-		return b
-	}
-	out := slices.Clone(a)
-	for _, tokens := range b {
-		index := slices.IndexFunc(out, func(existing modalityTokens) bool {
-			return strings.EqualFold(existing.Modality, tokens.Modality)
-		})
-		if index < 0 {
-			out = append(out, tokens)
-			continue
+// sumHopUsage adds up what each hop was billed for. The total is incomplete when any hop's input or output count is
+// missing, and cached audio is unknown when any hop leaves it ambiguous.
+func sumHopUsage(hops []interactionResponse) (total modelenvelope.Usage, inputAudio int, cachedAudio *int) {
+	incomplete, cachedAudioUnknown := false, false
+	for _, hop := range hops {
+		usage := usageFromInteraction(hop.Usage)
+		incomplete = incomplete || usage.Incomplete || !usage.InputTokens.Reported || !usage.OutputTokens.Reported
+		total.InputTokens = addReportedCounts(total.InputTokens, usage.InputTokens)
+		total.CacheReadTokens = addReportedCounts(total.CacheReadTokens, usage.CacheReadTokens)
+		total.OutputTokens = addReportedCounts(total.OutputTokens, usage.OutputTokens)
+		total.ReasoningTokens = addReportedCounts(total.ReasoningTokens, usage.ReasoningTokens)
+
+		metadata := providerMetadataFromInteraction(hop.Usage, "")
+		inputAudio += metadata.InputAudioTokens
+		if metadata.CachedAudioTokens != nil {
+			if cachedAudio == nil {
+				cachedAudio = new(0)
+			}
+			*cachedAudio += *metadata.CachedAudioTokens
+		} else if metadata.InputAudioTokens > 0 && usage.CacheReadTokens.Count > 0 {
+			cachedAudioUnknown = true
 		}
-		out[index].Tokens += tokens.Tokens
 	}
-	return out
+	if cachedAudioUnknown {
+		cachedAudio = nil
+	}
+	if total.InputTokens.Reported && total.CacheReadTokens.Reported {
+		total.UncachedInputTokens = modelenvelope.Reported(total.InputTokens.Count - total.CacheReadTokens.Count)
+	}
+	total = model.NormalizeProviderUsage(total)
+	total.Incomplete = incomplete && total.HasReportedTokens()
+	return total, inputAudio, cachedAudio
+}
+
+func addReportedCounts(a, b modelenvelope.ReportedCount) modelenvelope.ReportedCount {
+	return modelenvelope.ReportedCount{
+		Count:    a.Count + min(b.Count, math.MaxInt-a.Count),
+		Reported: a.Reported || b.Reported,
+	}
 }
 
 func withContinuationToken(body json.RawMessage, token string) (json.RawMessage, error) {

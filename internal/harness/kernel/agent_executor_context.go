@@ -377,7 +377,10 @@ func (e AgentExecutor) executeModelStep(
 			response,
 		)
 	}
-	envelope.InputFingerprint = prepared.InputFingerprint
+	// The fingerprint lets the next request reuse this input count as a measurement.
+	if !response.InputTokensCumulative {
+		envelope.InputFingerprint = prepared.InputFingerprint
+	}
 	envelope.ProviderBaseURL = resolved.BaseURL
 	step := modelStep{
 		Context:             claim.Context,

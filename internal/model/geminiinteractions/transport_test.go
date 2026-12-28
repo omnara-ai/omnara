@@ -197,6 +197,7 @@ func requireMergedHops(t *testing.T, resp model.Response) {
 	require.Equal(t, modelenvelope.Reported(66), resp.Usage.OutputTokens)
 	require.Equal(t, modelenvelope.Reported(6), resp.Usage.ReasoningTokens)
 	require.False(t, resp.Usage.Incomplete)
+	require.True(t, resp.InputTokensCumulative)
 	require.Equal(t, "flex", resp.ProviderMetadata.ServiceTier)
 	require.Equal(t, 30, resp.ProviderMetadata.InputAudioTokens)
 	require.Equal(t, new(15), resp.ProviderMetadata.CachedAudioTokens)
@@ -277,6 +278,82 @@ func TestRespondContinuesStreamingHops(t *testing.T) {
 	}
 	require.Equal(t, resp.Usage, *sink.events[12].Stop.Usage)
 	require.Equal(t, resp.StopReason, sink.events[12].Stop.Reason)
+}
+
+func TestRespondContinuationWithPartialUsage(t *testing.T) {
+	const complete = `{"total_input_tokens":100,"total_output_tokens":10,"total_tokens":110}`
+	for _, tc := range []struct {
+		name          string
+		first, second string
+		incomplete    bool
+		input, output int
+		inputAudio    int
+		cachedAudio   *int
+	}{
+		{
+			name:   "later hop omits total_tokens",
+			first:  complete,
+			second: `{"total_input_tokens":200,"total_output_tokens":20}`,
+			input:  300, output: 30,
+		},
+		{name: "later hop omits usage", first: complete, second: `null`, incomplete: true, input: 100, output: 10},
+		{name: "earlier hop omits usage", first: `null`, second: complete, incomplete: true, input: 100, output: 10},
+		{
+			name:       "one hop omits output tokens",
+			first:      complete,
+			second:     `{"total_input_tokens":200}`,
+			incomplete: true, input: 300, output: 10,
+		},
+		{
+			name:       "one hop's total is less than its parts",
+			first:      complete,
+			second:     `{"total_input_tokens":200,"total_output_tokens":20,"total_tokens":210}`,
+			incomplete: true, input: 300, output: 30,
+		},
+		{
+			name: "one hop's cached audio is unknown",
+			first: `{"total_input_tokens":100,"total_cached_tokens":50,"total_output_tokens":10,` +
+				`"input_tokens_by_modality":[{"modality":"audio","tokens":40}]}`,
+			second: `{"total_input_tokens":200,"total_cached_tokens":50,"total_output_tokens":20,` +
+				`"input_tokens_by_modality":[{"modality":"audio","tokens":40}],` +
+				`"cached_tokens_by_modality":[{"modality":"audio","tokens":5}]}`,
+			input: 300, output: 30, inputAudio: 80,
+		},
+		{
+			name: "a hop without cached tokens has no cached audio",
+			first: `{"total_input_tokens":100,"total_output_tokens":10,` +
+				`"input_tokens_by_modality":[{"modality":"audio","tokens":40}]}`,
+			second: `{"total_input_tokens":200,"total_cached_tokens":50,"total_output_tokens":20,` +
+				`"input_tokens_by_modality":[{"modality":"audio","tokens":40}],` +
+				`"cached_tokens_by_modality":[{"modality":"audio","tokens":5}]}`,
+			input: 300, output: 30, inputAudio: 80, cachedAudio: new(5),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, _ := serveHops(t,
+				hopReply{json: `{"id":"int_1","status":"requires_continuation","continuation_token":"tok-1","usage":` +
+					tc.first + `}`},
+				hopReply{json: `{"id":"int_2","status":"completed","usage":` + tc.second +
+					`,"steps":[{"type":"model_output","content":[{"type":"text","text":"ok"}]}]}`},
+			)
+			resp, err := respondHops(client, nil)
+			require.NoError(t, err)
+			require.Equal(t, tc.incomplete, resp.Usage.Incomplete)
+			require.Equal(t, modelenvelope.Reported(tc.input), resp.Usage.InputTokens)
+			require.Equal(t, modelenvelope.Reported(tc.output), resp.Usage.OutputTokens)
+			require.Equal(t, tc.inputAudio, resp.ProviderMetadata.InputAudioTokens)
+			require.Equal(t, tc.cachedAudio, resp.ProviderMetadata.CachedAudioTokens)
+			require.True(t, resp.InputTokensCumulative)
+		})
+	}
+}
+
+func TestRespondSingleRequestInputTokensAreNotCumulative(t *testing.T) {
+	client, _ := serveHops(t, hopReply{json: `{"id":"int_1","status":"completed","usage":` + hopUsage1 +
+		`,"steps":[{"type":"model_output","content":[{"type":"text","text":"ok"}]}]}`})
+	resp, err := respondHops(client, nil)
+	require.NoError(t, err)
+	require.False(t, resp.InputTokensCumulative)
 }
 
 func TestRespondContinuationKeepsSyntheticToolCallIDsUnique(t *testing.T) {
