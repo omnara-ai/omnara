@@ -972,6 +972,11 @@ func (e *serviceE2EEnvironment) bootstrapServiceE2EModelProviders(
 	e.createServiceE2EConfiguredModels(t, ctx, projectPath, adminToken, "anthropic-prod",
 		serviceE2EProviderConfigID(t, anthropicConfig), modelOptions, "service-e2e-claude",
 		modeltest.LiveAnthropicProviderModelSlug)
+	// The rolling upgrade test bootstraps through the released API, which may
+	// predate the gemini preset.
+	if e.releaseLabel == "released" {
+		return
+	}
 	geminiSecret := e.requestJSON(
 		t,
 		ctx,

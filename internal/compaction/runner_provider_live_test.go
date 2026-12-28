@@ -96,7 +96,8 @@ func TestRunnerLiveGeminiCompactionCreatesCheckpoint(t *testing.T) {
 		return
 	}
 	adc, err := modeltest.ResolveLiveGeminiADC(context.Background())
-	require.NoError(t, err, "GEMINI_API_KEY or Google Application Default Credentials are required for live Gemini compaction test")
+	require.NoError(t, err,
+		"GEMINI_API_KEY or Google Application Default Credentials are required for live Gemini compaction test")
 	runLiveCompactionProvider(t, modelgeminiinteractions.Client{
 		Auth:              adc.Auth(),
 		BaseURL:           adc.BaseURL,
