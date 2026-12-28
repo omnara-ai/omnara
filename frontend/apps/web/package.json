@@ -30,7 +30,7 @@
     "@zip.js/zip.js": "^2.28.0",
     "class-variance-authority": "^0.7.0",
     "clsx": "^2.1.1",
-    "cronstrue": "^3.68.0",
+    "cronstrue": "^3.71.0",
     "date-fns": "^4.4.0",
     "lucide-react": "^1.91.0",
     "modern-tar": "^0.8.7",
