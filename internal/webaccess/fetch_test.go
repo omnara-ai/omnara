@@ -18,6 +18,10 @@ func devFetcher() *Fetcher {
 	return NewFetcher(FetcherOptions{AllowLoopback: true, UserAgent: "omnara-agent/test"})
 }
 
+func extractContent(ctx context.Context, body []byte, contentType, pageURL, format string) (extractedContent, error) {
+	return devFetcher().extract(ctx, body, contentType, pageURL, format, &Observation{})
+}
+
 func prodFetcher() *Fetcher {
 	return NewFetcher(FetcherOptions{})
 }
@@ -230,14 +234,14 @@ func TestFetchConvertsMainElement(t *testing.T) {
 
 func TestExtractKeepsLoneHiddenMain(t *testing.T) {
 	const page = `<html><body><main hidden><p>Hydrated later</p></main></body></html>`
-	result, err := extractContent([]byte(page), "text/html", "https://example.com/", "markdown")
+	result, err := extractContent(t.Context(), []byte(page), "text/html", "https://example.com/", "markdown")
 	require.NoError(t, err, "content")
 	require.Contains(t, result.Content, "Hydrated later", "content")
 }
 
 func TestExtractSniffsHTMLWithoutContentType(t *testing.T) {
 	const page = `<!doctype html><html><head><title>Sniffed</title></head><body><p>Body text</p></body></html>`
-	result, err := extractContent([]byte(page), "", "https://example.com/", "text")
+	result, err := extractContent(t.Context(), []byte(page), "", "https://example.com/", "text")
 	if err != nil || result.Title != "Sniffed" || strings.Contains(result.Content, "<p>") {
 		t.Fatalf("content = %q, title = %q, err = %v", result.Content, result.Title, err)
 	}
@@ -246,9 +250,9 @@ func TestExtractSniffsHTMLWithoutContentType(t *testing.T) {
 func TestExtractHandlesDocumentWithoutBody(t *testing.T) {
 	const frameset = `<html><head><title>Frames</title></head><frameset><frame src="a.html"></frameset></html>`
 	for _, format := range []string{"markdown", "text"} {
-		result, err := extractContent([]byte(frameset), "text/html", "https://example.com/", format)
-		if providerErr, ok := AsProviderError(err); err != nil && (!ok || providerErr.Code != ErrorCodeFetchFailed) {
-			t.Fatalf("%s extract error = %v, want nil or fetch failed", format, err)
+		result, err := extractContent(t.Context(), []byte(frameset), "text/html", "https://example.com/", format)
+		if providerErr, ok := AsProviderError(err); err != nil && (!ok || providerErr.Code != ErrorCodeFetchEmpty) {
+			t.Fatalf("%s extract error = %v, want nil or no readable content", format, err)
 		}
 		if err == nil && result.Title != "Frames" {
 			t.Fatalf("%s title = %q", format, result.Title)
@@ -426,13 +430,15 @@ func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 
 func TestFetchRejectsUnsafeRedirectsInProduction(t *testing.T) {
 	for location, want := range map[string]string{
-		"http://example.com/plain": "redirect to insecure http url is not allowed",
-		"ftp://example.com/file":   "redirect to unsupported scheme",
+		"http://example.com/plain":       "redirect to insecure http url is not allowed",
+		"ftp://example.com/file":         "redirect to unsupported scheme",
+		"https://example.com:0/file":     "invalid redirect port",
+		"https://example.com:65536/file": "invalid redirect port",
 	} {
 		t.Run(location, func(t *testing.T) {
-			client := newSSRFHTTPClient(false, nil)
+			fetcher := prodFetcher()
 			var requests int
-			client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			fetcher.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				requests++
 				if requests > 1 {
 					t.Fatalf("fetch followed unsafe redirect to %s", req.URL)
@@ -445,7 +451,7 @@ func TestFetchRejectsUnsafeRedirectsInProduction(t *testing.T) {
 				}, nil
 			})
 
-			_, err := (&Fetcher{client: client, userAgent: "omnara-agent/test"}).Fetch(context.Background(),
+			_, err := fetcher.Fetch(context.Background(),
 				FetchRequest{URL: "https://example.com/start"})
 			providerErr, ok := AsProviderError(err)
 			if !ok || providerErr.Code != ErrorCodeFetchInvalidURL || !strings.Contains(providerErr.Message, want) {
@@ -496,7 +502,7 @@ func TestFetchTimeoutMapsToRetryableProviderError(t *testing.T) {
 }
 
 func TestFetchDoesNotMarkMultibyteContentWithinCapTruncated(t *testing.T) {
-	body := strings.Repeat("é", fetchExtractedCapChars-5)
+	body := strings.Repeat("é", MaxExtractedBytes/2-5)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = w.Write([]byte(body))
@@ -514,13 +520,13 @@ func TestFetchDoesNotMarkMultibyteContentWithinCapTruncated(t *testing.T) {
 func TestFetchTruncatesExtractedContentOnRuneBoundary(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
-		_, _ = w.Write([]byte(strings.Repeat("é", fetchExtractedCapChars+5)))
+		_, _ = w.Write([]byte(strings.Repeat("é", MaxExtractedBytes/2+5)))
 	}))
 	defer server.Close()
 
 	result, err := devFetcher().Fetch(context.Background(), FetchRequest{URL: server.URL})
 	require.NoError(t, err, "fetch")
 	require.True(t, result.Truncated, "truncated")
-	require.Equal(t, fetchExtractedCapChars, utf8.RuneCountInString(result.Content), "truncated")
+	require.Equal(t, MaxExtractedBytes/2, utf8.RuneCountInString(result.Content), "truncated")
 	require.True(t, utf8.ValidString(result.Content), "truncated")
 }

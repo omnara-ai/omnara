@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 )
 
 // SearchRequest is a provider-neutral web search request. Handlers clamp and
@@ -39,9 +40,10 @@ type SearchProvider interface {
 // ProviderError is a search/fetch failure intended to surface to the model as
 // a structured ok:false tool result.
 type ProviderError struct {
-	Code      string
-	Message   string
-	Retryable bool
+	Code       string
+	Message    string
+	Retryable  bool
+	retryDelay time.Duration
 }
 
 func (e *ProviderError) Error() string {
@@ -57,6 +59,13 @@ func AsProviderError(err error) (*ProviderError, bool) {
 }
 
 const (
+	ErrorCodePDFBusy           = "web_fetch_pdf_busy"
+	ErrorCodeFetchDNS          = "web_fetch_dns"
+	ErrorCodeFetchTLS          = "web_fetch_tls"
+	ErrorCodeFetchRateLimited  = "web_fetch_rate_limited"
+	ErrorCodeFetchDenied       = "web_fetch_access_denied"
+	ErrorCodeFetchEmpty        = "web_fetch_no_content"
+	ErrorCodeFetchCanceled     = "web_fetch_canceled"
 	ErrorCodeRateLimited       = "web_search_rate_limited"
 	ErrorCodeProviderFailed    = "web_search_provider_failed"
 	ErrorCodeFetchBlocked      = "web_fetch_address_blocked"

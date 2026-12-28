@@ -37,8 +37,8 @@ func resolveWebFetchRequest(raw json.RawMessage) (resolvedWebFetchRequest, error
 	if target == "" {
 		return resolvedWebFetchRequest{}, errors.New("url is required")
 	}
-	if !strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://") {
-		return resolvedWebFetchRequest{}, errors.New("url must start with http:// or https://")
+	if _, err := webaccess.ParseFetchURL(target); err != nil {
+		return resolvedWebFetchRequest{}, err
 	}
 	resolved := resolvedWebFetchRequest{
 		URL:            target,
@@ -95,7 +95,7 @@ func runWebFetch(
 			err,
 		)
 	}
-	if call.Executor.WebFetcher == nil {
+	if call.Executor.Web.Fetcher == nil {
 		message := "web fetch is not configured on this deployment"
 		return failWebTool(
 			webaccess.ErrorCodeFetchFailed,
@@ -104,7 +104,7 @@ func runWebFetch(
 			errors.New(message),
 		)
 	}
-	result, err := call.Executor.WebFetcher.Fetch(ctx, webaccess.FetchRequest{
+	result, err := call.Executor.Web.Fetcher.Fetch(ctx, webaccess.FetchRequest{
 		URL:            resolved.URL,
 		Format:         resolved.Format,
 		TimeoutSeconds: resolved.TimeoutSeconds,
@@ -146,10 +146,11 @@ func webFetchToolResultContent(
 	if result.Title != "" {
 		fmt.Fprintf(&rendered, "# %s\n\n", result.Title)
 	}
+	previewStart := rendered.Len() + result.PreviewStart
 	rendered.WriteString(result.Content)
 	if result.Truncated {
 		rendered.WriteString(
-			"\n\n[the upstream extractor truncated this response; all extracted content is shown]",
+			"\n\n[Partial extraction. Some source content is unavailable.]",
 		)
 	}
 	structured := map[string]any{
@@ -167,10 +168,11 @@ func webFetchToolResultContent(
 	if err != nil {
 		return toolResultContent{}, err
 	}
-	return newToolResultContent(
-		textToolResultPart(rendered.String()),
-		structuredPart,
-	), nil
+	content := newToolResultContent(textToolResultPart(rendered.String()), structuredPart)
+	if result.PreviewStart > 0 && result.PreviewStart < len(result.Content) {
+		content.previewStart = previewStart
+	}
+	return content, nil
 }
 
 func failWebTool(

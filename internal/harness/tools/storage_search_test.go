@@ -330,6 +330,7 @@ func TestStorageSearchOversizedEvents(t *testing.T) {
 			[]int{1, 2, 3}, false,
 		},
 		{"below limit", strings.Repeat("x", searchEventBytes-2048) + "TARGET", []int{1}, false},
+		{"web extraction limit", strings.Repeat("x", 2*1024*1024-6) + "TARGET", []int{1}, false},
 		{"only oversized", large, nil, true},
 		{"later match", "TARGET before\n" + large + "\nTARGET after\n", []int{1, 3}, true},
 		{"consecutive oversized", large + "\n" + large + "\nTARGET after\n", []int{3}, true},

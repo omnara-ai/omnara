@@ -425,7 +425,9 @@ The credential service contract has these invariants:
 
 ## Web tools
 
-Web tools work out of the box: `web_fetch` has no vendor dependency, and `web_search` defaults to Exa's keyless endpoint.
+`web_fetch` runs locally in the API and worker, including text extraction from PDFs. Each process runs one PDF extraction at a time and holds at most three PDF downloads in memory, including the one being extracted. Up to 16 requests can download or wait for extraction independently of ordinary pages. Additional PDFs receive a retryable error when the queue fills. Provision memory for the child alongside ordinary API and worker traffic. Cookies last only for a single fetch.
+
+`web_search` uses Exa's keyless endpoint by default. Set the same API key on the worker for model calls and the API for calls from commands. Rate limits return retry guidance. Only a confirmed unbilled Exa overload can trigger an automatic search retry.
 
 | Variable | Purpose | Default | Required |
 | --- | --- | --- | --- |

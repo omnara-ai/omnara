@@ -231,7 +231,7 @@ func TestWebToolsReturnStructuredResultsToProgramCalls(t *testing.T) {
 	search := func(response webaccess.SearchResponse) json.RawMessage {
 		t.Helper()
 		result, err := runWebSearch(context.Background(), asyncToolContext{
-			Executor: Executor{WebSearch: &fakeSearchProvider{response: response}},
+			Executor: Executor{Web: webaccess.Clients{Search: &fakeSearchProvider{response: response}}},
 			Turn:     programTurn,
 			Call:     model.ToolCall{Name: "web_search", Input: json.RawMessage(`{"query":"go releases"}`)},
 		})
@@ -261,9 +261,11 @@ func TestWebToolsReturnStructuredResultsToProgramCalls(t *testing.T) {
 	input, err := json.Marshal(map[string]string{"url": server.URL})
 	require.NoError(t, err)
 	fetched, err := runWebFetch(context.Background(), asyncToolContext{
-		Executor: Executor{WebFetcher: webaccess.NewFetcher(webaccess.FetcherOptions{AllowLoopback: true})},
-		Turn:     programTurn,
-		Call:     model.ToolCall{Name: "web_fetch", Input: input},
+		Executor: Executor{Web: webaccess.Clients{
+			Fetcher: webaccess.NewFetcher(webaccess.FetcherOptions{AllowLoopback: true}),
+		}},
+		Turn: programTurn,
+		Call: model.ToolCall{Name: "web_fetch", Input: input},
 	})
 	require.NoError(t, err)
 	parts := asyncCompletionContent(t, fetched)

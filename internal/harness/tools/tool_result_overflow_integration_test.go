@@ -3,10 +3,12 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -21,6 +23,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/testutil/integrationblob"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/omnara-ai/omnara/internal/webaccess"
+	log "github.com/omnara-ai/omnara/observability/wideevent"
 	"github.com/stretchr/testify/require"
 )
 
@@ -32,6 +35,9 @@ func TestWebFetchOverflowRetrieval(t *testing.T) {
 	for index := range 1000 {
 		fmt.Fprintf(&page, "TARGET %04d %s\n", index, strings.Repeat("é", 30))
 	}
+	page.WriteString(strings.Repeat("extra line\n", 180000))
+	page.WriteString(strings.Repeat("x", webaccess.MaxExtractedBytes-page.Len()-len("LATE_EVIDENCE")))
+	page.WriteString("LATE_EVIDENCE")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
 		_, _ = w.Write([]byte(page.String()))
@@ -40,7 +46,7 @@ func TestWebFetchOverflowRetrieval(t *testing.T) {
 	input, err := json.Marshal(map[string]string{"url": server.URL})
 	require.NoError(t, err)
 	call := startOverflowTestCall(t, &fixture, "web_fetch", string(input))
-	call.Executor.WebFetcher = webaccess.NewFetcher(webaccess.FetcherOptions{AllowLoopback: true})
+	call.Executor.Web.Fetcher = webaccess.NewFetcher(webaccess.FetcherOptions{AllowLoopback: true})
 	require.NoError(t, call.Executor.executeAsyncTool(ctx, call, toolHandler{Async: runWebFetch}))
 	result, err := fixture.Store.Execution().GetToolCall(ctx, toolsTestProjectID, fixture.Agent.ID, call.ToolCallID)
 	require.NoError(t, err)
@@ -58,6 +64,14 @@ func TestWebFetchOverflowRetrieval(t *testing.T) {
 		t.Fatalf("missing path or inline metadata: %s", result.ResultContentParts)
 	}
 	path := parts[0].Value.Path
+	t.Run("late evidence", func(t *testing.T) {
+		setupSandbox(t)
+		call.Call = model.ToolCall{Name: "storage_search", Input: json.RawMessage(
+			`{"path":"` + path + `","args":["-F","-e","LATE_EVIDENCE"]}`)}
+		result, err := runStorageSearchAsync(ctx, call)
+		require.NoError(t, err)
+		require.Contains(t, string(asyncCompletionContent(t, result)), "LATE_EVIDENCE")
+	})
 	for _, test := range []struct {
 		name, input string
 		run         asyncToolHandler
@@ -135,6 +149,9 @@ func TestAsyncToolOverflowPersistenceFailure(t *testing.T) {
 			blobs := &failingOverflowBlobStore{cancel: cancel}
 			fixture := newIntegrationToolFixtureWithMCP(t, ctx, "overflow-failure", false, storage.WithBlobStore(blobs))
 			call := startOverflowTestCall(t, &fixture, "web_fetch", `{"url":"https://example.com"}`)
+			var events bytes.Buffer
+			completionCtx = log.WithLogger(completionCtx, slog.New(slog.NewJSONHandler(&events, nil)))
+			completionCtx = observeWebCall(completionCtx, call.ToolCallID, "web_fetch", call.Turn)
 			content := newToolResultContent(textToolResultPart(strings.Repeat("x", 60000)))
 			var err error
 			if outcome == executionstore.ToolResultOutcomeSucceeded {
@@ -146,6 +163,9 @@ func TestAsyncToolOverflowPersistenceFailure(t *testing.T) {
 			require.NoError(t, err)
 			result, err := fixture.Store.Execution().GetToolCall(ctx, toolsTestProjectID, fixture.Agent.ID, call.ToolCallID)
 			require.NoError(t, err)
+			require.Equal(t, 1, strings.Count(events.String(), `"event.name":"web_tool.result"`))
+			require.Contains(t, events.String(), "tool_result_persistence_failed")
+			require.Contains(t, events.String(), `"web.failure_stage":"persistence"`)
 			expected := "The tool ran successfully, but its result could not be stored."
 			if outcome == executionstore.ToolResultOutcomeFailed {
 				expected = "The tool failed, but its error result could not be stored."
@@ -257,4 +277,47 @@ func startOverflowTestCall(t *testing.T, fixture *integrationToolFixture, name, 
 	})
 	require.NoError(t, err)
 	return asyncToolContext{Executor: Executor{Store: fixture.Store}, Turn: fixture.turn(), Call: call, ToolCallID: id}
+}
+
+func TestWebFetchAnchoredPreviewPreservesArtifact(t *testing.T) {
+	ctx := t.Context()
+	fixture := newIntegrationToolFixtureWithMCP(t, ctx, "anchor-preview", false,
+		storage.WithBlobStore(integrationblob.MustOpen(t, ctx)))
+	intro := strings.Repeat("文", 22000)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte("<title>Résumé</title><main><h2>Pricing</h2><p>Basic $10</p><p>" + intro +
+			"</p><h2 id='pro'>Pricing</h2><p>Professional plan costs $40 per month.</p></main>"))
+	}))
+	defer server.Close()
+	input, err := json.Marshal(map[string]string{"url": server.URL + "#pro"})
+	require.NoError(t, err)
+	call := startOverflowTestCall(t, &fixture, "web_fetch", string(input))
+	call.Executor.Web.Fetcher = webaccess.NewFetcher(webaccess.FetcherOptions{AllowLoopback: true})
+	require.NoError(t, call.Executor.executeAsyncTool(ctx, call, toolHandler{Async: runWebFetch}))
+	result, err := fixture.Store.Execution().GetToolCall(ctx, toolsTestProjectID, fixture.Agent.ID, call.ToolCallID)
+	require.NoError(t, err)
+	require.Equal(t, executionstore.ToolResultOutcomeSucceeded, result.Outcome)
+	var parts []struct {
+		Value struct {
+			Preview, Path string
+			Truncated     bool
+		}
+	}
+	require.NoError(t, json.Unmarshal(result.ResultContentParts, &parts))
+	require.Len(t, parts, 3)
+	require.NotContains(t, string(result.ResultContentParts), "preview_start_byte")
+	preview := parts[0].Value.Preview
+	require.True(t, parts[0].Value.Truncated)
+	require.False(t, parts[2].Value.Truncated)
+	require.Contains(t, preview, "## Pricing")
+	require.Contains(t, preview, "$40")
+	require.NotContains(t, preview, "$10")
+	id, err := resolveArtifactPath(parts[0].Value.Path)
+	require.NoError(t, err)
+	saved, _, err := loadArtifactContent(ctx, call, id)
+	require.NoError(t, err)
+	require.True(t, bytes.Contains(saved, []byte(preview)))
+	require.True(t, bytes.Contains(saved, []byte(intro)))
+	require.True(t, bytes.HasPrefix(saved, []byte("# Résumé\n\n## Pricing\n\nBasic $10")))
 }

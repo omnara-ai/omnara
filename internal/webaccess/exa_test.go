@@ -9,20 +9,43 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/omnara-ai/omnara/internal/ssrf"
+	"github.com/omnara-ai/omnara/internal/testutil"
+	"github.com/omnara-ai/omnara/observability/metrics"
 	"github.com/stretchr/testify/require"
 )
 
-func exaProviderForServer(t *testing.T, server *httptest.Server, apiKey string) ExaProvider {
+func TestExaClientMetricsPath(t *testing.T) {
+	for _, tc := range []struct{ key, path string }{
+		{"test-key", "/search"},
+		{"", "/mcp"},
+		{" \t", "/mcp"},
+	} {
+		set := metrics.New()
+		clients := NewClients(FetcherOptions{}, tc.key, metrics.NewHTTPClientRecorder(set, metrics.SubsystemHTTPClient))
+		provider := testutil.RequireType[*ExaProvider](t, clients.Search)
+		_, err := provider.HTTPClient.Get("https://127.0.0.1/private?tools=example")
+		require.ErrorIs(t, err, ssrf.ErrBlockedAddress)
+		scrape := httptest.NewRecorder()
+		set.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, metrics.ScrapePath, nil))
+		require.Contains(t, scrape.Body.String(), `path="`+tc.path+`"`)
+		require.NotContains(t, scrape.Body.String(), "private")
+		require.NotContains(t, scrape.Body.String(), "tools=")
+	}
+}
+
+func exaProviderForServer(t *testing.T, server *httptest.Server, apiKey string) *ExaProvider {
 	t.Helper()
 	target, err := url.Parse(server.URL)
 	require.NoError(t, err, "parse Exa test server URL")
 	base := server.Client()
-	return ExaProvider{
+	return &ExaProvider{
 		APIKey:     apiKey,
 		HTTPClient: &http.Client{Transport: rewriteExaTransport{target: target, base: base.Transport}},
 	}
@@ -139,7 +162,7 @@ func TestExaProviderKeylessUsesAdvancedMCPFilters(t *testing.T) {
 	require.Len(t, resp.Results, 1, "unexpected results")
 	require.Equal(t, "https://example.org/a", resp.Results[0].URL, "unexpected results")
 	if captured.Query != "rust async" || captured.Type != "auto" || captured.NumResults != 4 ||
-		captured.TextMaxCharacters != exaSnippetChars {
+		!captured.EnableHighlights || captured.HighlightsMaxCharacters != highlightLimit(4) {
 		t.Fatalf("unexpected MCP search arguments: %+v", captured)
 	}
 	if len(captured.IncludeDomains) != 1 || captured.IncludeDomains[0] != "docs.rs" ||
@@ -179,6 +202,7 @@ func TestExaProviderKeylessSurfacesMCPToolErrors(t *testing.T) {
 }
 
 func TestExaProviderKeylessMapsHTTPRateLimit(t *testing.T) {
+	var calls atomic.Int32
 	mcpServer := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "exa-test", Version: "v0"}, nil)
 	handler := sdkmcp.NewStreamableHTTPHandler(func(*http.Request) *sdkmcp.Server { return mcpServer },
 		&sdkmcp.StreamableHTTPOptions{JSONResponse: true})
@@ -193,7 +217,9 @@ func TestExaProviderKeylessMapsHTTPRateLimit(t *testing.T) {
 			Method string `json:"method"`
 		}
 		if json.Unmarshal(body, &request) == nil && request.Method == "tools/call" {
+			calls.Add(1)
 			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Retry-After", "60")
 			w.WriteHeader(http.StatusTooManyRequests)
 			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","error":{"code":-32000,"message":"rate limited"},"id":null}`))
 			return
@@ -203,11 +229,36 @@ func TestExaProviderKeylessMapsHTTPRateLimit(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	provider := exaProviderForServer(t, server, "")
-	_, err := provider.Search(context.Background(), SearchRequest{Query: "anything", NumResults: 1})
-	providerErr, ok := AsProviderError(err)
-	if !ok || providerErr.Code != ErrorCodeRateLimited || !providerErr.Retryable {
-		t.Fatalf("expected retryable HTTP rate-limit error, got %v", err)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	started := time.Now()
+	for i := range 2 {
+		var o Observation
+		_, err := provider.Search(WithObservation(ctx, &o), SearchRequest{Query: "anything", NumResults: 1})
+		require.Equal(t, ErrorCodeRateLimited, o.Reason)
+		if i == 0 {
+			require.Equal(t, 1, o.Attempts)
+			require.Equal(t, http.StatusTooManyRequests, o.Status)
+			require.Equal(t, "response", o.Stage)
+		} else {
+			require.Zero(t, o.Attempts)
+			require.Zero(t, o.Status)
+			require.Equal(t, "cooldown", o.Stage)
+		}
+		providerErr, ok := AsProviderError(err)
+		require.True(t, ok)
+		require.Equal(t, ErrorCodeRateLimited, providerErr.Code)
+		require.True(t, providerErr.Retryable)
+		require.Contains(t, providerErr.Message, "retry in")
 	}
+	provider.keyless.mu.Lock()
+	until := provider.keyless.until
+	provider.keyless.mu.Unlock()
+	require.False(t, until.Before(started.Add(time.Minute)))
+	require.EqualValues(t, 1, calls.Load())
+	stopCtx, stop := context.WithCancel(ctx)
+	stop()
+	require.ErrorIs(t, provider.keyless.wait(stopCtx), context.Canceled)
 }
 
 func TestExaProviderKeylessCapsMCPResponses(t *testing.T) {
@@ -265,12 +316,13 @@ func TestExaProviderDoesNotImmediatelyRetryRateLimit(t *testing.T) {
 	require.Equal(t, 1, attempts, "rate limit attempts")
 }
 
-func TestExaProviderRetriesServerErrorsOnce(t *testing.T) {
+func TestExaProviderRetriesConfirmedOverloadOnce(t *testing.T) {
 	attempts := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		attempts++
 		if attempts == 1 {
-			w.WriteHeader(http.StatusInternalServerError)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"tag":"SERVICE_OVERLOADED"}`))
 			return
 		}
 		_, _ = w.Write([]byte(`{"results":[{"url":"https://ok.example","title":"OK","text":"fine"}]}`))
@@ -322,4 +374,88 @@ func TestRecencyStart(t *testing.T) {
 	}
 	_, ok := recencyStart("", now)
 	require.False(t, ok, "empty recency should not produce a start date")
+}
+
+func TestKeylessSearchDoesNotReportHandshakeStatus(t *testing.T) {
+	server := newExaMCPServer(t, true, func(exaMCPSearchArguments) *sdkmcp.CallToolResult {
+		t.Error("unexpected search")
+		return nil
+	})
+	p := exaProviderForServer(t, server, "")
+	base := p.HTTPClient.Transport
+	p.HTTPClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Body != nil {
+			body, err := io.ReadAll(req.Body)
+			_ = req.Body.Close()
+			if err != nil {
+				return nil, err
+			}
+			if bytes.Contains(body, []byte("tools/call")) {
+				return nil, context.DeadlineExceeded
+			}
+			req.Body = io.NopCloser(bytes.NewReader(body))
+		}
+		return base.RoundTrip(req)
+	})
+	var o Observation
+	_, err := p.Search(WithObservation(t.Context(), &o), SearchRequest{Query: "anything", NumResults: 1})
+	require.Error(t, err)
+	require.Equal(t, 1, o.Attempts)
+	require.Zero(t, o.Status)
+	require.Equal(t, "timeout", o.Reason)
+	require.Empty(t, o.Method)
+}
+
+func TestKeylessSearchCleanupCannotThrottleSuccessfulCalls(t *testing.T) {
+	var cleanups atomic.Int32
+	server := newExaMCPServer(t, true, func(exaMCPSearchArguments) *sdkmcp.CallToolResult {
+		return &sdkmcp.CallToolResult{Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: `{"results":[]}`}}}
+	})
+	p := exaProviderForServer(t, server, "")
+	base := p.HTTPClient.Transport
+	p.HTTPClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodDelete {
+			cleanups.Add(1)
+			return &http.Response{Request: r, StatusCode: http.StatusTooManyRequests,
+				Header: http.Header{"Retry-After": {"60"}}, Body: http.NoBody}, nil
+		}
+		return base.RoundTrip(r)
+	})
+	for range 2 {
+		_, err := p.Search(t.Context(), SearchRequest{Query: "test", NumResults: 1})
+		require.NoError(t, err)
+	}
+	require.EqualValues(t, 2, cleanups.Load())
+}
+
+func TestKeylessCleanupHonorsCallerCancellation(t *testing.T) {
+	server := newExaMCPServer(t, true, func(exaMCPSearchArguments) *sdkmcp.CallToolResult {
+		return &sdkmcp.CallToolResult{Content: []sdkmcp.Content{&sdkmcp.TextContent{
+			Text: `{"results":[{"url":"https://example.org","highlights":["Evidence"]}]}`,
+		}}}
+	})
+	provider := exaProviderForServer(t, server, "")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	base := provider.HTTPClient.Transport
+	closed := make(chan error, 1)
+	provider.HTTPClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method != http.MethodDelete {
+			return base.RoundTrip(req)
+		}
+		cancel()
+		<-req.Context().Done()
+		closed <- req.Context().Err()
+		return nil, req.Context().Err()
+	})
+	res, err := provider.Search(ctx, SearchRequest{Query: "test", NumResults: 1})
+	require.NoError(t, err)
+	require.Len(t, res.Results, 1)
+	require.Equal(t, "Evidence", res.Results[0].Snippet)
+	select {
+	case err := <-closed:
+		require.ErrorIs(t, err, context.Canceled)
+	default:
+		t.Fatal("session was not closed")
+	}
 }

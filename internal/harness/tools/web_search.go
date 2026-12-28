@@ -13,7 +13,7 @@ import (
 
 const (
 	webSearchDefaultResults = 5
-	webSearchMaxResults     = 20
+	webSearchMaxResults     = webaccess.MaxSearchResults
 )
 
 type webSearchRequest struct {
@@ -107,7 +107,7 @@ func runWebSearch(
 			err,
 		)
 	}
-	if call.Executor.WebSearch == nil {
+	if call.Executor.Web.Search == nil {
 		message := "web search is not configured on this deployment"
 		return failWebTool(
 			webaccess.ErrorCodeSearchUnavailable,
@@ -116,7 +116,7 @@ func runWebSearch(
 			errors.New(message),
 		)
 	}
-	response, err := call.Executor.WebSearch.Search(ctx, webaccess.SearchRequest{
+	response, err := call.Executor.Web.Search.Search(ctx, webaccess.SearchRequest{
 		Query:      resolved.Query,
 		NumResults: resolved.NumResults,
 		Recency:    resolved.Recency,

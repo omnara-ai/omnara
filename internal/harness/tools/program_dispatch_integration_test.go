@@ -408,7 +408,9 @@ func TestProgramToolCallInterruptedRunIsReleased(t *testing.T) {
 	close(stopped)
 	failed, err := structuredParts(map[string]any{"error_code": "outcome_unknown"})
 	require.NoError(t, err)
-	failure := executionstore.ToolResultOutcomeFailed
+	failure := executionstore.ToolCallCompletionInput{
+		Outcome: executionstore.ToolResultOutcomeFailed, ResultContentParts: failed,
+	}
 	waiting := func(key string) (executionstore.ProgramToolCallRecord, programClaimAuthority, Turn) {
 		call := fixture.create(t, ctx, key, toolcatalog.ToolNameStorageList, `{"pattern":"/artifacts"}`)
 		claim := fixture.claim(t, ctx, call.ID, executionstore.ProgramToolCallPhaseAuthorize)
@@ -419,14 +421,16 @@ func TestProgramToolCallInterruptedRunIsReleased(t *testing.T) {
 	}
 
 	call, authority, turn := waiting("released")
-	released, err := authority.completeRunning(ctx, executor, turn, call.ID, failure, failed)
+	released, err := authority.completeRunning(ctx, executor, turn, call.ID, failure)
 	require.NoError(t, err)
 	require.Equal(t, executionstore.ToolCallStateReady, released.State)
 	fixture.run(t, ctx, executor, fixture.claim(t, ctx, call.ID, executionstore.ProgramToolCallPhaseExecute))
 	require.Equal(t, executionstore.ToolResultOutcomeSucceeded, fixture.get(t, ctx, call.ID).Outcome)
 
 	call, authority, turn = waiting("finished")
-	done, err := authority.completeRunning(ctx, executor, turn, call.ID, executionstore.ToolResultOutcomeSucceeded, failed)
+	done, err := authority.completeRunning(ctx, executor, turn, call.ID, executionstore.ToolCallCompletionInput{
+		Outcome: executionstore.ToolResultOutcomeSucceeded, ResultContentParts: failed,
+	})
 	require.NoError(t, err)
 	require.Equal(t, executionstore.ToolCallStateCompleted, done.State)
 
@@ -434,7 +438,7 @@ func TestProgramToolCallInterruptedRunIsReleased(t *testing.T) {
 	authority.started = new(atomic.Bool)
 	turn.authority = authority
 	turn.markStarted()
-	done, err = authority.completeRunning(ctx, executor, turn, call.ID, failure, failed)
+	done, err = authority.completeRunning(ctx, executor, turn, call.ID, failure)
 	require.NoError(t, err)
 	require.Equal(t, executionstore.ToolCallStateCompleted, done.State)
 	require.Equal(t, executionstore.ToolResultOutcomeFailed, done.Outcome)
@@ -443,7 +447,7 @@ func TestProgramToolCallInterruptedRunIsReleased(t *testing.T) {
 	authority.started = new(atomic.Bool)
 	turn.authority = authority
 	turn.markHandlerStarted()
-	released, err = authority.completeRunning(ctx, executor, turn, call.ID, failure, failed)
+	released, err = authority.completeRunning(ctx, executor, turn, call.ID, failure)
 	require.NoError(t, err)
 	require.Equal(t, executionstore.ToolCallStateReady, released.State)
 
@@ -451,7 +455,7 @@ func TestProgramToolCallInterruptedRunIsReleased(t *testing.T) {
 	authority.started, authority.builtIn = new(atomic.Bool), true
 	turn.authority = authority
 	turn.markHandlerStarted()
-	done, err = authority.completeRunning(ctx, executor, turn, call.ID, failure, failed)
+	done, err = authority.completeRunning(ctx, executor, turn, call.ID, failure)
 	require.NoError(t, err)
 	require.Equal(t, executionstore.ToolCallStateCompleted, done.State,
 		"a built-in tool interrupted while running fails, as a model's call does, rather than running again")

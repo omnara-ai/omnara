@@ -10,6 +10,7 @@ import (
 
 type toolResultContent struct {
 	parts          []toolResultPart
+	previewStart   int
 	isSet          bool
 	outcomeUnknown bool
 }

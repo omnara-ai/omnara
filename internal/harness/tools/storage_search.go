@@ -30,7 +30,7 @@ import (
 
 const searchLineBytes = 256
 const searchInitialBufferBytes = 64 * 1024
-const searchEventBytes = 2 * 1024 * 1024
+const searchEventBytes = 2*1024*1024 + 16*1024
 const searchStoreBatchSize = 32
 const searchEntryOverheadBytes = 64
 
@@ -408,7 +408,7 @@ func (s *searchStream) read(stdout io.Reader) error {
 			}
 			skipping = true
 			s.output.result.Truncated = true
-			s.output.result.IncompleteReason = "oversized search events were skipped; results are incomplete"
+			s.output.result.IncompleteReason = "oversized events skipped; use storage_read with offset_char"
 			continue
 		}
 		if !skipping && len(data) > 0 {

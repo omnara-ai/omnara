@@ -40,6 +40,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage"
 	"github.com/omnara-ai/omnara/internal/storage/memorystore"
 	"github.com/omnara-ai/omnara/internal/webaccess"
+	"github.com/omnara-ai/omnara/internal/webpdf"
 	"github.com/omnara-ai/omnara/observability/metrics"
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
 )
@@ -52,6 +53,7 @@ const (
 )
 
 func main() {
+	webpdf.RunChild()
 	log := slog.New(logpkg.NewJSONHandler(os.Stdout, nil))
 
 	cfg, err := config.Load()
@@ -181,13 +183,7 @@ func main() {
 		),
 		httpRecorder,
 	)
-	mcpAuth, webFetcher := newOutboundClients(cfg)
-	searchHTTPClient := metrics.NewObservedHTTPClient(
-		outboundhttp.NewPublicClient(outboundhttp.PublicClientOptions{}),
-		httpRecorder,
-		metrics.WithHTTPClientPathLabel("/search"),
-	)
-	searchProvider := webaccess.ExaProvider{APIKey: cfg.ExaAPIKey, HTTPClient: searchHTTPClient}
+	mcpAuth, web := newOutboundClients(cfg, httpRecorder)
 	machinePoolManager := machinepool.NewManager(
 		store.Execution(), store.Identity(), cfg.PublicAPIURL, cfg.DaemonDownloadURLs(), httpRecorder,
 		cfg.EndpointAllowlist,
@@ -261,8 +257,7 @@ func main() {
 			Store:                 store,
 			Skills:                store.Skills(),
 			IntegrationHTTPClient: integrationHTTPClient,
-			WebSearch:             searchProvider,
-			WebFetcher:            webFetcher,
+			Web:                   web,
 			MachinePoolManager:    machinePoolManager,
 			BackgroundRunner:      backgroundRunner,
 			SkillBroadcaster:      skillBroadcaster,
@@ -460,9 +455,12 @@ func main() {
 	}
 }
 
-func newOutboundClients(cfg config.Config) (mcp.AuthOptions, *webaccess.Fetcher) {
-	return mcp.NewAuthOptions(cfg.AllowInsecureDev, cfg.EndpointAllowlist), webaccess.NewFetcher(
+func newOutboundClients(
+	cfg config.Config, recorder *metrics.HTTPClientRecorder,
+) (mcp.AuthOptions, webaccess.Clients) {
+	return mcp.NewAuthOptions(cfg.AllowInsecureDev, cfg.EndpointAllowlist), webaccess.NewClients(
 		webaccess.FetcherOptions{AllowLoopback: cfg.AllowInsecureDev, Allowlist: cfg.WebFetchAllowlist},
+		cfg.ExaAPIKey, recorder,
 	)
 }
 

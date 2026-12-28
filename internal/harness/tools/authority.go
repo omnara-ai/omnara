@@ -31,7 +31,7 @@ type toolAuthority interface {
 		context.Context, Executor, Turn, uuid.UUID, executionstore.ToolResultOutcome, json.RawMessage,
 	) (executionstore.ToolCallRecord, error)
 	completeRunning(
-		context.Context, Executor, Turn, uuid.UUID, executionstore.ToolResultOutcome, json.RawMessage,
+		context.Context, Executor, Turn, uuid.UUID, executionstore.ToolCallCompletionInput,
 	) (executionstore.ToolCallRecord, error)
 	requeue(context.Context, Executor, Turn, uuid.UUID) error
 }
@@ -97,11 +97,11 @@ func (runtimeLockAuthority) complete(
 
 func (runtimeLockAuthority) completeRunning(
 	ctx context.Context, e Executor, turn Turn, id uuid.UUID,
-	outcome executionstore.ToolResultOutcome, parts json.RawMessage,
+	result executionstore.ToolCallCompletionInput,
 ) (executionstore.ToolCallRecord, error) {
 	return e.Store.Execution().CompleteRuntimeToolCall(ctx, executionstore.CompleteRuntimeToolCallInput{
 		ProjectID: turn.ProjectID, AgentID: turn.AgentID, ID: id, RuntimeLockID: turn.RuntimeLockID,
-		Outcome: outcome, ResultContentParts: parts,
+		Outcome: result.Outcome, ResultContentParts: result.ResultContentParts, PreviewStart: result.PreviewStart,
 	})
 }
 
@@ -349,15 +349,15 @@ func (a programClaimAuthority) complete(
 
 func (a programClaimAuthority) completeRunning(
 	ctx context.Context, e Executor, turn Turn, id uuid.UUID,
-	outcome executionstore.ToolResultOutcome, parts json.RawMessage,
+	result executionstore.ToolCallCompletionInput,
 ) (executionstore.ToolCallRecord, error) {
-	if outcome != executionstore.ToolResultOutcomeSucceeded && a.interrupted() {
+	if result.Outcome != executionstore.ToolResultOutcomeSucceeded && a.interrupted() {
 		if err := a.requeue(ctx, e, turn, id); err != nil {
 			return executionstore.ToolCallRecord{}, err
 		}
 		return e.Store.Execution().GetToolCall(ctx, turn.ProjectID, turn.AgentID, id)
 	}
-	return a.complete(ctx, e, turn, id, outcome, parts)
+	return a.complete(ctx, e, turn, id, result.Outcome, result.ResultContentParts)
 }
 
 func (a programClaimAuthority) requeue(ctx context.Context, e Executor, _ Turn, id uuid.UUID) error {

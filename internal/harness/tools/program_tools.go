@@ -115,8 +115,9 @@ func (e Executor) runProgramToolCall(
 		report.failed(contentErr)
 		return errors.Join(err, contentErr)
 	}
-	if _, completeErr := turn.toolAuthority().complete(ctx, e, turn, claim.ID, executionstore.ToolResultOutcomeFailed,
-		parts); completeErr != nil && !errors.Is(completeErr, storeerr.ErrRuntimeLockInactive) {
+	_, completeErr := e.completeToolCall(ctx, turn, &claim.ToolCallRecord,
+		executionstore.ToolResultOutcomeFailed, parts, "")
+	if completeErr != nil && !errors.Is(completeErr, storeerr.ErrRuntimeLockInactive) {
 		report.failed(completeErr)
 		return errors.Join(err, completeErr)
 	}

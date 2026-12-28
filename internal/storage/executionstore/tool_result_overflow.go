@@ -33,6 +33,7 @@ type toolResultOverflow struct {
 	contentType    string
 	hidden         bool
 	retainedBlocks []CreateContentBlockInput
+	previewStart   int
 }
 
 func prepareToolResultOverflow(
@@ -90,7 +91,8 @@ func (overflow *toolResultOverflow) contentParts(id uuid.UUID) (json.RawMessage,
 	if err != nil {
 		return nil, err
 	}
-	chunk := overflow.content[:min(len(overflow.content), toolResultPreviewBytes+utf8.UTFMax)]
+	chunk := overflow.content[overflow.previewStart:]
+	chunk = chunk[:min(len(chunk), toolResultPreviewBytes+utf8.UTFMax)]
 	preview, err := InlineToolResultPreview(string(chunk))
 	if err != nil {
 		return nil, err
@@ -152,6 +154,7 @@ func (s *Store) prepareToolResult(
 	ctx context.Context,
 	projectID, agentID, callID uuid.UUID,
 	parts json.RawMessage,
+	previewStart int,
 ) (json.RawMessage, error) {
 	blocks, err := parseToolResultContentBlocks(parts)
 	if err != nil {
@@ -178,6 +181,10 @@ func (s *Store) prepareToolResult(
 	}
 	if overflow.content == nil {
 		return canonical, nil
+	}
+	if overflow.contentType == "text/plain" && previewStart > 0 && previewStart < len(overflow.content) &&
+		utf8.RuneStart(overflow.content[previewStart]) {
+		overflow.previewStart = previewStart
 	}
 	key := overflowArtifactKey(callID, canonical)
 	artifact, err := s.q.GetArtifactByIdempotencyKey(ctx, dbsqlc.GetArtifactByIdempotencyKeyParams{

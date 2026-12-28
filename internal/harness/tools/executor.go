@@ -121,8 +121,9 @@ func (e Executor) DispatchRecordedToolCall(
 	if execErr != nil {
 		outcome = executionstore.ToolResultOutcomeFailed
 		if errors.Is(execErr, ErrToolAuthorizationInvalidated) {
+			errorCode = ErrToolAuthorizationInvalidated.Error()
 			content, err = structuredToolResultContent(map[string]any{
-				"error_code": ErrToolAuthorizationInvalidated.Error(),
+				"error_code": errorCode,
 				"error":      "The approved tool request changed before it could run. Submit a new tool call for approval.",
 			})
 			if err != nil {
@@ -144,7 +145,7 @@ func (e Executor) DispatchRecordedToolCall(
 	if err != nil {
 		return Result{}, fmt.Errorf("marshal tool result content parts: %w", err)
 	}
-	completed, err := turn.toolAuthority().complete(ctx, e, turn, proposal.ID, outcome, contentParts)
+	completed, err := e.completeToolCall(ctx, turn, &proposal, outcome, contentParts, errorCode)
 	if err != nil {
 		return Result{}, fmt.Errorf("complete tool call: %w", err)
 	}
@@ -186,9 +187,7 @@ func (e Executor) FailRunnableToolCall(
 	if err != nil {
 		return err
 	}
-	_, err = turn.toolAuthority().complete(
-		ctx, e, turn, record.ID, executionstore.ToolResultOutcomeFailed, contentParts,
-	)
+	_, err = e.completeToolCall(ctx, turn, &record, executionstore.ToolResultOutcomeFailed, contentParts, "")
 	return err
 }
 

@@ -87,3 +87,7 @@ func implicit(name string) bool {
 }
 
 var toolNamePattern = regexp.MustCompile(ToolNamePattern)
+
+func IsWebToolName(name string) bool {
+	return name == ToolNameWebFetch || name == ToolNameWebSearch
+}

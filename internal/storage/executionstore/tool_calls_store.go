@@ -21,11 +21,13 @@ type CompleteToolCallInput struct {
 	Outcome            ToolResultOutcome
 	RuntimeLockID      uuid.UUID
 	ResultContentParts json.RawMessage
+	PreviewStart       int
 }
 
 type ToolCallCompletionInput struct {
 	Outcome            ToolResultOutcome
 	ResultContentParts json.RawMessage
+	PreviewStart       int
 }
 
 type CompleteRuntimeToolCallInput struct {
@@ -35,6 +37,7 @@ type CompleteRuntimeToolCallInput struct {
 	RuntimeLockID      uuid.UUID
 	Outcome            ToolResultOutcome
 	ResultContentParts json.RawMessage
+	PreviewStart       int
 }
 
 type CompleteCustomToolCallInput struct {
@@ -212,7 +215,8 @@ func (s *Store) CompleteToolCall(
 	ctx context.Context,
 	input CompleteToolCallInput,
 ) (ToolCallRecord, error) {
-	parts, err := s.prepareToolResult(ctx, input.ProjectID, input.AgentID, input.ID, input.ResultContentParts)
+	parts, err := s.prepareToolResult(ctx, input.ProjectID, input.AgentID, input.ID,
+		input.ResultContentParts, input.PreviewStart)
 	if err != nil {
 		return ToolCallRecord{}, err
 	}
@@ -310,7 +314,7 @@ func (s *Store) CompleteCustomToolCall(
 	ctx context.Context,
 	input CompleteCustomToolCallInput,
 ) (CompleteCustomToolCallResult, error) {
-	parts, err := s.prepareToolResult(ctx, input.ProjectID, input.AgentID, input.ID, input.ContentBlocks)
+	parts, err := s.prepareToolResult(ctx, input.ProjectID, input.AgentID, input.ID, input.ContentBlocks, 0)
 	if err != nil {
 		return CompleteCustomToolCallResult{}, err
 	}
@@ -391,5 +395,5 @@ func (s *Store) CompleteRuntimeToolCall(
 	}
 	return s.CompleteToolCall(ctx, CompleteToolCallInput{ProjectID: input.ProjectID, AgentID: input.AgentID,
 		ID: input.ID, RuntimeLockID: input.RuntimeLockID, Outcome: input.Outcome,
-		ResultContentParts: input.ResultContentParts})
+		ResultContentParts: input.ResultContentParts, PreviewStart: input.PreviewStart})
 }
