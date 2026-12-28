@@ -57,7 +57,8 @@ func assertAnthropicStreamClosedBeforeError(t *testing.T, sink *recordingSink) {
 
 func TestAnthropicConsumeStreamParsesViaParseResponse(t *testing.T) {
 	stream := anthropicSSE(
-		[2]string{"message_start", `{"message":{"id":"msg_1","model":"claude-test-served","usage":{"input_tokens":10}}}`},
+		[2]string{"message_start", `{"message":{"id":"msg_1","model":"claude-test-served",` +
+			`"usage":{"input_tokens":10,"output_tokens":1}}}`},
 		[2]string{"content_block_start", `{"index":0,"content_block":{"type":"thinking","thinking":""}}`},
 		[2]string{"content_block_delta", `{"index":0,"delta":{"type":"thinking_delta","thinking":"pondering"}}`},
 		[2]string{"content_block_delta", `{"index":0,"delta":{"type":"signature_delta","signature":"sig-abc"}}`},
@@ -129,7 +130,8 @@ func TestAnthropicConsumeStreamParsesViaParseResponse(t *testing.T) {
 
 func TestAnthropicConsumeStreamTruncatedIsError(t *testing.T) {
 	stream := anthropicSSE(
-		[2]string{"message_start", `{"message":{"id":"msg_1","model":"claude-test","usage":{"input_tokens":13}}}`},
+		[2]string{"message_start", `{"message":{"id":"msg_1","model":"claude-test",` +
+			`"usage":{"input_tokens":13,"output_tokens":1}}}`},
 		[2]string{"content_block_start", `{"index":0,"content_block":{"type":"text","text":""}}`},
 		[2]string{"content_block_delta", `{"index":0,"delta":{"type":"text_delta","text":"partial"}}`},
 	)
@@ -142,6 +144,7 @@ func TestAnthropicConsumeStreamTruncatedIsError(t *testing.T) {
 	require.Equal(t, "msg_1", resp.ID, "truncated stream evidence = %+v", resp)
 	require.Equal(t, "claude-test", resp.ServedProviderModelSlug, "truncated stream evidence = %+v", resp)
 	require.Equal(t, modelenvelope.Reported(13), resp.Usage.UncachedInputTokens)
+	require.Equal(t, modelenvelope.Reported(1), resp.Usage.OutputTokens)
 	require.True(t, resp.Usage.Incomplete, "truncated stream evidence = %+v", resp)
 	assertAnthropicStreamClosedBeforeError(t, sink)
 }

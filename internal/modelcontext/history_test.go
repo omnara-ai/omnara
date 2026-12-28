@@ -38,13 +38,13 @@ func TestCanonicalHistoryUsesStoredContentOrder(t *testing.T) {
 		case AssistantToolCallEntry:
 			got = append(got, entry.ToolCall.ProviderCallID)
 		case AssistantBlockEntry:
-			got = append(got, string(entry.Content))
+			got = append(got, string(entry.Type)+":"+entry.Text)
 		default:
 			t.Fatalf("unexpected assistant content entry %T", entry)
 		}
 	}
 	require.Equal(t,
-		`{"type":"text","text":"before"}|call-1|{"type":"reasoning","text":"between"}|call-2|{"type":"text","text":"after"}`,
+		"text:before|call-1|reasoning:between|call-2|text:after",
 		strings.Join(got, "|"), "assistant content")
 	require.Len(t, history[0].ToolResults, 2, "tool result order")
 	require.Equal(t, "call-1", history[0].ToolResults[0].ProviderCallID, "tool result order")
@@ -116,4 +116,39 @@ func TestCanonicalHistoryRejectsProviderWireRole(t *testing.T) {
 	}}})
 	require.Error(t, err, "provider wire role error")
 	require.Contains(t, err.Error(), "unsupported message role", "provider wire role error")
+}
+
+func TestHistoryProjectionsIsolateMediaAndReplacedContent(t *testing.T) {
+	const id = "019b18be-0000-7000-8000-00000000a035"
+	mediaRef := json.RawMessage(`[{"type":"media_ref","artifact_id":"` + id + `"}]`)
+	bundle := Bundle{
+		Messages: []Message{
+			{Sequence: 1, Role: modelprotocol.RoleUser, Content: mediaRef},
+			{Sequence: 2, Role: modelprotocol.RoleAssistant, ModelCallContextID: "ctx",
+				Content: json.RawMessage(`[{"type":"tool_call","tool_call_id":"call"}]`)},
+		},
+		ToolResults: []ToolResultRef{{
+			ResultEventSequence: 3, ToolCallID: "call", ModelCallContextID: "ctx", ContentParts: mediaRef,
+		}},
+		RenderedMedia: []RenderedMedia{
+			{Occurrence: MediaOccurrenceRef{ownerKind: mediaOccurrenceOwnerToolResult}, Media: ResolvedMedia{ArtifactID: id}},
+		},
+	}
+	var builder HistoryBuilder
+	first, err := builder.Build(bundle)
+	require.NoError(t, err)
+	require.Nil(t, first[0].UserContent[0].Media)
+	require.NotNil(t, first[1].ToolResults[0].Blocks[0].Media)
+	bundle.RenderedMedia = nil
+	second, err := builder.Build(bundle)
+	require.NoError(t, err)
+	require.Nil(t, second[1].ToolResults[0].Blocks[0].Media)
+	replacement := json.RawMessage(`[{"type":"text","text":"reference only"}]`)
+	bundle.Messages[0].Content = replacement
+	bundle.ToolResults[0].ContentParts = replacement
+	third, err := builder.Build(bundle)
+	require.NoError(t, err)
+	require.Equal(t, "reference only", third[0].UserContent[0].Text)
+	require.Equal(t, "reference only", third[1].ToolResults[0].Blocks[0].Text)
+	require.NotNil(t, first[1].ToolResults[0].Blocks[0].Media)
 }
