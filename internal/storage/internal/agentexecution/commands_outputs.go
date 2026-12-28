@@ -231,7 +231,11 @@ func (h *Handle) AcceptOutput(ctx context.Context, input AcceptOutputInput) (Acc
 				pipelined = false
 			}
 		}
-		released := pipelined && input.FinishClaim && ParentEffectKind(input.Response) == ""
+		var parentEffect string
+		if h.route.AgentID != h.route.RootAgentID {
+			parentEffect = ParentEffectKind(input.Response)
+		}
+		released := pipelined && input.FinishClaim && parentEffect == ""
 		if pipelined {
 			if err = h.queueOutputSuccess(ctx, &batch, source, evidence); err != nil {
 				return AcceptedOutput{}, err
@@ -283,9 +287,9 @@ func (h *Handle) AcceptOutput(ctx context.Context, input AcceptOutputInput) (Acc
 				break
 			}
 		}
-		if kind := ParentEffectKind(input.Response); kind != "" {
+		if parentEffect != "" {
 			if err = h.parentEffect(ctx,
-				kind,
+				parentEffect,
 				strings.TrimSpace(input.Response.Text()),
 				"model_output:"+outputID.String(),
 				uuid.Nil,

@@ -49,10 +49,13 @@ subagents:
 			require.NoError(t, err)
 			_, _, _, err = f.Store.Execution().CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{ProjectID: kernelTestProjectID, AgentID: launch.Agent.ID, Actor: kernelTestOmnaraActorParams(t, kernelTestUserID), ContentBlocks: json.RawMessage(`[{"type":"text","text":"list agents"}]`), IdempotencyKey: "count-input"})
 			require.NoError(t, err)
-			var fences atomic.Int64
+			var fences, releases atomic.Int64
 			trace := &integrationdb.QueryTrace{OnQuery: func(sql string) {
 				if strings.Contains(sql, "name: FenceModelPreparation ") {
 					fences.Add(1)
+				}
+				if strings.Contains(sql, "name: QueueExecutionRelease ") {
+					releases.Add(1)
 				}
 			}}
 			config := f.Pool.Config()
@@ -61,7 +64,13 @@ subagents:
 			require.NoError(t, err)
 			defer pool.Close()
 			counted := storage.NewStore(pool, storage.WithSecretKeyWrapper(kernelTestKeyWrapper(t)))
-			client := &sequenceKernelModel{providerModelSlug: "commit-count", responses: []model.Response{{ID: "count-response", StopReason: model.StopReasonToolUse, Content: modeltest.ResponsePartsForToolCalls([]model.ToolCall{{ID: "count-call", Name: toolcatalog.ToolNameListAgents, Input: json.RawMessage(`{}`)}})}}}
+			client := &sequenceKernelModel{providerModelSlug: "commit-count", responses: []model.Response{
+				{ID: "count-response", StopReason: model.StopReasonToolUse, Content: modeltest.ResponsePartsForToolCalls(
+					[]model.ToolCall{{ID: "count-call", Name: toolcatalog.ToolNameListAgents, Input: json.RawMessage(`{}`)}},
+				)},
+				{ID: "count-answer", StopReason: model.StopReasonEndTurn,
+					Content: []model.ResponsePart{{Type: "text", Text: "done"}}},
+			}}
 			executor := AgentExecutor{Store: counted, ModelResolver: liveTestModelResolver(counted, client)}
 			if merged {
 				var revision uuid.UUID
@@ -118,7 +127,7 @@ subagents:
 			t.Logf("model trips=%d base=%d facts=%d contexts=%d",
 				trace.RoundTrips.Load(), trace.ExecutionBase.Load(), trace.ExecutionFacts.Load(), trace.ExecutionContexts.Load())
 			if merged {
-				require.LessOrEqual(t, modelStatements, int64(40), "merged model statement count")
+				require.LessOrEqual(t, modelStatements, int64(39), "merged model statement count")
 			}
 			t.Logf("%s: %d statements for one model step", name, modelStatements)
 			toolClaimInput := kernelTestClaimInput(f.Now)
@@ -166,7 +175,7 @@ subagents:
 				require.LessOrEqual(t, toolStatements, int64(38), "merged list_agents statement count")
 			}
 			if inline {
-				require.LessOrEqual(t, toolStatements, int64(23), "tools and next model preparation")
+				require.LessOrEqual(t, toolStatements, int64(22), "tools and next model preparation")
 				require.LessOrEqual(t, trace.RoundTrips.Load()-modelTrips, int64(18))
 				require.EqualValues(t, 0, trace.ExecutionBase.Load())
 				require.EqualValues(t, 3, trace.ExecutionFacts.Load())
@@ -185,6 +194,16 @@ subagents:
 			require.Equal(t, 1, results)
 			if inline {
 				require.Zero(t, wakes)
+				// A root answer has no parent to notify. It should use the same
+				// single-agent lock and batched release as the tool proposal.
+				releases.Store(0)
+				answer := modelWorkExecutionFromClaimForKernelTest(claim, f.Now)
+				disposition, err := executor.ExecuteModelWorkStep(ctx, answer)
+				require.NoError(t, err)
+				require.Equal(t, executionstore.StepFinished, disposition)
+				require.EqualValues(t, 4, trace.Commits.Load())
+				require.Zero(t, trace.ExecutionBase.Load())
+				require.EqualValues(t, 1, releases.Load())
 				return
 			}
 			require.Equal(t, 1, wakes)

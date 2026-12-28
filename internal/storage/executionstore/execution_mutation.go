@@ -53,7 +53,9 @@ func lockExecution(ctx context.Context, unit *agentexecution.Unit, projectID, ag
 func beginStepExecution(
 	ctx context.Context, s *Store, projectID, agentID, rootID uuid.UUID, includeParent bool, runtimeID uuid.UUID,
 ) (*agentexecution.Unit, *agentexecution.Handle, error) {
-	if rootID == uuid.Nil || includeParent {
+	// LockStepAgent verifies the supplied root against the locked row. A
+	// terminal response only needs a family plan when a parent can receive it.
+	if rootID == uuid.Nil || (includeParent && rootID != agentID) {
 		return beginExecution(ctx, s, projectID, agentID, includeParent, runtimeID)
 	}
 	unit, err := s.cell.Begin(ctx)
