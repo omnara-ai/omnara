@@ -25,8 +25,9 @@ type ToolOwner struct {
 	ActionID      uuid.UUID
 }
 type ToolCompletion struct {
-	Prepared  *PreparedContent
-	Authorize bool
+	Prepared               *PreparedContent
+	Authorize              bool
+	FenceConflictingReplay bool
 	ToolRef
 	Outcome string
 	Content []Content
@@ -231,10 +232,17 @@ func (h *Handle) WaitForTool(ctx context.Context, ref ToolRef, owner ToolOwner) 
 func (h *Handle) CompleteTool(ctx context.Context, input ToolCompletion) (CompletedTool, error) {
 	return executeCommand(ctx, h, func(m *executionMutation) (CompletedTool, error) {
 		row, err := h.tool(ctx, input.ID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return CompletedTool{}, storeerr.ErrNotFound
+		}
 		if err != nil {
 			return CompletedTool{}, err
 		}
-		if row.State != "completed" {
+		// A full claimed batch holds the agent lock and created this runtime
+		// in the same transaction. CompleteExecutionTool fences every write
+		// against cancellation and the database clock, including later tools.
+		claimed := h.claimTools != nil && input.RuntimeLockID != uuid.Nil && h.lockedRuntimeID == input.RuntimeLockID
+		if !claimed && row.State != "completed" {
 			if err := h.FenceRuntime(ctx, input.RuntimeLockID); err != nil {
 				return CompletedTool{}, err
 			}
@@ -252,7 +260,19 @@ func (h *Handle) CompleteTool(ctx context.Context, input ToolCompletion) (Comple
 		default:
 			return CompletedTool{}, storeerr.ErrStateTransitionConflict
 		}
-		return h.completeTool(ctx, m, row, input.Outcome, input.Content, input.RuntimeLockID, nil, input.Prepared)
+		completed, err := h.completeTool(ctx, m, row, input.Outcome, input.Content, input.RuntimeLockID, nil, input.Prepared)
+		// A lease can expire before the write, even with the row locked.
+		// Only a matching replay may succeed after the runtime has gone.
+		if errors.Is(err, storeerr.ErrStateTransitionConflict) ||
+			input.FenceConflictingReplay && errors.Is(err, storeerr.ErrIdempotencyConflict) {
+			if fenceErr := h.FenceRuntime(ctx, input.RuntimeLockID); fenceErr != nil {
+				if errors.Is(fenceErr, storeerr.ErrRuntimeLockInactive) {
+					return CompletedTool{}, fenceErr
+				}
+				return CompletedTool{}, errors.Join(err, fenceErr)
+			}
+		}
+		return completed, err
 	})
 }
 

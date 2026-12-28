@@ -180,7 +180,7 @@ subagents:
 			if inline {
 				require.Zero(t, clockReads.Load(), "a fresh tool result carries the database time")
 				require.LessOrEqual(t, toolStatements, int64(19), "tools and next model preparation")
-				require.LessOrEqual(t, trace.RoundTrips.Load()-modelTrips, int64(14))
+				require.LessOrEqual(t, trace.RoundTrips.Load()-modelTrips, int64(13))
 				require.EqualValues(t, 0, trace.ExecutionBase.Load())
 				require.EqualValues(t, 3, trace.ExecutionFacts.Load())
 				require.EqualValues(t, 1, trace.ExecutionContexts.Load())
@@ -437,6 +437,44 @@ func TestDatabaseToolClaimBatchAndFallback(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDatabaseToolClaimExpiresBetweenResults(t *testing.T) {
+	ctx := t.Context()
+	f, agentID := databaseToolClaimFixture(t, []model.ToolCall{
+		{ID: "first", Name: "list_agents", Input: json.RawMessage(`{}`)},
+		{ID: "second", Name: "list_agents", Input: json.RawMessage(`{}`)},
+	}, "")
+	// Move the lease into the past after the first write. The second tool
+	// must reject it and roll back the entire batch, including that write.
+	_, err := f.Pool.Exec(ctx, `
+CREATE FUNCTION expire_claim_for_test() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE agent_runtime_locks
+       SET started_at = statement_timestamp() - interval '3 minutes',
+           renewed_at = statement_timestamp() - interval '2 minutes',
+           lease_expires_at = statement_timestamp() - interval '1 minute'
+     WHERE agent_id = NEW.agent_id;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER expire_claim_for_test AFTER INSERT ON tool_call_results
+FOR EACH ROW EXECUTE FUNCTION expire_claim_for_test();`)
+	require.NoError(t, err)
+	input := kernelTestClaimInput(f.Now)
+	input.DatabaseTools = tools.PlanDatabaseTool
+	_, _, err = f.Store.Execution().ClaimNextAgentWork(ctx, input)
+	require.ErrorIs(t, err, storeerr.ErrRuntimeLockInactive)
+	var results, events, leases, attempts int
+	require.NoError(t, f.Pool.QueryRow(ctx, `
+SELECT (SELECT count(*) FROM tool_call_results WHERE agent_id=$1),
+       (SELECT count(*) FROM agent_events WHERE agent_id=$1 AND tool_call_result_id IS NOT NULL),
+       (SELECT count(*) FROM agent_runtime_locks WHERE agent_id=$1),
+       (SELECT count(*) FROM model_call_contexts WHERE agent_id=$1)`, agentID).
+		Scan(&results, &events, &leases, &attempts))
+	require.Zero(t, results)
+	require.Zero(t, events)
+	require.Zero(t, leases)
+	require.Equal(t, 1, attempts)
 }
 
 func TestDatabaseToolClaimOverlappingReplay(t *testing.T) {

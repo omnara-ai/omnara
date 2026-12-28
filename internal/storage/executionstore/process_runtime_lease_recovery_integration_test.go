@@ -366,6 +366,45 @@ func TestReapedModelCallWorkerCannotPublishAfterReplacementClaim(t *testing.T) {
 	})
 }
 
+func TestCompleteRuntimeToolCallReplayChecksOwnershipOnlyForDifferentOutcomes(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newProcessDaemonFixture(t, ctx, "runtime_tool_replay")
+	id := createToolCallForProcessTest(t, ctx, f, "runtime_tool_replay", "run_command")
+	_, err := startAsyncToolCallForTest(ctx, f.Store, executionstore.ExecuteToolCallInput{
+		ProjectID: testProjectID, AgentID: f.AgentID, ToolCallID: id, RuntimeLockID: f.Lock.ID,
+	})
+	require.NoError(t, err)
+	parts, err := executionstore.ToolResultContentParts(json.RawMessage(`{"ok":true}`))
+	require.NoError(t, err)
+	in := executionstore.CompleteRuntimeToolCallInput{
+		ProjectID: testProjectID, AgentID: f.AgentID, ID: id, RuntimeLockID: f.Lock.ID,
+		Outcome: executionstore.ToolResultOutcomeSucceeded, ResultContentParts: parts,
+	}
+	complete := f.Store.Execution().CompleteRuntimeToolCall
+	first, err := complete(ctx, in)
+	require.NoError(t, err)
+	in.Outcome = executionstore.ToolResultOutcomeFailed
+	_, err = complete(ctx, in)
+	require.ErrorIs(t, err, storeerr.ErrIdempotencyConflict)
+
+	_, err = requestAgentRuntimeCancelForTest(ctx, f.Store, testProjectID, f.AgentID, f.Now.Add(time.Second))
+	require.NoError(t, err)
+	_, err = complete(ctx, in)
+	require.ErrorIs(t, err, storeerr.ErrRuntimeLockInactive)
+	in.Outcome = executionstore.ToolResultOutcomeSucceeded
+	in.ResultContentParts, err = executionstore.ToolResultContentParts(json.RawMessage(`{"ok":false}`))
+	require.NoError(t, err)
+	replay, err := complete(ctx, in)
+	require.NoError(t, err)
+	require.Equal(t, in.Outcome, replay.Outcome)
+	require.JSONEq(t, string(first.ResultContentParts), string(replay.ResultContentParts))
+
+	in.ID = uuid.New()
+	_, err = complete(ctx, in)
+	require.ErrorIs(t, err, storeerr.ErrNotFound)
+}
+
 func TestCompleteRuntimeToolCallRejectsCanceledRuntime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

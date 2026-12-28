@@ -332,17 +332,6 @@ func completeExecutionTool(
 	if err != nil {
 		return ToolCallRecord{}, agentexecution.CompletedTool{}, err
 	}
-	if input.requireRuntime {
-		record, readErr := getToolCallTx(ctx, unit.DB(), input.ProjectID, input.AgentID, input.ID)
-		if readErr != nil {
-			return ToolCallRecord{}, agentexecution.CompletedTool{}, readErr
-		}
-		if record.State != ToolCallStateCompleted || record.Outcome != input.Outcome {
-			if err := h.FenceRuntime(ctx, input.RuntimeLockID); err != nil {
-				return ToolCallRecord{}, agentexecution.CompletedTool{}, err
-			}
-		}
-	}
 	prepared := input.prepared
 	if prepared == nil {
 		prepared, err = prepareToolCompletion(input.ResultContentParts)
@@ -351,8 +340,10 @@ func completeExecutionTool(
 		}
 	}
 	completed, err := h.CompleteTool(ctx, agentexecution.ToolCompletion{
-		Authorize: input.Authorize, ToolRef: agentexecution.ToolRef{ID: input.ID, RuntimeLockID: input.RuntimeLockID},
-		Outcome: string(input.Outcome), Content: prepared.parts, Prepared: &prepared.content,
+		FenceConflictingReplay: input.requireRuntime,
+		Authorize:              input.Authorize,
+		ToolRef:                agentexecution.ToolRef{ID: input.ID, RuntimeLockID: input.RuntimeLockID},
+		Outcome:                string(input.Outcome), Content: prepared.parts, Prepared: &prepared.content,
 	})
 	if err != nil {
 		return ToolCallRecord{}, agentexecution.CompletedTool{}, err
