@@ -24,13 +24,8 @@ func RequireHTTPSOrPrivateEndpoint(rawURL string, endpointAllowlist *ssrf.Allowl
 	return validateEndpoint(parsed, endpointAllowlist)
 }
 
-// Reject ambiguous URL syntax before parsing. net/url accepts backslashes
-// and spaces in paths and discards a trailing empty fragment delimiter.
 var unsafeOAuthEndpointChars = regexp.MustCompile(`[\\#\p{Z}\p{Cc}]`)
 
-// ParseOAuthEndpoint validates the destinations in authorization server
-// metadata and token requests. Private HTTPS hosts may be allowlisted.
-// The transport must still check every resolved IP at dial time.
 func ParseOAuthEndpoint(raw string) (*url.URL, error) {
 	if unsafeOAuthEndpointChars.MatchString(raw) {
 		return nil, errors.New("OAuth endpoint must not contain whitespace, controls, backslashes or a fragment")

@@ -115,7 +115,6 @@ func parseMailbox(raw string) (*mail.Address, error) {
 	if err != nil {
 		return nil, err
 	}
-	// ParseAddress decodes MIME encoded words in the display name.
 	if mailboxHasNewline(address) {
 		return nil, errors.New("decoded email address must not contain newlines")
 	}

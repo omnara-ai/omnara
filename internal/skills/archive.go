@@ -150,7 +150,6 @@ func ExtractMetadata(raw []byte) (Metadata, error) {
 	return validateAndExtract(format, entries)
 }
 
-// DetectFormat uses only the bytes that will be stored and sent to the daemon.
 func DetectFormat(raw []byte) (ArchiveFormat, bool) {
 	if len(raw) >= 4 && raw[0] == 'P' && raw[1] == 'K' && (raw[2] == 0x03 || raw[2] == 0x05 || raw[2] == 0x07) {
 		return FormatZip, true
@@ -533,8 +532,6 @@ func validateAndExtract(format ArchiveFormat, entries []archiveEntry) (Metadata,
 			hasSkillMd = true
 		}
 	}
-	// A directory entry and all its descendants share the same slash-terminated
-	// prefix. Check that prefix for every file regardless of archive order.
 	slices.Sort(paths)
 	for i, name := range paths {
 		if strings.HasSuffix(name, "/") {
@@ -810,8 +807,6 @@ func materializePlans(dst *os.Root, plans []extractPlan, budget *extractionBudge
 	return nil
 }
 
-// Keep every filesystem operation relative to the open destination. Checking
-// a cleaned path alone cannot prevent a parent being replaced with a symlink.
 func makeSkillDir(dst *os.Root, rel string) error {
 	target, err := filepath.Localize(rel)
 	if err != nil {

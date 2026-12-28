@@ -235,8 +235,6 @@ func (w *LocalKeyWrapper) key(keyID string) ([]byte, error) {
 	return append([]byte(nil), key...), nil
 }
 
-// ValidatePayload checks the stored structure, including on decryption. Apply
-// endpoint policy when accepting material and before sending credentials.
 func ValidatePayload(kind Kind, payload Payload) ([]string, error) {
 	if len(payload) == 0 {
 		return nil, errors.New("secret payload is required")

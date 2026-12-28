@@ -470,8 +470,6 @@ func newSessionTokenCache() *sessionTokenCache {
 	return cache
 }
 
-// Scope credential fingerprints to this in-memory cache. The LRU never
-// retains the API key or a fingerprint reusable across process restarts.
 func (c *sessionTokenCache) tokenKey(client *grpcClient) sessionTokenKey {
 	mac := hmac.New(sha256.New, c.key[:])
 	_, _ = mac.Write([]byte(client.apiKey))

@@ -328,7 +328,6 @@ func TestPublicSkillInvalidArchiveCanBeReplaced(t *testing.T) {
 		[]storage.Option{storage.WithBlobStore(integrationblob.MustOpen(t, ctx))})
 	project := bootstrapPublicHTTPProject(t, handler, "skill-repair")
 
-	// Seed a revision whose path an earlier uploader would have cleaned.
 	const md = "---\nname: guide\ndescription: original\n---\n\n# Instructions\n"
 	var archive bytes.Buffer
 	writer := zip.NewWriter(&archive)

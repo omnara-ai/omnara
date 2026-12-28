@@ -611,8 +611,6 @@ func (s strictOpenAPIServer) GetSkill(
 	}
 	meta, err := skills.ExtractMetadata(archive)
 	if err != nil {
-		// The stored instructions remain readable so the owner can replace
-		// the entire archive without first editing or extracting it.
 		message := invalidSkillArchive
 		response.ArchiveError = &message
 	} else {
@@ -856,7 +854,6 @@ func (s strictOpenAPIServer) GetDaemonSkillArchive(
 	if err != nil {
 		return nil, skillAPIError(ctx, err)
 	}
-	// A released daemon may predate the archive checks used for new uploads.
 	if _, err := skills.ExtractMetadata(content); err != nil {
 		return nil, apierror.FromCode(openapi.ErrorCodeConflict, invalidSkillArchive)
 	}

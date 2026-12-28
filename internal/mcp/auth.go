@@ -1032,8 +1032,6 @@ func cloneValues(values url.Values) url.Values {
 
 func clientWithoutRedirects(client *http.Client) *http.Client {
 	client = outboundhttp.CloneRejectingRedirects(client)
-	// A client with only a timeout must not fall back to the unrestricted
-	// default transport. Explicit transports own their dial policy.
 	if client.Transport == nil || client.Transport == http.DefaultTransport {
 		client.Transport = ssrf.NewTransport(ssrf.TransportOptions{PlainHTTP: ssrf.PlainHTTPLoopbackOnly})
 	}

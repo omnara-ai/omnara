@@ -19,8 +19,6 @@ concurrency:
   cancel-in-progress: false
   queue: max
 
-# The metadata job validates the event commit against main. Use that same
-# immutable event SHA throughout and keep release builds out of shared Go caches.
 jobs:
   metadata:
     name: Validate release
