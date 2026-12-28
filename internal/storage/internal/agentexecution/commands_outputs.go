@@ -191,7 +191,7 @@ func (h *Handle) AcceptOutput(ctx context.Context, input AcceptOutputInput) (Acc
 		result := AcceptedOutput{ID: outputID, Event: ExecutionEvent{ID: uuid.New(), TurnID: source.TurnID},
 			Created: true, Projections: make(map[uuid.UUID]dbsqlc.GetToolCallRow)}
 		batch := factsBatch{DBTX: h.unit.DB()}
-		h.queueOutputEvent(ctx, &batch, outputID, &result.Event, input, replay)
+		h.queueOutput(ctx, &batch, outputID, input, replay)
 		writes := make([]executiondb.CreateExecutionToolProposalParams, len(proposals))
 		for i, call := range proposals {
 			writes[i] = executiondb.CreateExecutionToolProposalParams{
@@ -222,8 +222,8 @@ func (h *Handle) AcceptOutput(ctx context.Context, input AcceptOutputInput) (Acc
 				batch.err = errors.Join(batch.err, err, inserted.Close())
 			})
 		}
-		h.queueResultContent(ctx, &batch, input.prepared.content,
-			executiondb.QueueExecutionContentParams{OwnerKind: "model_output", OutputID: &outputID})
+		h.queueResultEvent(ctx, &batch, &result.Event, input.prepared.content,
+			executiondb.QueueExecutionEventParams{Kind: "model_output", OutputID: &outputID})
 		h.queueTurnAdvance(ctx, &batch, result.Event, len(proposals) == 0)
 		pipelined := true
 		for _, call := range proposals {

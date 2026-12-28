@@ -1212,91 +1212,39 @@ func (b *PublishExecutionBatchResults) Close() error {
 	return b.br.Close()
 }
 
-const queueExecutionContent = `-- name: QueueExecutionContent :batchone
-WITH payload AS MATERIALIZED (
- SELECT agent_payload_created_at($1,$2,$3,
- coalesce($4::uuid,$5::uuid,$6::uuid),false) AS created_at
-), inserted AS (
-INSERT INTO content_blocks(agent_id,owner_kind,owner_agent_input_id,owner_model_output_id,owner_tool_call_result_id,
- ordinal,block_kind,text_content,structured_data,artifact_id,tool_call_id,exclude_from_model_context,metadata,created_at)
-SELECT $2,$3,$4,$5,$6,
- p.ordinal,p.kind,p.text,p.data::jsonb,p.artifact_id,p.tool_id,p.exclude,p.metadata,payload.created_at
-FROM payload CROSS JOIN jsonb_to_recordset($7::jsonb) AS p(ordinal integer,kind text,text text,data text,
- artifact_id uuid,tool_id uuid,exclude boolean,metadata jsonb) RETURNING 1
-) SELECT count(*)::bigint FROM inserted
-`
-
-type QueueExecutionContentBatchResults struct {
-	br     pgx.BatchResults
-	tot    int
-	closed bool
-}
-
-type QueueExecutionContentParams struct {
-	ProjectID uuid.UUID
-	AgentID   uuid.UUID
-	OwnerKind string
-	InputID   *uuid.UUID
-	OutputID  *uuid.UUID
-	ResultID  *uuid.UUID
-	Parts     json.RawMessage
-}
-
-func (q *Queries) QueueExecutionContent(ctx context.Context, db DBTX, arg []QueueExecutionContentParams) *QueueExecutionContentBatchResults {
-	batch := &pgx.Batch{}
-	for _, a := range arg {
-		vals := []interface{}{
-			a.ProjectID,
-			a.AgentID,
-			a.OwnerKind,
-			a.InputID,
-			a.OutputID,
-			a.ResultID,
-			a.Parts,
-		}
-		batch.Queue(queueExecutionContent, vals...)
-	}
-	br := db.SendBatch(ctx, batch)
-	return &QueueExecutionContentBatchResults{br, len(arg), false}
-}
-
-func (b *QueueExecutionContentBatchResults) QueryRow(f func(int, int64, error)) {
-	defer b.br.Close()
-	for t := 0; t < b.tot; t++ {
-		var column_1 int64
-		if b.closed {
-			if f != nil {
-				f(t, column_1, ErrBatchAlreadyClosed)
-			}
-			continue
-		}
-		row := b.br.QueryRow()
-		err := row.Scan(&column_1)
-		if f != nil {
-			f(t, column_1, err)
-		}
-	}
-}
-
-func (b *QueueExecutionContentBatchResults) Close() error {
-	b.closed = true
-	return b.br.Close()
-}
-
 const queueExecutionEvent = `-- name: QueueExecutionEvent :batchone
-WITH payload AS MATERIALIZED (
- SELECT agent_payload_created_at($11,$2,CASE WHEN $8::uuid IS NOT NULL THEN 'tool_call_result' ELSE $4 END,
- coalesce($5::uuid,$6::uuid,$7::uuid,$8::uuid),true) AS created_at
-), allocated AS (
- UPDATE agents SET next_event_sequence=next_event_sequence+1 WHERE id=$2
- RETURNING next_event_sequence-1 AS sequence
+WITH allocated AS (
+  UPDATE agents SET next_event_sequence = next_event_sequence + 1
+  WHERE project_id = $1 AND agents.id = $2
+  RETURNING agents.id, next_event_sequence - 1 AS sequence
+), appended AS (
+  INSERT INTO agent_events(id, agent_id, turn_id, sequence, event_kind,
+                           model_output_id, tool_call_result_id, created_at, idempotency_key)
+  SELECT $3, a.id, $4, a.sequence, $5,
+         $6, $7,
+         CASE WHEN $6::uuid IS NOT NULL THEN
+           (SELECT o.created_at FROM model_outputs o
+            WHERE o.agent_id = a.id AND o.id = $6)
+         ELSE
+           (SELECT r.completed_at FROM tool_call_results r
+            WHERE r.agent_id = a.id AND r.id = $7)
+         END, $8
+  FROM allocated a
+  RETURNING id, agent_id, sequence, created_at, model_output_id, tool_call_result_id
+), blocks AS (
+  INSERT INTO content_blocks(agent_id, owner_kind, owner_model_output_id, owner_tool_call_result_id,
+                             ordinal, block_kind, text_content, structured_data, artifact_id,
+                             tool_call_id, exclude_from_model_context, metadata, created_at)
+  SELECT e.agent_id, CASE WHEN e.model_output_id IS NOT NULL THEN 'model_output' ELSE 'tool_call_result' END,
+         e.model_output_id, e.tool_call_result_id, p.ordinal, p.kind, p.text, p.data::jsonb,
+         p.artifact_id, p.tool_id, p.exclude, p.metadata, e.created_at
+  FROM appended e CROSS JOIN jsonb_to_recordset($9::jsonb) AS p(
+    ordinal integer, kind text, text text, data text, artifact_id uuid, tool_id uuid, exclude boolean, metadata jsonb
+  )
+  RETURNING 1
 )
-INSERT INTO agent_events(id,agent_id,turn_id,sequence,event_kind,agent_input_id,model_output_id,
- context_checkpoint_id,tool_call_result_id,is_opening_event,created_at,idempotency_key)
-SELECT $1,$2,$3,sequence,$4,$5,
- $6,$7,$8,$9,payload.created_at,
- $10 FROM allocated CROSS JOIN payload
-RETURNING id,sequence,created_at
+SELECT e.id, e.sequence, e.created_at, (SELECT count(*) FROM blocks)::bigint AS block_count
+FROM appended e
 `
 
 type QueueExecutionEventBatchResults struct {
@@ -1306,40 +1254,39 @@ type QueueExecutionEventBatchResults struct {
 }
 
 type QueueExecutionEventParams struct {
-	ID             uuid.UUID
-	AgentID        uuid.UUID
-	TurnID         *uuid.UUID
-	Kind           string
-	InputID        *uuid.UUID
-	OutputID       *uuid.UUID
-	CheckpointID   *uuid.UUID
-	ResultID       *uuid.UUID
-	Opening        bool
-	IdempotencyKey *string
 	ProjectID      uuid.UUID
+	AgentID        uuid.UUID
+	ID             uuid.UUID
+	TurnID         uuid.UUID
+	Kind           string
+	OutputID       *uuid.UUID
+	ResultID       *uuid.UUID
+	IdempotencyKey *string
+	Parts          json.RawMessage
 }
 
 type QueueExecutionEventRow struct {
-	ID        uuid.UUID
-	Sequence  int64
-	CreatedAt time.Time
+	ID         uuid.UUID
+	Sequence   int64
+	CreatedAt  time.Time
+	BlockCount int64
 }
 
+// A result and its content share one immutable payload timestamp. Insert the
+// blocks from the scoped event, after any referenced tool proposals exist.
 func (q *Queries) QueueExecutionEvent(ctx context.Context, db DBTX, arg []QueueExecutionEventParams) *QueueExecutionEventBatchResults {
 	batch := &pgx.Batch{}
 	for _, a := range arg {
 		vals := []interface{}{
-			a.ID,
+			a.ProjectID,
 			a.AgentID,
+			a.ID,
 			a.TurnID,
 			a.Kind,
-			a.InputID,
 			a.OutputID,
-			a.CheckpointID,
 			a.ResultID,
-			a.Opening,
 			a.IdempotencyKey,
-			a.ProjectID,
+			a.Parts,
 		}
 		batch.Queue(queueExecutionEvent, vals...)
 	}
@@ -1358,7 +1305,12 @@ func (b *QueueExecutionEventBatchResults) QueryRow(f func(int, QueueExecutionEve
 			continue
 		}
 		row := b.br.QueryRow()
-		err := row.Scan(&i.ID, &i.Sequence, &i.CreatedAt)
+		err := row.Scan(
+			&i.ID,
+			&i.Sequence,
+			&i.CreatedAt,
+			&i.BlockCount,
+		)
 		if f != nil {
 			f(t, i, err)
 		}

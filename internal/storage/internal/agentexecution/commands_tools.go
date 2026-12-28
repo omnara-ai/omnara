@@ -370,10 +370,8 @@ func (h *Handle) completeTool(
 		return CompletedTool{}, err
 	}
 	batch := factsBatch{DBTX: h.unit.DB()}
-	h.queueResultContent(ctx, &batch, blocks,
-		executiondb.QueueExecutionContentParams{OwnerKind: "tool_call_result", ResultID: &id})
 	admitted := ExecutionEvent{ID: uuid.New(), TurnID: row.TurnID}
-	h.queueResultEvent(ctx, &batch, &admitted, executiondb.QueueExecutionEventParams{
+	h.queueResultEvent(ctx, &batch, &admitted, blocks, executiondb.QueueExecutionEventParams{
 		Kind: "tool_result", ResultID: &id,
 		IdempotencyKey: storeutil.TextFromEmpty("tool-call-result-authority:" + row.ID.String()),
 	})

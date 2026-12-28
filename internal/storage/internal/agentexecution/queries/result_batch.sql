@@ -4,32 +4,40 @@ VALUES(sqlc.arg(id),sqlc.arg(agent_id),sqlc.arg(context_id),sqlc.arg(served_mode
 RETURNING id,created_at;
 
 -- name: QueueExecutionEvent :batchone
-WITH payload AS MATERIALIZED (
- SELECT agent_payload_created_at(sqlc.arg(project_id),sqlc.arg(agent_id),CASE WHEN sqlc.narg(result_id)::uuid IS NOT NULL THEN 'tool_call_result' ELSE sqlc.arg(kind) END,
- coalesce(sqlc.narg(input_id)::uuid,sqlc.narg(output_id)::uuid,sqlc.narg(checkpoint_id)::uuid,sqlc.narg(result_id)::uuid),true) AS created_at
-), allocated AS (
- UPDATE agents SET next_event_sequence=next_event_sequence+1 WHERE id=sqlc.arg(agent_id)
- RETURNING next_event_sequence-1 AS sequence
+-- A result and its content share one immutable payload timestamp. Insert the
+-- blocks from the scoped event, after any referenced tool proposals exist.
+WITH allocated AS (
+  UPDATE agents SET next_event_sequence = next_event_sequence + 1
+  WHERE project_id = sqlc.arg(project_id) AND agents.id = sqlc.arg(agent_id)
+  RETURNING agents.id, next_event_sequence - 1 AS sequence
+), appended AS (
+  INSERT INTO agent_events(id, agent_id, turn_id, sequence, event_kind,
+                           model_output_id, tool_call_result_id, created_at, idempotency_key)
+  SELECT sqlc.arg(id), a.id, sqlc.arg(turn_id), a.sequence, sqlc.arg(kind),
+         sqlc.narg(output_id), sqlc.narg(result_id),
+         CASE WHEN sqlc.narg(output_id)::uuid IS NOT NULL THEN
+           (SELECT o.created_at FROM model_outputs o
+            WHERE o.agent_id = a.id AND o.id = sqlc.narg(output_id))
+         ELSE
+           (SELECT r.completed_at FROM tool_call_results r
+            WHERE r.agent_id = a.id AND r.id = sqlc.narg(result_id))
+         END, sqlc.narg(idempotency_key)
+  FROM allocated a
+  RETURNING id, agent_id, sequence, created_at, model_output_id, tool_call_result_id
+), blocks AS (
+  INSERT INTO content_blocks(agent_id, owner_kind, owner_model_output_id, owner_tool_call_result_id,
+                             ordinal, block_kind, text_content, structured_data, artifact_id,
+                             tool_call_id, exclude_from_model_context, metadata, created_at)
+  SELECT e.agent_id, CASE WHEN e.model_output_id IS NOT NULL THEN 'model_output' ELSE 'tool_call_result' END,
+         e.model_output_id, e.tool_call_result_id, p.ordinal, p.kind, p.text, p.data::jsonb,
+         p.artifact_id, p.tool_id, p.exclude, p.metadata, e.created_at
+  FROM appended e CROSS JOIN jsonb_to_recordset(sqlc.arg(parts)::jsonb) AS p(
+    ordinal integer, kind text, text text, data text, artifact_id uuid, tool_id uuid, exclude boolean, metadata jsonb
+  )
+  RETURNING 1
 )
-INSERT INTO agent_events(id,agent_id,turn_id,sequence,event_kind,agent_input_id,model_output_id,
- context_checkpoint_id,tool_call_result_id,is_opening_event,created_at,idempotency_key)
-SELECT sqlc.arg(id),sqlc.arg(agent_id),sqlc.narg(turn_id),sequence,sqlc.arg(kind),sqlc.narg(input_id),
- sqlc.narg(output_id),sqlc.narg(checkpoint_id),sqlc.narg(result_id),sqlc.arg(opening),payload.created_at,
- sqlc.narg(idempotency_key) FROM allocated CROSS JOIN payload
-RETURNING id,sequence,created_at;
-
--- name: QueueExecutionContent :batchone
-WITH payload AS MATERIALIZED (
- SELECT agent_payload_created_at(sqlc.arg(project_id),sqlc.arg(agent_id),sqlc.arg(owner_kind),
- coalesce(sqlc.narg(input_id)::uuid,sqlc.narg(output_id)::uuid,sqlc.narg(result_id)::uuid),false) AS created_at
-), inserted AS (
-INSERT INTO content_blocks(agent_id,owner_kind,owner_agent_input_id,owner_model_output_id,owner_tool_call_result_id,
- ordinal,block_kind,text_content,structured_data,artifact_id,tool_call_id,exclude_from_model_context,metadata,created_at)
-SELECT sqlc.arg(agent_id),sqlc.arg(owner_kind),sqlc.narg(input_id),sqlc.narg(output_id),sqlc.narg(result_id),
- p.ordinal,p.kind,p.text,p.data::jsonb,p.artifact_id,p.tool_id,p.exclude,p.metadata,payload.created_at
-FROM payload CROSS JOIN jsonb_to_recordset(sqlc.arg(parts)::jsonb) AS p(ordinal integer,kind text,text text,data text,
- artifact_id uuid,tool_id uuid,exclude boolean,metadata jsonb) RETURNING 1
-) SELECT count(*)::bigint FROM inserted;
+SELECT e.id, e.sequence, e.created_at, (SELECT count(*) FROM blocks)::bigint AS block_count
+FROM appended e;
 
 -- name: QueueExecutionRelease :batchone
 DELETE FROM agent_runtime_locks WHERE agent_id=sqlc.arg(agent_id) AND id=sqlc.arg(id) RETURNING id;

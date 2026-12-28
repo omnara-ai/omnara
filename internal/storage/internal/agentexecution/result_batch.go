@@ -13,7 +13,7 @@ import (
 
 // The output and its event have client-assigned IDs. Dependent writes can use
 // those IDs in the same batch, but the event boundary is valid only after read.
-func (h *Handle) queueOutputEvent(ctx context.Context, batch *factsBatch, id uuid.UUID, event *ExecutionEvent,
+func (h *Handle) queueOutput(ctx context.Context, batch *factsBatch, id uuid.UUID,
 	input AcceptOutputInput, replay *json.RawMessage) {
 	q := executiondb.New()
 	output := q.QueueExecutionOutput(ctx, batch, []executiondb.QueueExecutionOutputParams{{
@@ -29,17 +29,17 @@ func (h *Handle) queueOutputEvent(ctx context.Context, batch *factsBatch, id uui
 		})
 		batch.err = errors.Join(batch.err, output.Close())
 	})
-	h.queueResultEvent(ctx, batch, event, executiondb.QueueExecutionEventParams{Kind: "model_output", OutputID: &id})
 }
 
 func (h *Handle) queueResultEvent(ctx context.Context, batch *factsBatch, event *ExecutionEvent,
-	params executiondb.QueueExecutionEventParams) {
-	params.ID, params.TurnID = event.ID, &event.TurnID
+	parts PreparedContent, params executiondb.QueueExecutionEventParams) {
+	params.Parts = parts.data
+	params.ID, params.TurnID = event.ID, event.TurnID
 	params.ProjectID, params.AgentID = h.route.ProjectID, h.route.AgentID
 	appended := executiondb.New().QueueExecutionEvent(ctx, batch, []executiondb.QueueExecutionEventParams{params})
 	batch.readers = append(batch.readers, func() {
 		appended.QueryRow(func(_ int, row executiondb.QueueExecutionEventRow, err error) {
-			if err == nil && row.ID != event.ID {
+			if err == nil && (row.ID != event.ID || row.BlockCount != parts.count) {
 				err = ErrInvalidState
 			}
 			event.EventBoundary = EventBoundary{Sequence: row.Sequence, Time: row.CreatedAt}
@@ -49,24 +49,6 @@ func (h *Handle) queueResultEvent(ctx context.Context, batch *factsBatch, event 
 		if batch.err == nil {
 			h.unit.Notifications().AddAgentEvent(h.route.AgentID, event.Sequence, params.Kind)
 		}
-	})
-}
-
-func (h *Handle) queueResultContent(ctx context.Context, batch *factsBatch, parts PreparedContent,
-	params executiondb.QueueExecutionContentParams) {
-	if parts.count == 0 {
-		return
-	}
-	params.AgentID, params.ProjectID, params.Parts = h.route.AgentID, h.route.ProjectID, parts.data
-	writes := executiondb.New().QueueExecutionContent(ctx, batch, []executiondb.QueueExecutionContentParams{params})
-	batch.readers = append(batch.readers, func() {
-		writes.QueryRow(func(_ int, count int64, err error) {
-			if err == nil && count != parts.count {
-				err = ErrInvalidState
-			}
-			batch.err = errors.Join(batch.err, err)
-		})
-		batch.err = errors.Join(batch.err, writes.Close())
 	})
 }
 

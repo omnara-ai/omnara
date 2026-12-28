@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution"
 	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution/internal/executiondb"
@@ -77,7 +78,7 @@ SELECT array_agg(b.ordinal ORDER BY b.ordinal),bool_and(b.created_at=i.queued_at
 	inserts := 0
 	for _, statement := range trace {
 		if strings.Contains(statement.Query.SQL, "name: InsertExecutionContent") ||
-			strings.Contains(statement.Query.SQL, "name: QueueExecutionContent") {
+			strings.Contains(statement.Query.SQL, "name: QueueExecutionEvent") {
 			inserts++
 		}
 	}
@@ -161,4 +162,29 @@ func TestToolContentBatchPreservesJSONNullAndTimestamps(t *testing.T) {
 	require.Equal(t, []int32{0, 1, 2}, ordinals)
 	require.True(t, same)
 	require.True(t, rawNull)
+}
+
+func TestResultEventRejectsWrongProjectBeforeAllocatingSequence(t *testing.T) {
+	f, agentID, _ := commandFixture(t)
+	ctx := t.Context()
+	tx, err := f.pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	next := func() int64 {
+		var sequence int64
+		require.NoError(t, tx.QueryRow(ctx, "SELECT next_event_sequence FROM agents WHERE id=$1", agentID).Scan(&sequence))
+		return sequence
+	}
+	before := next()
+	outputID := uuid.New()
+	batch := executiondb.New().QueueExecutionEvent(ctx, tx, []executiondb.QueueExecutionEventParams{{
+		ProjectID: uuid.New(), AgentID: agentID, ID: uuid.New(), TurnID: uuid.New(),
+		Kind: "model_output", OutputID: &outputID,
+		Parts: json.RawMessage(`[{"ordinal":0,"kind":"text","text":"ignored","exclude":false,"metadata":{}}]`),
+	}})
+	var readErr error
+	batch.QueryRow(func(_ int, _ executiondb.QueueExecutionEventRow, err error) { readErr = err })
+	require.NoError(t, batch.Close())
+	require.ErrorIs(t, readErr, pgx.ErrNoRows)
+	require.Equal(t, before, next())
 }
