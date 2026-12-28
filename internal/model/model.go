@@ -253,7 +253,8 @@ func PrepareForSend(
 		return PreparedRequest{}, err
 	}
 	measurement := latestInputMeasurement(client, input.Context)
-	if !input.AllowEstimatedFit || !measurement.guaranteedFit(window, input.Policy.MaxOutputTokens, prepared.InputTokenEstimate) {
+	if !input.AllowEstimatedFit ||
+		!measurement.guaranteedFit(window, input.Policy.MaxOutputTokens, prepared.InputTokenEstimate) {
 		measurement.apply(ctx, &prepared, client, render)
 	}
 	usable := window.UsableInputTokens()
