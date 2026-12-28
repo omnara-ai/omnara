@@ -41,26 +41,49 @@ FROM model_call_contexts c JOIN configured_model_revisions r ON r.org_id=c.org_i
 JOIN model_provider_configs p ON p.org_id=r.org_id AND p.id=r.model_provider_config_id
 WHERE c.agent_id=sqlc.arg(agent_id) AND c.id=sqlc.arg(id);
 
--- name: ExecutionModelRevision :one
+-- name: CreateExecutionAttempt :one
 -- @sqlc-vet-disable configured-models-deleted-at
 -- @sqlc-vet-disable model-provider-configs-deleted-at
-SELECT m.current_revision_id,CASE WHEN p.management_kind='cluster' THEN coalesce(w.new_managed_work_allowed,true)
- ELSE true END::boolean AS allowed,c.org_id,root.agent_profile_id AS root_agent_profile_id,
- r.provider_model_slug,r.pricing,p.base_url,p.api_variant,
- c.id AS agent_config_id,c.project_id,c.source,c.source_format,c.source_hash,c.created_at AS config_created_at,
- d.configured_model_id,d.compiled_definition,d.effective_definition_hash,
- EXISTS(SELECT 1 FROM budgets b WHERE b.org_id=c.org_id AND (
- (b.project_id IS NULL AND b.agent_profile_id IS NULL AND b.agent_id IS NULL)
- OR (b.project_id=c.project_id AND b.agent_profile_id IS NULL AND b.agent_id IS NULL)
- OR (b.project_id=c.project_id AND b.agent_profile_id=root.agent_profile_id AND b.agent_id IS NULL)
- OR (b.project_id=c.project_id AND b.agent_profile_id IS NULL AND b.agent_id=root.id)))::boolean AS budgeted
-FROM agent_configs c JOIN agents root ON root.project_id=c.project_id AND root.id=sqlc.arg(root_agent_id)
-JOIN agent_config_definitions d ON d.project_id=c.project_id AND d.id=c.definition_id
-JOIN configured_models m ON m.org_id=d.org_id AND m.id=d.configured_model_id
-JOIN configured_model_revisions r ON r.org_id=m.org_id AND r.id=m.current_revision_id
-JOIN model_provider_configs p ON p.org_id=m.org_id AND p.id=m.model_provider_config_id
-LEFT JOIN org_managed_work_admission w ON w.org_id=c.org_id
-WHERE c.project_id=sqlc.arg(project_id) AND c.id=sqlc.arg(config_id);
+-- Pin the revision returned to the worker in the same statement that starts
+-- the attempt. A missing revision and an expired lease remain distinct.
+WITH revision AS MATERIALIZED (
+  SELECT m.current_revision_id,CASE WHEN p.management_kind='cluster' THEN coalesce(w.new_managed_work_allowed,true)
+   ELSE true END::boolean AS allowed,c.org_id,root.agent_profile_id AS root_agent_profile_id,
+   p.base_url,p.api_variant,
+   c.id AS agent_config_id,c.project_id,c.source,c.source_format,c.source_hash,c.created_at AS config_created_at,
+   d.configured_model_id,d.compiled_definition,d.effective_definition_hash,
+   EXISTS(SELECT 1 FROM budgets b WHERE b.org_id=c.org_id AND (
+   (b.project_id IS NULL AND b.agent_profile_id IS NULL AND b.agent_id IS NULL)
+   OR (b.project_id=c.project_id AND b.agent_profile_id IS NULL AND b.agent_id IS NULL)
+   OR (b.project_id=c.project_id AND b.agent_profile_id=root.agent_profile_id AND b.agent_id IS NULL)
+   OR (b.project_id=c.project_id AND b.agent_profile_id IS NULL AND b.agent_id=root.id)))::boolean AS budgeted
+  FROM agent_configs c JOIN agents root ON root.project_id=c.project_id AND root.id=sqlc.arg(root_agent_id)
+  JOIN agent_config_definitions d ON d.project_id=c.project_id AND d.id=c.definition_id
+  JOIN configured_models m ON m.org_id=d.org_id AND m.id=d.configured_model_id
+  JOIN model_provider_configs p ON p.org_id=m.org_id AND p.id=m.model_provider_config_id
+  LEFT JOIN org_managed_work_admission w ON w.org_id=c.org_id
+  WHERE c.project_id=sqlc.arg(project_id) AND c.id=sqlc.arg(config_id)
+), created AS (
+  INSERT INTO model_call_contexts(org_id,project_id,agent_id,id,turn_id,operation_kind,attempt_number,
+   agent_config_id,configured_model_revision_id,input_event_sequence,source_event_sequence_end,runtime_lock_id,
+   opening_input_ids,opening_event_sequence,state,created_at)
+  SELECT a.org_id,a.project_id,a.id,sqlc.arg(id),sqlc.arg(turn_id),sqlc.arg(operation),sqlc.arg(attempt),
+   v.agent_config_id,v.current_revision_id,sqlc.arg(watermark),sqlc.narg(source_end),sqlc.arg(runtime_id),
+   sqlc.arg(opening_ids)::uuid[],sqlc.arg(opening_sequence),'started',statement_timestamp()
+  FROM revision v JOIN agents a ON a.project_id=v.project_id
+  WHERE a.id=sqlc.arg(agent_id)
+   AND EXISTS(SELECT 1 FROM agent_runtime_locks r WHERE r.agent_id=a.id AND r.id=sqlc.arg(runtime_id)
+   AND r.cancel_requested_at IS NULL AND r.lease_expires_at>statement_timestamp())
+  RETURNING created_at
+)
+SELECT v.current_revision_id,v.allowed,v.org_id,v.root_agent_profile_id,
+ r.provider_model_slug,r.pricing,v.base_url,v.api_variant,
+ v.agent_config_id,v.project_id,v.source,v.source_format,v.source_hash,v.config_created_at,
+ v.configured_model_id,v.compiled_definition,v.effective_definition_hash,v.budgeted,
+ created.created_at AS attempt_created_at
+FROM revision v
+JOIN configured_model_revisions r ON r.org_id=v.org_id AND r.id=v.current_revision_id
+LEFT JOIN created ON true;
 
 -- name: ExecutionBudgetReached :one
 SELECT CASE WHEN b.agent_id IS NOT NULL THEN 'agent' WHEN b.agent_profile_id IS NOT NULL THEN 'profile'
@@ -78,18 +101,6 @@ ORDER BY CASE WHEN b.agent_id IS NOT NULL THEN 3 WHEN b.agent_profile_id IS NOT 
  WHEN b.project_id IS NOT NULL THEN 1 ELSE 0 END,
  CASE b.interval WHEN 'lifetime' THEN 0 WHEN 'month' THEN 1 WHEN 'week' THEN 2 ELSE 3 END
 LIMIT 1;
-
--- name: CreateExecutionAttempt :one
-INSERT INTO model_call_contexts(org_id,project_id,agent_id,id,turn_id,operation_kind,attempt_number,
- agent_config_id,configured_model_revision_id,input_event_sequence,source_event_sequence_end,runtime_lock_id,
- opening_input_ids,opening_event_sequence,state,created_at)
-SELECT a.org_id,a.project_id,a.id,sqlc.arg(id),sqlc.arg(turn_id),sqlc.arg(operation),sqlc.arg(attempt),
- sqlc.arg(config_id),sqlc.arg(revision_id),sqlc.arg(watermark),sqlc.narg(source_end),sqlc.arg(runtime_id),
- sqlc.arg(opening_ids)::uuid[],sqlc.arg(opening_sequence),'started',statement_timestamp()
-FROM agents a WHERE a.id=sqlc.arg(agent_id) AND a.project_id=sqlc.arg(project_id)
- AND EXISTS(SELECT 1 FROM agent_runtime_locks r WHERE r.agent_id=a.id AND r.id=sqlc.arg(runtime_id)
- AND r.cancel_requested_at IS NULL AND r.lease_expires_at>statement_timestamp())
-RETURNING id,org_id,project_id,agent_id,created_at;
 
 -- name: FinishExecutionAttempt :batchone
 WITH finished AS (

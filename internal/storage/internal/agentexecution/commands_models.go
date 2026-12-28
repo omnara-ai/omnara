@@ -184,18 +184,8 @@ func (h *Handle) createAttempt(
 	snapshot ExecutionSnapshot,
 ) (PreparedModel, error) {
 	q := executiondb.New()
-	revision, err := q.ExecutionModelRevision(
-		ctx,
-		h.unit.DB(),
-		executiondb.ExecutionModelRevisionParams{
-			RootAgentID: h.route.RootAgentID, ProjectID: h.route.ProjectID, ConfigID: desired.ConfigID,
-		},
-	)
-	if err != nil {
-		return PreparedModel{}, err
-	}
 	c := cloneModel(desired.Context)
-	created, err := q.CreateExecutionAttempt(
+	revision, err := q.CreateExecutionAttempt(
 		ctx,
 		h.unit.DB(),
 		executiondb.CreateExecutionAttemptParams{ID: c.ID, AgentID: h.route.AgentID,
@@ -204,18 +194,18 @@ func (h *Handle) createAttempt(
 			Operation:       string(c.Operation),
 			Attempt:         c.Attempt,
 			ConfigID:        desired.ConfigID,
-			RevisionID:      revision.CurrentRevisionID,
+			RootAgentID:     h.route.RootAgentID,
 			Watermark:       c.InputEventSequence,
 			SourceEnd:       optionalSequence(c.SourceEventSequenceEnd),
 			RuntimeID:       desired.RuntimeLockID,
 			OpeningIds:      c.Opening.InputIDs,
 			OpeningSequence: c.Opening.EventSequence},
 	)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return PreparedModel{}, storeerr.ErrRuntimeLockInactive
-	}
 	if err != nil {
 		return PreparedModel{}, err
+	}
+	if revision.AttemptCreatedAt == nil {
+		return PreparedModel{}, storeerr.ErrRuntimeLockInactive
 	}
 	m.head.MaxContextInputSequence = max(m.head.MaxContextInputSequence, c.InputEventSequence)
 	if c.Operation == OperationNormal {
@@ -262,13 +252,6 @@ func (h *Handle) createAttempt(
 		SourceFormat: revision.SourceFormat, SourceHash: revision.SourceHash, CreatedAt: revision.ConfigCreatedAt,
 		CompiledDefinition: revision.CompiledDefinition, EffectiveDefinitionHash: revision.EffectiveDefinitionHash,
 	}
-	desired.Record = &dbsqlc.GetModelCallContextRow{
-		ID: created.ID, OrgID: created.OrgID, ProjectID: created.ProjectID, AgentID: created.AgentID,
-		OperationKind: string(c.Operation), AttemptNumber: c.Attempt, AgentConfigID: desired.ConfigID,
-		ConfiguredModelRevisionID: revision.CurrentRevisionID, InputEventSequence: c.InputEventSequence,
-		SourceEventSequenceEnd: optionalSequence(c.SourceEventSequenceEnd), RuntimeLockID: desired.RuntimeLockID,
-		State: "started", CreatedAt: created.CreatedAt, ErrorDetails: json.RawMessage(`{}`),
-	}
 	desired.RevisionID = revision.CurrentRevisionID
 	desired.Created = true
 	code, message, err := h.admissionDenial(ctx, q, revision)
@@ -277,7 +260,6 @@ func (h *Handle) createAttempt(
 	}
 	desired.Claimed = code == ""
 	if !desired.Claimed {
-		desired.Record = nil
 		_, err := h.terminalFailure(ctx, m, ModelFailure{ContextID: c.ID, RuntimeLockID: desired.RuntimeLockID,
 			ErrorKind:    "runtime",
 			ErrorCode:    code,
@@ -286,6 +268,16 @@ func (h *Handle) createAttempt(
 			return PreparedModel{}, err
 		}
 		desired.Context.State = ContextFailed
+	} else if c.Operation == OperationNormal {
+		// Compaction claims load the canonical record, including any prior
+		// excerpt reductions. Only fresh normal attempts have no such history.
+		desired.Record = &dbsqlc.GetModelCallContextRow{
+			ID: c.ID, OrgID: revision.OrgID, ProjectID: revision.ProjectID, AgentID: h.route.AgentID,
+			OperationKind: string(c.Operation), AttemptNumber: c.Attempt, AgentConfigID: desired.ConfigID,
+			ConfiguredModelRevisionID: revision.CurrentRevisionID, InputEventSequence: c.InputEventSequence,
+			SourceEventSequenceEnd: optionalSequence(c.SourceEventSequenceEnd), RuntimeLockID: desired.RuntimeLockID,
+			State: "started", CreatedAt: *revision.AttemptCreatedAt, ErrorDetails: json.RawMessage(`{}`),
+		}
 	}
 	return desired, nil
 }
@@ -293,7 +285,7 @@ func (h *Handle) createAttempt(
 func (h *Handle) admissionDenial(
 	ctx context.Context,
 	q *executiondb.Queries,
-	revision executiondb.ExecutionModelRevisionRow,
+	revision executiondb.CreateExecutionAttemptRow,
 ) (string, string, error) {
 	if !revision.Allowed {
 		return storeerr.ManagedWorkAdmissionDeniedCode, storeerr.InsufficientOmnaraCreditsMessage, nil

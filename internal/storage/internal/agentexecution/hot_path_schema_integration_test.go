@@ -289,6 +289,26 @@ opening_input_ids,opening_event_sequence)
 	}
 }
 
+func TestCreateExecutionAttemptDistinguishesMissingRevisionAndLostLease(t *testing.T) {
+	t.Parallel()
+	f := migratedExecutionFixture(t)
+	agent := f.create(t, uuid.New(), uuid.Nil)
+	tx := integrationdb.BeginTx(t, t.Context(), f.pool)
+	q := executiondb.New()
+	params := executiondb.CreateExecutionAttemptParams{
+		RootAgentID: agent, AgentID: agent, ProjectID: f.project, ConfigID: f.config,
+		ID: uuid.New(), TurnID: uuid.New(), Operation: "normal", Attempt: 1,
+		Watermark: 1, OpeningSequence: 1, RuntimeID: uuid.New(),
+	}
+	revision, err := q.CreateExecutionAttempt(t.Context(), tx, params)
+	require.NoError(t, err)
+	require.Equal(t, f.revision, revision.CurrentRevisionID)
+	require.Nil(t, revision.AttemptCreatedAt)
+	params.ConfigID = uuid.New()
+	_, err = q.CreateExecutionAttempt(t.Context(), tx, params)
+	require.ErrorIs(t, err, pgx.ErrNoRows)
+}
+
 func TestExecutionBudgetReachedPlan(t *testing.T) {
 	f := migratedExecutionFixture(t)
 	ctx := t.Context()
@@ -363,7 +383,8 @@ SET LOCAL plan_cache_mode=force_generic_plan`)
 	require.True(t, usesScopeIndex, "%s", raw)
 	require.LessOrEqual(t, integrationdb.PlanBuffers(t, raw), 200, "a year of hourly spend sums from the index alone")
 	plan("../dbsqlc/budgets.sql.go", "ListScopedBudgets", f.org, f.project, nil, root, nil, nil, 51)
-	plan("internal/executiondb/commands_models.sql.go", "ExecutionModelRevision", root, f.project, f.config)
+	plan("internal/executiondb/commands_models.sql.go", "CreateExecutionAttempt",
+		root, f.project, f.config, uuid.New(), uuid.New(), "normal", 1, 1, nil, uuid.New(), []uuid.UUID{}, 1, root)
 }
 
 func (f executionFixture) usageProfile(t *testing.T, name string) uuid.UUID {

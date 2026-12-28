@@ -15,65 +15,125 @@ import (
 )
 
 const createExecutionAttempt = `-- name: CreateExecutionAttempt :one
-INSERT INTO model_call_contexts(org_id,project_id,agent_id,id,turn_id,operation_kind,attempt_number,
- agent_config_id,configured_model_revision_id,input_event_sequence,source_event_sequence_end,runtime_lock_id,
- opening_input_ids,opening_event_sequence,state,created_at)
-SELECT a.org_id,a.project_id,a.id,$1,$2,$3,$4,
- $5,$6,$7,$8,$9,
- $10::uuid[],$11,'started',statement_timestamp()
-FROM agents a WHERE a.id=$12 AND a.project_id=$13
- AND EXISTS(SELECT 1 FROM agent_runtime_locks r WHERE r.agent_id=a.id AND r.id=$9
- AND r.cancel_requested_at IS NULL AND r.lease_expires_at>statement_timestamp())
-RETURNING id,org_id,project_id,agent_id,created_at
+WITH revision AS MATERIALIZED (
+  SELECT m.current_revision_id,CASE WHEN p.management_kind='cluster' THEN coalesce(w.new_managed_work_allowed,true)
+   ELSE true END::boolean AS allowed,c.org_id,root.agent_profile_id AS root_agent_profile_id,
+   p.base_url,p.api_variant,
+   c.id AS agent_config_id,c.project_id,c.source,c.source_format,c.source_hash,c.created_at AS config_created_at,
+   d.configured_model_id,d.compiled_definition,d.effective_definition_hash,
+   EXISTS(SELECT 1 FROM budgets b WHERE b.org_id=c.org_id AND (
+   (b.project_id IS NULL AND b.agent_profile_id IS NULL AND b.agent_id IS NULL)
+   OR (b.project_id=c.project_id AND b.agent_profile_id IS NULL AND b.agent_id IS NULL)
+   OR (b.project_id=c.project_id AND b.agent_profile_id=root.agent_profile_id AND b.agent_id IS NULL)
+   OR (b.project_id=c.project_id AND b.agent_profile_id IS NULL AND b.agent_id=root.id)))::boolean AS budgeted
+  FROM agent_configs c JOIN agents root ON root.project_id=c.project_id AND root.id=$1
+  JOIN agent_config_definitions d ON d.project_id=c.project_id AND d.id=c.definition_id
+  JOIN configured_models m ON m.org_id=d.org_id AND m.id=d.configured_model_id
+  JOIN model_provider_configs p ON p.org_id=m.org_id AND p.id=m.model_provider_config_id
+  LEFT JOIN org_managed_work_admission w ON w.org_id=c.org_id
+  WHERE c.project_id=$2 AND c.id=$3
+), created AS (
+  INSERT INTO model_call_contexts(org_id,project_id,agent_id,id,turn_id,operation_kind,attempt_number,
+   agent_config_id,configured_model_revision_id,input_event_sequence,source_event_sequence_end,runtime_lock_id,
+   opening_input_ids,opening_event_sequence,state,created_at)
+  SELECT a.org_id,a.project_id,a.id,$4,$5,$6,$7,
+   v.agent_config_id,v.current_revision_id,$8,$9,$10,
+   $11::uuid[],$12,'started',statement_timestamp()
+  FROM revision v JOIN agents a ON a.project_id=v.project_id
+  WHERE a.id=$13
+   AND EXISTS(SELECT 1 FROM agent_runtime_locks r WHERE r.agent_id=a.id AND r.id=$10
+   AND r.cancel_requested_at IS NULL AND r.lease_expires_at>statement_timestamp())
+  RETURNING created_at
+)
+SELECT v.current_revision_id,v.allowed,v.org_id,v.root_agent_profile_id,
+ r.provider_model_slug,r.pricing,v.base_url,v.api_variant,
+ v.agent_config_id,v.project_id,v.source,v.source_format,v.source_hash,v.config_created_at,
+ v.configured_model_id,v.compiled_definition,v.effective_definition_hash,v.budgeted,
+ created.created_at AS attempt_created_at
+FROM revision v
+JOIN configured_model_revisions r ON r.org_id=v.org_id AND r.id=v.current_revision_id
+LEFT JOIN created ON true
 `
 
 type CreateExecutionAttemptParams struct {
+	RootAgentID     uuid.UUID
+	ProjectID       uuid.UUID
+	ConfigID        uuid.UUID
 	ID              uuid.UUID
 	TurnID          uuid.UUID
 	Operation       string
 	Attempt         int32
-	ConfigID        uuid.UUID
-	RevisionID      uuid.UUID
 	Watermark       int64
 	SourceEnd       *int64
 	RuntimeID       uuid.UUID
 	OpeningIds      []uuid.UUID
 	OpeningSequence int64
 	AgentID         uuid.UUID
-	ProjectID       uuid.UUID
 }
 
 type CreateExecutionAttemptRow struct {
-	ID        uuid.UUID
-	OrgID     uuid.UUID
-	ProjectID uuid.UUID
-	AgentID   uuid.UUID
-	CreatedAt time.Time
+	CurrentRevisionID       uuid.UUID
+	Allowed                 bool
+	OrgID                   uuid.UUID
+	RootAgentProfileID      *uuid.UUID
+	ProviderModelSlug       string
+	Pricing                 *modelprice.Pricing
+	BaseUrl                 string
+	ApiVariant              string
+	AgentConfigID           uuid.UUID
+	ProjectID               uuid.UUID
+	Source                  *string
+	SourceFormat            *string
+	SourceHash              *string
+	ConfigCreatedAt         time.Time
+	ConfiguredModelID       uuid.UUID
+	CompiledDefinition      json.RawMessage
+	EffectiveDefinitionHash string
+	Budgeted                bool
+	AttemptCreatedAt        *time.Time
 }
 
+// @sqlc-vet-disable configured-models-deleted-at
+// @sqlc-vet-disable model-provider-configs-deleted-at
+// Pin the revision returned to the worker in the same statement that starts
+// the attempt. A missing revision and an expired lease remain distinct.
 func (q *Queries) CreateExecutionAttempt(ctx context.Context, db DBTX, arg CreateExecutionAttemptParams) (CreateExecutionAttemptRow, error) {
 	row := db.QueryRow(ctx, createExecutionAttempt,
+		arg.RootAgentID,
+		arg.ProjectID,
+		arg.ConfigID,
 		arg.ID,
 		arg.TurnID,
 		arg.Operation,
 		arg.Attempt,
-		arg.ConfigID,
-		arg.RevisionID,
 		arg.Watermark,
 		arg.SourceEnd,
 		arg.RuntimeID,
 		arg.OpeningIds,
 		arg.OpeningSequence,
 		arg.AgentID,
-		arg.ProjectID,
 	)
 	var i CreateExecutionAttemptRow
 	err := row.Scan(
-		&i.ID,
+		&i.CurrentRevisionID,
+		&i.Allowed,
 		&i.OrgID,
+		&i.RootAgentProfileID,
+		&i.ProviderModelSlug,
+		&i.Pricing,
+		&i.BaseUrl,
+		&i.ApiVariant,
+		&i.AgentConfigID,
 		&i.ProjectID,
-		&i.AgentID,
-		&i.CreatedAt,
+		&i.Source,
+		&i.SourceFormat,
+		&i.SourceHash,
+		&i.ConfigCreatedAt,
+		&i.ConfiguredModelID,
+		&i.CompiledDefinition,
+		&i.EffectiveDefinitionHash,
+		&i.Budgeted,
+		&i.AttemptCreatedAt,
 	)
 	return i, err
 }
@@ -136,81 +196,6 @@ func (q *Queries) ExecutionCompactionBoundary(ctx context.Context, db DBTX, arg 
 	var summarized_through int64
 	err := row.Scan(&summarized_through)
 	return summarized_through, err
-}
-
-const executionModelRevision = `-- name: ExecutionModelRevision :one
-SELECT m.current_revision_id,CASE WHEN p.management_kind='cluster' THEN coalesce(w.new_managed_work_allowed,true)
- ELSE true END::boolean AS allowed,c.org_id,root.agent_profile_id AS root_agent_profile_id,
- r.provider_model_slug,r.pricing,p.base_url,p.api_variant,
- c.id AS agent_config_id,c.project_id,c.source,c.source_format,c.source_hash,c.created_at AS config_created_at,
- d.configured_model_id,d.compiled_definition,d.effective_definition_hash,
- EXISTS(SELECT 1 FROM budgets b WHERE b.org_id=c.org_id AND (
- (b.project_id IS NULL AND b.agent_profile_id IS NULL AND b.agent_id IS NULL)
- OR (b.project_id=c.project_id AND b.agent_profile_id IS NULL AND b.agent_id IS NULL)
- OR (b.project_id=c.project_id AND b.agent_profile_id=root.agent_profile_id AND b.agent_id IS NULL)
- OR (b.project_id=c.project_id AND b.agent_profile_id IS NULL AND b.agent_id=root.id)))::boolean AS budgeted
-FROM agent_configs c JOIN agents root ON root.project_id=c.project_id AND root.id=$1
-JOIN agent_config_definitions d ON d.project_id=c.project_id AND d.id=c.definition_id
-JOIN configured_models m ON m.org_id=d.org_id AND m.id=d.configured_model_id
-JOIN configured_model_revisions r ON r.org_id=m.org_id AND r.id=m.current_revision_id
-JOIN model_provider_configs p ON p.org_id=m.org_id AND p.id=m.model_provider_config_id
-LEFT JOIN org_managed_work_admission w ON w.org_id=c.org_id
-WHERE c.project_id=$2 AND c.id=$3
-`
-
-type ExecutionModelRevisionParams struct {
-	RootAgentID uuid.UUID
-	ProjectID   uuid.UUID
-	ConfigID    uuid.UUID
-}
-
-type ExecutionModelRevisionRow struct {
-	CurrentRevisionID       uuid.UUID
-	Allowed                 bool
-	OrgID                   uuid.UUID
-	RootAgentProfileID      *uuid.UUID
-	ProviderModelSlug       string
-	Pricing                 *modelprice.Pricing
-	BaseUrl                 string
-	ApiVariant              string
-	AgentConfigID           uuid.UUID
-	ProjectID               uuid.UUID
-	Source                  *string
-	SourceFormat            *string
-	SourceHash              *string
-	ConfigCreatedAt         time.Time
-	ConfiguredModelID       uuid.UUID
-	CompiledDefinition      json.RawMessage
-	EffectiveDefinitionHash string
-	Budgeted                bool
-}
-
-// @sqlc-vet-disable configured-models-deleted-at
-// @sqlc-vet-disable model-provider-configs-deleted-at
-func (q *Queries) ExecutionModelRevision(ctx context.Context, db DBTX, arg ExecutionModelRevisionParams) (ExecutionModelRevisionRow, error) {
-	row := db.QueryRow(ctx, executionModelRevision, arg.RootAgentID, arg.ProjectID, arg.ConfigID)
-	var i ExecutionModelRevisionRow
-	err := row.Scan(
-		&i.CurrentRevisionID,
-		&i.Allowed,
-		&i.OrgID,
-		&i.RootAgentProfileID,
-		&i.ProviderModelSlug,
-		&i.Pricing,
-		&i.BaseUrl,
-		&i.ApiVariant,
-		&i.AgentConfigID,
-		&i.ProjectID,
-		&i.Source,
-		&i.SourceFormat,
-		&i.SourceHash,
-		&i.ConfigCreatedAt,
-		&i.ConfiguredModelID,
-		&i.CompiledDefinition,
-		&i.EffectiveDefinitionHash,
-		&i.Budgeted,
-	)
-	return i, err
 }
 
 const executionPreparationBoundary = `-- name: ExecutionPreparationBoundary :one
