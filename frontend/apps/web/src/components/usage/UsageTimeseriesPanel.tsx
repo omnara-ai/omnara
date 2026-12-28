@@ -40,7 +40,7 @@ const machineBreakdowns: { value: UsageBreakdown; label: string }[] = [
 
 const measures: { value: UsageMeasure; label: string }[] = [
   { value: 'tokens', label: 'Tokens' },
-  { value: 'cost', label: 'Cost' },
+  { value: 'cost', label: 'Model cost' },
   { value: 'calls', label: 'Calls' },
   { value: 'awake', label: 'Awake hours' },
 ]
@@ -161,7 +161,11 @@ function UsageToggle<TValue extends string>({
     >
       <TabsList variant="line" aria-label={label} className="gap-1 p-0">
         {options.map((option) => (
-          <TabsTrigger key={option.value} value={option.value} className={tabTriggerClass}>
+          <TabsTrigger
+            key={option.value}
+            value={option.value}
+            className={cn(tabTriggerClass, 'max-sm:px-1.5')}
+          >
             {option.label}
           </TabsTrigger>
         ))}

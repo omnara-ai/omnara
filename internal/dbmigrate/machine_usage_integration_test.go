@@ -3,7 +3,6 @@
 package dbmigrate_test
 
 import (
-	"bytes"
 	"fmt"
 	"sort"
 	"testing"
@@ -21,6 +20,7 @@ import (
 const (
 	machineUsageBindingIndexMigration = 105
 	machineUsageCaptureMigration      = 110
+	machineActiveStartsMigration      = 111
 	machineUsageMigration             = 114
 )
 
@@ -134,17 +134,15 @@ func TestMachineUsageMigration(t *testing.T) {
 	online(deleted, [3]any{at(10), at(20), "machine_asleep"}, [3]any{at(30), at(40), "daemon_lease_expired"})
 	byo := machine("byo", "active", at(0), nil, nil)
 	provisioning := machine("pool", "provisioning", at(400), nil, &root)
-	exec(`INSERT INTO machines(org_id, machine_pool_id, source_kind, display_name, provider, lifecycle_state,
-		lifecycle_changed_at, provider_resource_id, provider_provision_attempted_at, provider_options, created_at, updated_at)
-		SELECT $1, $2, 'pool', 'batch', 'test.provider', 'active', $3, 'batch-' || n, $3, '{}', $3, $3
-		FROM generate_series(1, 2001) n`, ids.OrgID, machinePool, base)
+	untouched := machine("pool", "active", at(240), timePtr(at(210)), &root)
 
 	require.NoError(t, applyProductionPostgresMigrationsThrough(t, ctx, db, machineUsageCaptureMigration))
 
 	name := map[uuid.UUID]string{
 		napping: "napping", sleptFirst: "slept-first", earlyWake: "early-wake",
 		deleted: "deleted", byo: "byo", provisioning: "provisioning",
-		root: "root", child: "child", profile: "profile", machinePool: "pool",
+		untouched: "untouched",
+		root:      "root", child: "child", profile: "profile", machinePool: "pool",
 	}
 	minutes := func(value *time.Time) string {
 		if value == nil {
@@ -211,6 +209,7 @@ func TestMachineUsageMigration(t *testing.T) {
 		"napping - -",
 		"provisioning - -",
 		"slept-first - -",
+		"untouched - -",
 	}, stamps(), "capture leaves existing machines for the batched backfill")
 	require.Empty(t, queued(), "capture commits before historical sleeps are queued")
 
@@ -235,13 +234,14 @@ func TestMachineUsageMigration(t *testing.T) {
 		"napping 0 -",
 		"provisioning 420 -",
 		"slept-first 60 " + exited,
-	}, stamps(), "old writers get their active period stamped")
+		"untouched - -",
+	}, stamps(), "transitions stamp active periods before the backfill")
 	require.Equal(t, []string{
 		"early-wake asleep 150 now true pool root profile",
 		"napping asleep 300 now true pool child profile",
 		"slept-first active 60 now true pool root profile",
 		"slept-first asleep 60 now true pool root profile",
-	}, queued(), "old writers' wakes and exits are queued")
+	}, queued(), "wakes and exits are queued before the backfill")
 
 	exec(`INSERT INTO machine_online_intervals(org_id, machine_id, daemon_runtime_id, started_at, ended_at,
 		end_reason_code)
@@ -253,21 +253,10 @@ func TestMachineUsageMigration(t *testing.T) {
 	merge := integrationdb.GeneratedQuery(t, "../storage/internal/dbsqlc/machine_usage.sql.go", "MergeHourlyMachineUsage")
 	exec(merge, 1000)
 	require.Empty(t, queued(), "live usage can drain before history is backfilled")
-	files := integrationdb.MigrationFiles(t, "../../migrations")
-	const startsName = "000111_backfill_machine_active_starts.sql"
-	starts := migrationFilesThrough(t, files, machineUsageMigration)[startsName]
-	require.NotNil(t, starts)
-	starts.Data = bytes.Replace(starts.Data, []byte("COMMIT;"), []byte("COMMIT; RAISE EXCEPTION 'stop after batch';"), 1)
-	require.ErrorContains(t, dbmigrate.ApplyPostgres(ctx, db, fstest.MapFS{startsName: starts}), "stop after batch")
-	var remaining int
-	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM machines
-		WHERE org_id = $1 AND display_name = 'batch' AND active_started_at IS NULL`, ids.OrgID).Scan(&remaining))
-	require.Equal(t, 1, remaining)
-	require.NoError(t, applyProductionPostgresMigrationsThrough(t, ctx, db, machineUsageCaptureMigration+1))
-	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM machines WHERE org_id = $1
-		AND display_name = 'batch' AND active_started_at IS DISTINCT FROM lifecycle_changed_at`, ids.OrgID).Scan(&remaining))
-	require.Zero(t, remaining)
+	require.NoError(t, applyProductionPostgresMigrationsThrough(t, ctx, db, machineActiveStartsMigration))
+	require.Contains(t, stamps(), "untouched 210 -", "the backfill includes sleep before the last lifecycle change")
 
+	files := integrationdb.MigrationFiles(t, "../../migrations")
 	const backfillName = "000112_backfill_machine_sleep.sql"
 	backfill := migrationFilesThrough(t, files, machineUsageMigration)[backfillName]
 	require.NotNil(t, backfill)
@@ -280,8 +269,9 @@ func TestMachineUsageMigration(t *testing.T) {
 	require.Equal(t, []string{"napping asleep 60 120 true pool child profile"}, queued(),
 		"only the pre-capture sleep is queued even if the machine was released during backfill")
 	var valid bool
-	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) = 2 AND bool_and(convalidated)
-		FROM pg_constraint WHERE conname IN ('pending_machine_usage_machine_fkey', 'machines_active_period_check')`,
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) = 5 AND bool_and(convalidated)
+		FROM pg_constraint WHERE conname IN ('pending_machine_usage_machine_fkey', 'machines_active_period_check',
+			'hourly_machine_usage_profile_fk', 'hourly_machine_usage_pool_fk', 'hourly_machine_usage_agent_fk')`,
 	).Scan(&valid))
 	require.True(t, valid)
 	exec(merge, 1000)

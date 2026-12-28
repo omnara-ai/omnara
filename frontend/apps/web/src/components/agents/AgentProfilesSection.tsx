@@ -369,7 +369,7 @@ function ProfileCard({
           <AgentCardStat
             label={
               <>
-                cost, last {defaultUsageDays} days
+                model cost, last {defaultUsageDays} days
                 <CostInfo />
               </>
             }

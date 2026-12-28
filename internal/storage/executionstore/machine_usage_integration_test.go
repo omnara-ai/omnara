@@ -98,7 +98,7 @@ func TestMachineUsageQueuesEachFinishedPeriodOnce(t *testing.T) {
 		t.Helper()
 		require.NoError(t, store.pool.QueryRow(ctx, `
 SELECT date_trunc('milliseconds', active_started_at) AT TIME ZONE 'UTC',
-       date_trunc('milliseconds', active_ended_at) AT TIME ZONE 'UTC',
+       active_ended_at AT TIME ZONE 'UTC',
        date_trunc('milliseconds', asleep_since) AT TIME ZONE 'UTC'
 FROM machines WHERE id = $1`, fixture.MachineID).Scan(&activeStartedAt, &activeEndedAt, &asleepSince))
 		return activeStartedAt, activeEndedAt, asleepSince
@@ -141,22 +141,30 @@ FROM machines WHERE id = $1`, fixture.MachineID).Scan(&activeStartedAt, &activeE
 		fixture.authorityForRuntime(activeDaemonRuntimeID(t, ctx, store, fixture.OrgID, fixture.MachineID)))
 	require.NoError(t, err)
 	_, _, secondSleep := machineTimes()
+	require.NotNil(t, secondSleep)
 	waitPastMillisecond(*secondSleep)
-	markMachineDeletingForTest(t, ctx, fixture)
+	actor := userPrincipal(fixture.UserID)
+	archived, _, err := store.Execution().ArchiveAgent(ctx, testProjectID, fixture.AgentID, actor)
+	require.NoError(t, err)
+	require.NotNil(t, archived.ArchivedAt)
+	_, _, err = store.Execution().ArchiveAgent(ctx, testProjectID, fixture.AgentID, actor)
+	require.NoError(t, err, "retry archive")
 	_, end, stillAsleep := machineTimes()
-	require.NotNil(t, end, "leaving active stamps the end")
+	require.NotNil(t, end)
+	require.Equal(t, archived.ArchivedAt.UTC(), *end)
+	archivedAt := archived.ArchivedAt.UTC().Truncate(time.Millisecond)
 	require.Equal(t, secondSleep, stillAsleep)
 	require.Equal(t, []queuedMachineUsage{
-		period(false, start, *end),
+		period(false, start, archivedAt),
 		queued[0],
-		period(true, *secondSleep, *end),
+		period(true, *secondSleep, archivedAt),
 	}, queuedMachineUsageForTest(t, ctx, store, fixture.MachineID),
-		"leaving active queues the active period and the open asleep period once, ending both when it left")
+		"archiving twice closes both periods once at the original archive time")
 
 	window := executionstore.UsageWindow{Until: new(end.Truncate(time.Hour).Add(time.Hour))}
 	usage := agentMachineUsageForTest(t, ctx, fixture, window)
-	require.Equal(t, end.Sub(start).Milliseconds(), usage.ActiveMs)
-	require.Equal(t, queued[0].EndedAt.Sub(queued[0].StartedAt).Milliseconds()+end.Sub(*secondSleep).Milliseconds(),
+	require.Equal(t, archivedAt.Sub(start).Milliseconds(), usage.ActiveMs)
+	require.Equal(t, queued[0].EndedAt.Sub(queued[0].StartedAt).Milliseconds()+archivedAt.Sub(*secondSleep).Milliseconds(),
 		usage.AsleepMs)
 	merged, err := store.Execution().MergeHourlyMachineUsage(ctx, 10_000)
 	require.NoError(t, err)
@@ -209,6 +217,13 @@ func TestMachineUsageCountsSharedPoolMachineOnce(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, queuedMachineUsageForTest(t, ctx, store, fixture.MachineID))
 	require.Equal(t, want, familyUsage())
+
+	require.NoError(t, dbsqlc.New(store.pool).ReleaseAgentMachineBindingsForMachine(ctx,
+		dbsqlc.ReleaseAgentMachineBindingsForMachineParams{OrgID: fixture.OrgID, MachineID: fixture.MachineID}))
+	_, err = store.pool.Exec(ctx, `
+INSERT INTO agent_machine_bindings(org_id, project_id, agent_id, machine_id, binding_kind, created_at, updated_at)
+VALUES ($1, $2, $3, $4, 'pool', now(), now())`, fixture.OrgID, testProjectID, child.Agent.ID, fixture.MachineID)
+	assertPgConstraint(t, err, "23505", "agent_machine_bindings_pool_machine_idx")
 }
 
 func TestMachineUsageMergeSplitsPeriodsIntoHours(t *testing.T) {
@@ -399,9 +414,16 @@ func TestMachineUsageMergesSleepWhileActive(t *testing.T) {
 		require.Positive(t, merged)
 	}
 	check("open sleep")
-	require.NoError(t, dbsqlc.New(store.pool).ClearMachineSleep(ctx, dbsqlc.ClearMachineSleepParams{
-		OrgID: fixture.OrgID, ID: fixture.MachineID,
-	}))
+	queries := dbsqlc.New(store.pool)
+	wake := dbsqlc.ClearMachineSleepParams{OrgID: fixture.OrgID, ID: fixture.MachineID}
+	require.NoError(t, queries.ClearMachineSleep(ctx, wake))
+	var wokeAt time.Time
+	require.NoError(t, store.pool.QueryRow(ctx, `SELECT updated_at FROM machines WHERE id = $1`,
+		fixture.MachineID).Scan(&wokeAt))
+	require.NoError(t, queries.ClearMachineSleep(ctx, wake), "retry wake")
+	queued := queuedMachineUsageForTest(t, ctx, store, fixture.MachineID)
+	require.Len(t, queued, 1)
+	require.Equal(t, wokeAt.UTC().Truncate(time.Millisecond), queued[0].EndedAt)
 	check("queued sleep")
 	merge()
 	check("merged sleep with an open lifetime")
@@ -512,6 +534,8 @@ func TestMachineActivePeriodIsRecordedOnce(t *testing.T) {
 	for change, message := range map[string]string{
 		`UPDATE machines SET active_ended_at = active_ended_at + interval '1 minute' WHERE id = $1`: "machine authority and provisioning columns are immutable",
 		`UPDATE machines SET lifecycle_state = 'active' WHERE id = $1`:                              "machines_active_period_check",
+		`UPDATE machines SET lifecycle_state = 'provisioning' WHERE id = $1`:                        "machines_active_period_check",
+		`UPDATE machines SET lifecycle_state = 'provision_failed' WHERE id = $1`:                    "machines_active_period_check",
 	} {
 		_, err := store.pool.Exec(ctx, change, fixture.MachineID)
 		require.ErrorContains(t, err, message, change)
@@ -765,113 +789,6 @@ VALUES ($1, $2, NULL, $3, $4, date_trunc('hour', now(), 'UTC') - interval '24 ho
 		require.NoError(t, err)
 		plan("FirstMachineUsageAt", fmt.Sprintf("%s,%s,%s,ARRAY['%s']::uuid[],false", org, until, projects, profile),
 			2, 1, familyMachines, 3)
-	}
-}
-
-func TestMachineUsageExplicitWriters(t *testing.T) {
-	ctx := t.Context()
-	f := newIdlePoolMachineFixture(t, ctx, "usage_writers", idlePoolMachinePolicy{PoolMinutes: new(5)})
-	setMachineSandboxURL(t, ctx, f.Store, f.MachineID, "https://usage.test/")
-	_, err := f.Store.Execution().SleepDaemonRuntime(ctx, f.authority())
-	require.NoError(t, err)
-	backdateIdleMachineForTest(t, ctx, f, time.Hour)
-	tx, err := f.Store.pool.Begin(ctx)
-	require.NoError(t, err)
-	defer func() { _ = tx.Rollback(ctx) }()
-	_, err = tx.Exec(ctx, `
-DROP TRIGGER IF EXISTS machines_stamp_active_period ON machines;
-DROP TRIGGER IF EXISTS machines_queue_usage ON machines;`)
-	require.NoError(t, err)
-	var provisioning uuid.UUID
-	require.NoError(t, tx.QueryRow(ctx, `
-INSERT INTO machines(org_id, machine_pool_id, source_kind, display_name, provider, lifecycle_state,
-                     lifecycle_changed_at, provider_resource_id, provider_provision_attempted_at,
-                     provider_options, next_reconcile_after, created_at, updated_at)
-SELECT org_id, id, 'pool', 'starting', provider, 'provisioning', now(), 'new-resource', now(), '{}', now(), now(), now()
-FROM machine_pools WHERE id=$1 RETURNING id`, f.PoolID).Scan(&provisioning))
-	_, err = dbsqlc.New(tx).CompletePoolMachineProvisioning(ctx, dbsqlc.CompletePoolMachineProvisioningParams{
-		OrgID: f.OrgID, ID: provisioning, ProviderResourceID: new("new-resource"),
-	})
-	require.NoError(t, err)
-	var stamped bool
-	require.NoError(t, tx.QueryRow(ctx, `SELECT active_started_at=lifecycle_changed_at FROM machines WHERE id=$1`,
-		provisioning).Scan(&stamped))
-	require.True(t, stamped)
-	var version int64
-	var provider, resource string
-	var asleep, start time.Time
-	var grant uuid.UUID
-	require.NoError(t, tx.QueryRow(ctx, `
-SELECT m.lifecycle_version, m.provider, m.provider_resource_id, m.asleep_since, m.active_started_at,
-       g.project_machine_pool_grant_id
-FROM machines m JOIN project_machine_grants g ON g.machine_id=m.id WHERE m.id=$1`, f.MachineID).
-		Scan(&version, &provider, &resource, &asleep, &start, &grant))
-	_, err = tx.Exec(ctx, `
-INSERT INTO org_managed_work_admission(
-  org_id, new_managed_work_allowed, admission_changed_at, delete_machines_after_minutes
-)
-VALUES($1,false,now()-interval '1 day',5)`, f.OrgID)
-	require.NoError(t, err)
-	_, err = tx.Exec(ctx, `UPDATE machines SET provider_runtime_mismatch_since=asleep_since WHERE id=$1`, f.MachineID)
-	require.NoError(t, err)
-	for _, tc := range []struct {
-		name, file string
-		args       []any
-	}{
-		{"ClearMachineSleep", "machine_daemon", []any{f.OrgID, f.MachineID}},
-		{"MarkPoolMachineDeleting", "execution_resources", []any{"test", "", f.OrgID, f.MachineID, version}},
-		{"MarkMachinePoolMachinesDeleting", "execution_resources", []any{"test", "", f.OrgID, f.PoolID}},
-		{"MarkManagedWorkDeniedPoolMachineDeleting", "execution_resources", []any{f.OrgID, f.MachineID, version}},
-		{"MarkPoolGrantMachinesDeleting", "project_machine_pool_grants", []any{f.OrgID, testProjectID, grant}},
-		{"MarkRemovedAgentPoolSourceMachinesDeleting", "agent_machine_bindings", []any{
-			"test", "", testProjectID, f.AgentID, f.PoolID,
-		}},
-		{"MarkArchivedAgentPoolMachinesDeleting", "agent_machine_bindings", []any{"test", "", testProjectID, f.AgentID}},
-		{"ClaimPoolMachineDeletion", "execution_resources", []any{60, f.OrgID, f.MachineID, version, 60, 3, "test", "", 25}},
-		{"ClaimExpiredIdlePoolMachineDeletion", "execution_resources", []any{f.OrgID, f.MachineID, 25}},
-		{"ClaimProviderRuntimeMismatchDeletion", "provider_runtime_reconciliation", []any{
-			25, f.OrgID, f.MachineID, f.PoolID, version, provider, resource, asleep, 0, nil, f.RuntimeID, asleep, 0,
-		}},
-		{"ClaimProviderRuntimeTerminatedDeletion", "provider_runtime_reconciliation", []any{
-			25, f.OrgID, f.MachineID, f.PoolID, version, provider, resource, asleep, nil, f.RuntimeID, asleep,
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			sub, err := tx.Begin(ctx)
-			require.NoError(t, err)
-			defer func() { _ = sub.Rollback(ctx) }()
-			switch tc.name {
-			case "MarkMachinePoolMachinesDeleting":
-				_, err = sub.Exec(ctx, `UPDATE machine_pools SET deleted_at=statement_timestamp() WHERE id=$1`, f.PoolID)
-			case "MarkArchivedAgentPoolMachinesDeleting":
-				_, err = sub.Exec(ctx, `UPDATE agents SET state='archived',archived_at=statement_timestamp() WHERE id=$1`,
-					f.AgentID)
-			case "ClaimPoolMachineDeletion":
-				_, err = sub.Exec(ctx, `UPDATE machines SET current_daemon_runtime_id=NULL WHERE id=$1`, f.MachineID)
-			}
-			require.NoError(t, err)
-			query := integrationdb.GeneratedQuery(t, "../internal/dbsqlc/"+tc.file+".sql.go", tc.name)
-			for range 2 {
-				_, err = sub.Exec(ctx, query, tc.args...)
-				require.NoError(t, err)
-			}
-			var active, sleeps int
-			var correct bool
-			require.NoError(t, sub.QueryRow(ctx, `
-SELECT count(*) FILTER (WHERE NOT p.asleep), count(*) FILTER (WHERE p.asleep),
-       coalesce(bool_and(p.agent_id=$2 AND p.started_at=date_trunc('milliseconds',
-         CASE WHEN p.asleep THEN $3::timestamptz ELSE $4::timestamptz END)
-         AND p.ended_at=date_trunc('milliseconds',coalesce(m.active_ended_at,m.updated_at))), false)
-FROM pending_machine_usage p JOIN machines m ON m.id=p.machine_id WHERE p.machine_id=$1`,
-				f.MachineID, f.AgentID, asleep, start).Scan(&active, &sleeps, &correct))
-			require.Equal(t, 1, sleeps)
-			if tc.name == "ClearMachineSleep" {
-				require.Zero(t, active)
-			} else {
-				require.Equal(t, 1, active)
-			}
-			require.True(t, correct)
-		})
 	}
 }
 

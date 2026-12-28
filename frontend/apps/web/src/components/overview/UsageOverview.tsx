@@ -77,7 +77,7 @@ function UsageFigures({ timeseries }: { timeseries: UsageTimeseries }) {
       stats={[
         { label: 'Tokens', value: formatUsageValue('tokens', usageMeasureValue(totals, 'tokens')) },
         {
-          label: 'Cost',
+          label: 'Model cost',
           info: <CostInfo />,
           value: <UsageCost modelCalls={totals.model_calls} cost={totals.cost} />,
         },

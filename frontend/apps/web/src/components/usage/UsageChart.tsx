@@ -27,7 +27,7 @@ const inProgressHatch =
 
 const axisTitles = {
   tokens: 'Tokens',
-  cost: 'Cost (USD)',
+  cost: 'Model cost (USD)',
   calls: 'Model calls',
   awake: 'Awake hours',
 } satisfies Record<UsageMeasure, string>

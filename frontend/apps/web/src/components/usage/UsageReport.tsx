@@ -92,7 +92,7 @@ export function UsageReportView({
 function usageSummaryStats(totals: UsageTotals): UsageStat[] {
   return [
     {
-      label: 'Cost',
+      label: 'Model cost',
       info: <CostInfo />,
       value: <UsageCost modelCalls={totals.model_calls} cost={totals.cost} />,
     },
@@ -160,7 +160,7 @@ function UsageByModelTable({ rows }: { rows: ModelUsageTotals[] }) {
             <TableHead className="text-right">Reasoning</TableHead>
             <TableHead className="pr-4 text-right">
               <span className="inline-flex items-center gap-1">
-                Cost
+                Model cost
                 <CostInfo />
               </span>
             </TableHead>

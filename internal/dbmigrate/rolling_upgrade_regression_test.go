@@ -5,6 +5,7 @@ package dbmigrate_test
 import (
 	"crypto/sha256"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/omnara-ai/omnara/internal/dbmigrate"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
 	schemamigrations "github.com/omnara-ai/omnara/migrations"
 	"github.com/stretchr/testify/require"
@@ -604,7 +606,8 @@ func testConcurrentIndexRecovery(t *testing.T) {
 
 func testGoMigrationRecovery(t *testing.T) {
 	tests := map[int64]func(*testing.T, int64){
-		55: testStorageToolsRecovery,
+		55:                           testStorageToolsRecovery,
+		machineActiveStartsMigration: testMachineActiveStartsRecovery,
 	}
 	for _, m := range schemamigrations.GoMigrations() {
 		if m.UpFnNoTxContext == nil {
@@ -645,4 +648,57 @@ SELECT compiled_definition = $2::jsonb AND effective_definition_hash = $3 FROM a
 	require.NoError(t, applyPostgresFilesThrough(t, ctx, db, files, version))
 	checkBackfill()
 	plan.checkRecovery(t, pool)
+}
+
+func testMachineActiveStartsRecovery(t *testing.T, version int64) {
+	ctx := t.Context()
+	files := integrationdb.MigrationFiles(t, "../../migrations")
+	pool := integrationdb.OpenUnmigratedPool(t, ctx)
+	u, err := url.Parse(generatedDatabaseURL(t, pool))
+	require.NoError(t, err)
+	q := u.Query()
+	q.Set("lock_timeout", "250ms")
+	u.RawQuery = q.Encode()
+	db, err := dbmigrate.OpenPostgres(ctx, u.String())
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	require.NoError(t, applyPostgresFilesThrough(t, ctx, db, files, version-1))
+	_, err = db.ExecContext(ctx, `
+		WITH org AS (
+			INSERT INTO orgs(name, created_at, updated_at) VALUES ('usage', now(), now()) RETURNING id
+		), pool AS (
+			INSERT INTO machine_pools(org_id, name, management_kind, provider, provider_auth_env_var,
+				max_total_machines, created_at, updated_at)
+			SELECT id, 'pool', 'cluster', 'test.provider', 'TEST_PROVIDER_TOKEN', 5000, now(), now() FROM org
+			RETURNING org_id, id, provider
+		)
+		INSERT INTO machines(id, org_id, machine_pool_id, source_kind, display_name, provider, lifecycle_state,
+			lifecycle_changed_at, provider_resource_id, provider_provision_attempted_at, provider_options,
+			created_at, updated_at)
+		SELECT lpad(i::text, 32, '0')::uuid, org_id, id, 'pool', i::text, provider, 'active',
+			now(), 'resource-' || i, now(), '{}', now(), now()
+		FROM pool CROSS JOIN generate_series(1, 4002) i`)
+	require.NoError(t, err)
+
+	holder, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = holder.Rollback(ctx) }()
+	_, err = holder.Exec(ctx, `SELECT id FROM machines WHERE display_name IN ('2', '2001') ORDER BY id FOR UPDATE`)
+	require.NoError(t, err)
+	err = applyPostgresFilesThrough(t, ctx, db, files, version)
+	var pgErr *pgconn.PgError
+	require.ErrorAs(t, err, &pgErr)
+	require.Equal(t, "55P03", pgErr.Code)
+	require.Equal(t, version-1, currentPostgresMigrationVersion(t, ctx, db))
+	var remaining string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT string_agg(display_name, ',' ORDER BY id)
+		FROM machines WHERE active_started_at IS NULL`).Scan(&remaining))
+	require.Equal(t, "2,2001", remaining, "only the locked machines should still need a start time")
+
+	require.NoError(t, holder.Rollback(ctx))
+	require.NoError(t, applyPostgresFilesThrough(t, ctx, db, files, version))
+	var missing int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM machines
+		WHERE active_started_at IS DISTINCT FROM lifecycle_changed_at`).Scan(&missing))
+	require.Zero(t, missing)
 }

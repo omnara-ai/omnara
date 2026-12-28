@@ -155,7 +155,9 @@ export function AgentCard({
           <div className="text-muted-foreground relative flex min-w-0 items-center gap-3">
             {footer}
           </div>
-          <dl className="relative flex shrink-0 items-center gap-4">{stats}</dl>
+          <dl className="relative flex max-w-full flex-wrap items-center gap-x-4 gap-y-1">
+            {stats}
+          </dl>
         </div>
       )}
       {expansion && (

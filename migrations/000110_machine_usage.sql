@@ -66,8 +66,7 @@ CREATE INDEX pending_machine_usage_profile_idx
     WHERE agent_profile_id IS NOT NULL;
 
 CREATE VIEW machine_usage_owners AS
-SELECT binding.org_id, binding.machine_id, binding.project_id, binding.agent_id, root.agent_profile_id,
-       binding.state, binding.created_at, binding.id
+SELECT binding.org_id, binding.machine_id, binding.project_id, binding.agent_id, root.agent_profile_id, binding.state
 FROM agent_machine_bindings binding
 LEFT JOIN agents agent ON agent.project_id = binding.project_id AND agent.id = binding.agent_id
 LEFT JOIN agents root ON root.project_id = agent.project_id AND root.id = agent.root_agent_id
@@ -101,14 +100,9 @@ LANGUAGE sql STABLE PARALLEL SAFE
 AS $$
     SELECT p_machine_id, span.asleep, span.started_at, span.ended_at, p_org_id, owner.project_id,
            p_machine_pool_id, owner.agent_id, owner.agent_profile_id
-    FROM machine_period_spans(p_active_started_at, p_active_ended_at, p_asleep_started_at, p_asleep_ended_at) span
-    CROSS JOIN (
-        SELECT project_id, agent_id, agent_profile_id
-        FROM machine_usage_owners
-        WHERE org_id = p_org_id AND machine_id = p_machine_id
-        ORDER BY created_at, id
-        LIMIT 1
-    ) owner
+    FROM machine_usage_owners owner
+    CROSS JOIN machine_period_spans(p_active_started_at, p_active_ended_at, p_asleep_started_at, p_asleep_ended_at) span
+    WHERE owner.org_id = p_org_id AND owner.machine_id = p_machine_id
 $$;
 -- +goose StatementEnd
 
@@ -118,12 +112,10 @@ BEGIN
     IF OLD.lifecycle_state = 'active' AND OLD.active_started_at IS NULL THEN
         NEW.active_started_at := least(OLD.lifecycle_changed_at, OLD.asleep_since);
     ELSIF NEW.lifecycle_state = 'active' THEN
-        NEW.active_started_at := coalesce(NEW.active_started_at, NEW.lifecycle_changed_at);
+        NEW.active_started_at := NEW.lifecycle_changed_at;
     END IF;
     IF NEW.lifecycle_state <> 'active' THEN
-        NEW.active_ended_at := coalesce(
-            NEW.active_ended_at, greatest(NEW.lifecycle_changed_at, NEW.active_started_at)
-        );
+        NEW.active_ended_at := greatest(NEW.lifecycle_changed_at, NEW.active_started_at);
     END IF;
     RETURN NEW;
 END;
@@ -143,15 +135,11 @@ CREATE TRIGGER machines_stamp_active_period
 CREATE FUNCTION machines_queue_usage() RETURNS trigger AS $$
 BEGIN
     INSERT INTO pending_machine_usage
-    SELECT usage.*
-    FROM machine_usage_periods(
+    SELECT * FROM machine_usage_periods(
         NEW.org_id, NEW.id, NEW.machine_pool_id,
-        CASE WHEN NEW.lifecycle_state <> 'active' THEN NEW.active_started_at END,
-        CASE WHEN NEW.lifecycle_state <> 'active' THEN NEW.active_ended_at END,
-        OLD.asleep_since,
-        CASE WHEN NEW.lifecycle_state = 'active' THEN statement_timestamp() ELSE NEW.active_ended_at END
-    ) usage
-    ON CONFLICT DO NOTHING;
+        NEW.active_started_at, NEW.active_ended_at,
+        OLD.asleep_since, coalesce(NEW.active_ended_at, statement_timestamp())
+    );
     RETURN NULL;
 END;
 $$ LANGUAGE plpgsql;
@@ -166,7 +154,8 @@ CREATE TRIGGER machines_queue_usage
     )
     EXECUTE FUNCTION machines_queue_usage();
 
-CREATE TABLE machine_usage_cutoff AS SELECT statement_timestamp() AS captured_at;
+CREATE TABLE machine_usage_cutoff (captured_at timestamptz NOT NULL);
+INSERT INTO machine_usage_cutoff (captured_at) VALUES (statement_timestamp());
 
 CREATE VIEW machine_usage_spans AS
 WITH periods AS NOT MATERIALIZED (
