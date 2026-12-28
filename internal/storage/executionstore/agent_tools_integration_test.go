@@ -149,10 +149,21 @@ func TestListAgentsRelationPagePlans(t *testing.T) {
 			CASE WHEN n > 4996 THEN parent.id END,CASE WHEN n > 4996 THEN 'fork' ELSE '' END,
 			CASE WHEN n > 4992 THEN $3::uuid ELSE $2::uuid END,
 			CASE WHEN n = 4999 THEN 'archived' ELSE 'active' END,CASE WHEN n = 4999 THEN now() END,
-			parent.current_config_id,now(),now()
+			parent.current_config_id,CASE WHEN n = 5500 THEN now()-interval '1 hour' ELSE now() END,now()
 		FROM agents parent CROSS JOIN (
 			SELECT ('00000000-0000-4000-8000-' || lpad(to_hex(n),12,'0'))::uuid AS id,n FROM generate_series(1,5500) n
 		) sample WHERE parent.id=$1`, f.AgentID, common, rare)
+	require.NoError(t, err)
+	// Archived siblings and roots sharing a profile must not crowd live pages.
+	_, err = tx.Exec(ctx, `INSERT INTO agents(id, org_id, project_id, root_agent_id, parent_agent_id,
+		subagent_key, agent_profile_id, state, archived_at, current_config_id, created_at, updated_at)
+		SELECT sample.id, parent.org_id, parent.project_id,
+			CASE WHEN child THEN parent.id ELSE sample.id END,
+			CASE WHEN child THEN parent.id END, CASE WHEN child THEN 'fork' ELSE '' END,
+			$2, 'archived', now(), parent.current_config_id, now()-interval '1 day', now()
+		FROM agents parent CROSS JOIN (
+			SELECT gen_random_uuid() AS id, n % 2 = 0 AS child FROM generate_series(1,1000) n
+		) sample WHERE parent.id=$1`, f.AgentID, rare)
 	require.NoError(t, err)
 	_, err = tx.Exec(ctx, "ANALYZE agents")
 	require.NoError(t, err)
@@ -194,9 +205,9 @@ func TestListAgentsRelationPagePlans(t *testing.T) {
 			after             int
 			want              []uuid.UUID
 		}{
-			{"children", "subagent", all, all, 0, ids(4997, 4998, 5000)},
+			{"children", "subagent", all, all, 0, ids(5500, 4997, 4998)},
 			{"children continuation", "subagent", all, all, 4998, ids(5000, 5001, 5002)},
-			{"last children", "subagent", all, all, 5498, ids(5499, 5500)},
+			{"last children", "subagent", all, all, 5498, ids(5499)},
 			{"all peers", "peer", all, all, 0, ids(1, 2, 3)},
 			{"all relations", "all", all, all, 4995, ids(4996, 4997, 4998)},
 			{"sparse IDs", "peer", exact, exact, 0, ids(4994, 4995, 4996)},
