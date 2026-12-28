@@ -16,19 +16,15 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 )
 
-func applyRequestInputMeasurement(
-	ctx context.Context,
-	prepared *PreparedRequest,
-	client Client,
-	input PrepareInput,
-) {
-	bundle := input.Context
-	if prepared.MediaPrunedForBodyLimit ||
-		bundle.AgentConfigID == uuid.Nil || bundle.ConfiguredModelRevisionID == uuid.Nil {
-		return
+type inputMeasurement struct {
+	source *modelcontext.Message
+	tokens int
+}
+
+func latestInputMeasurement(client Client, bundle modelcontext.Bundle) inputMeasurement {
+	if bundle.AgentConfigID == uuid.Nil || bundle.ConfiguredModelRevisionID == uuid.Nil {
+		return inputMeasurement{}
 	}
-	var source *modelcontext.Message
-	var measuredTokens int
 	for i := len(bundle.Messages) - 1; i >= 0; i-- {
 		candidate := &bundle.Messages[i]
 		if candidate.Role != modelprotocol.RoleAssistant || candidate.StopReason == modelenvelope.StopReasonError {
@@ -51,13 +47,26 @@ func applyRequestInputMeasurement(
 			(checkpoint.Sequence == 0 || checkpoint.Sequence > candidate.InputEventSequence) {
 			continue
 		}
-		source, measuredTokens = candidate, candidateUsage.InputTokens.Count
-		break
+		return inputMeasurement{source: candidate, tokens: candidateUsage.InputTokens.Count}
 	}
-	if source == nil {
+	return inputMeasurement{}
+}
+
+// A validated measurement yields reported + current - previous, where
+// previous is nonnegative. If even reported + current fits with the full
+// output allowance, neither validation outcome can change the request.
+func (m inputMeasurement) guaranteedFit(window modelcontext.ModelWindow, maxOutput, current int) bool {
+	window.OutputReserveTokens = max(window.OutputReserveTokens, maxOutput)
+	// Subtract from the limit to avoid overflowing on a large reported count.
+	return current > 0 && m.tokens <= window.UsableInputTokens()-current
+}
+
+func (m inputMeasurement) apply(ctx context.Context, prepared *PreparedRequest, client Client, input PrepareInput) {
+	if m.source == nil || prepared.MediaPrunedForBodyLimit {
 		return
 	}
-
+	source, measuredTokens := m.source, m.tokens
+	bundle := input.Context
 	prefix := bundle
 	prefix.OutputNoProgressRetries = source.OutputNoProgressRetries
 	prefix.InputEventSequence = source.InputEventSequence
