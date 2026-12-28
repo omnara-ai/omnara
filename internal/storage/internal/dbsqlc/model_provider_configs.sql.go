@@ -822,6 +822,149 @@ func (q *Queries) GetProjectModelGrant(ctx context.Context, arg GetProjectModelG
 	return i, err
 }
 
+const getProjectModelRoute = `-- name: GetProjectModelRoute :one
+SELECT r.id, r.org_id, r.configured_model_id, r.model_provider_config_id,
+       r.provider_model_slug, r.context_window_tokens, r.max_output_tokens,
+       r.default_max_output_tokens, r.default_cache_retention,
+       r.supports_tools, r.supports_reasoning, r.default_reasoning_effort,
+       r.supported_reasoning_efforts, r.input_modalities, r.output_modalities,
+       r.api_variant_options, r.created_at, r.pricing,
+       p.management_kind, p.name, p.api_format, p.api_variant, p.base_url, p.endpoint_path,
+       p.request_timeout_ms, p.auth_kind, p.auth_options, p.credential_secret_id,
+       p.created_at AS provider_created_at, p.updated_at AS provider_updated_at,
+       p.idle_timeout_ms, p.headers, p.secret_headers, p.fallback_credential_secret_ids,
+       g.id AS grant_id, g.context_window_tokens AS grant_context_window_tokens,
+       g.max_output_tokens AS grant_max_output_tokens,
+       g.default_max_output_tokens AS grant_default_max_output_tokens,
+       g.default_cache_retention AS grant_default_cache_retention,
+       g.supports_tools AS grant_supports_tools, g.supports_reasoning AS grant_supports_reasoning,
+       g.default_reasoning_effort AS grant_default_reasoning_effort,
+       g.supported_reasoning_efforts AS grant_supported_reasoning_efforts,
+       g.input_modalities AS grant_input_modalities, g.output_modalities AS grant_output_modalities,
+       g.created_at AS grant_created_at, g.updated_at AS grant_updated_at
+FROM configured_model_revisions r
+JOIN configured_models m ON m.org_id = r.org_id AND m.id = r.configured_model_id
+  AND m.deleted_at IS NULL
+JOIN model_provider_configs p ON p.org_id = r.org_id AND p.id = r.model_provider_config_id
+  AND p.deleted_at IS NULL
+LEFT JOIN project_model_grants g ON g.org_id = r.org_id AND g.configured_model_id = r.configured_model_id
+  AND g.project_id = $1
+WHERE r.org_id = $2 AND r.id = $3
+`
+
+type GetProjectModelRouteParams struct {
+	ProjectID  uuid.UUID
+	OrgID      uuid.UUID
+	RevisionID uuid.UUID
+}
+
+type GetProjectModelRouteRow struct {
+	ID                             uuid.UUID
+	OrgID                          uuid.UUID
+	ConfiguredModelID              uuid.UUID
+	ModelProviderConfigID          uuid.UUID
+	ProviderModelSlug              string
+	ContextWindowTokens            int32
+	MaxOutputTokens                *int32
+	DefaultMaxOutputTokens         *int32
+	DefaultCacheRetention          *string
+	SupportsTools                  bool
+	SupportsReasoning              bool
+	DefaultReasoningEffort         string
+	SupportedReasoningEfforts      []string
+	InputModalities                []string
+	OutputModalities               []string
+	ApiVariantOptions              json.RawMessage
+	CreatedAt                      time.Time
+	Pricing                        *modelprice.Pricing
+	ManagementKind                 string
+	Name                           string
+	ApiFormat                      string
+	ApiVariant                     string
+	BaseUrl                        string
+	EndpointPath                   string
+	RequestTimeoutMs               int32
+	AuthKind                       string
+	AuthOptions                    json.RawMessage
+	CredentialSecretID             *uuid.UUID
+	ProviderCreatedAt              time.Time
+	ProviderUpdatedAt              time.Time
+	IdleTimeoutMs                  int32
+	Headers                        json.RawMessage
+	SecretHeaders                  json.RawMessage
+	FallbackCredentialSecretIds    []uuid.UUID
+	GrantID                        *uuid.UUID
+	GrantContextWindowTokens       *int32
+	GrantMaxOutputTokens           *int32
+	GrantDefaultMaxOutputTokens    *int32
+	GrantDefaultCacheRetention     *string
+	GrantSupportsTools             *bool
+	GrantSupportsReasoning         *bool
+	GrantDefaultReasoningEffort    *string
+	GrantSupportedReasoningEfforts []string
+	GrantInputModalities           []string
+	GrantOutputModalities          []string
+	GrantCreatedAt                 *time.Time
+	GrantUpdatedAt                 *time.Time
+}
+
+// Resolve the pinned revision with its live provider and policy in one snapshot.
+// A revoked grant must remain distinguishable from an unavailable revision.
+func (q *Queries) GetProjectModelRoute(ctx context.Context, arg GetProjectModelRouteParams) (GetProjectModelRouteRow, error) {
+	row := q.db.QueryRow(ctx, getProjectModelRoute, arg.ProjectID, arg.OrgID, arg.RevisionID)
+	var i GetProjectModelRouteRow
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.ConfiguredModelID,
+		&i.ModelProviderConfigID,
+		&i.ProviderModelSlug,
+		&i.ContextWindowTokens,
+		&i.MaxOutputTokens,
+		&i.DefaultMaxOutputTokens,
+		&i.DefaultCacheRetention,
+		&i.SupportsTools,
+		&i.SupportsReasoning,
+		&i.DefaultReasoningEffort,
+		&i.SupportedReasoningEfforts,
+		&i.InputModalities,
+		&i.OutputModalities,
+		&i.ApiVariantOptions,
+		&i.CreatedAt,
+		&i.Pricing,
+		&i.ManagementKind,
+		&i.Name,
+		&i.ApiFormat,
+		&i.ApiVariant,
+		&i.BaseUrl,
+		&i.EndpointPath,
+		&i.RequestTimeoutMs,
+		&i.AuthKind,
+		&i.AuthOptions,
+		&i.CredentialSecretID,
+		&i.ProviderCreatedAt,
+		&i.ProviderUpdatedAt,
+		&i.IdleTimeoutMs,
+		&i.Headers,
+		&i.SecretHeaders,
+		&i.FallbackCredentialSecretIds,
+		&i.GrantID,
+		&i.GrantContextWindowTokens,
+		&i.GrantMaxOutputTokens,
+		&i.GrantDefaultMaxOutputTokens,
+		&i.GrantDefaultCacheRetention,
+		&i.GrantSupportsTools,
+		&i.GrantSupportsReasoning,
+		&i.GrantDefaultReasoningEffort,
+		&i.GrantSupportedReasoningEfforts,
+		&i.GrantInputModalities,
+		&i.GrantOutputModalities,
+		&i.GrantCreatedAt,
+		&i.GrantUpdatedAt,
+	)
+	return i, err
+}
+
 const insertConfiguredModel = `-- name: InsertConfiguredModel :one
 WITH ids AS (
   SELECT uuidv7() AS configured_model_id, uuidv7() AS revision_id

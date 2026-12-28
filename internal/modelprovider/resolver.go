@@ -84,8 +84,16 @@ func (r Resolver) Resolve(ctx context.Context, selection model.Selection) (model
 			err,
 		)
 	}
-	revision, err := r.Models.GetConfiguredModelRevisionForUse(ctx, orgID, revisionID)
+	selectionRoute, err := r.Models.GetProjectModelRoute(ctx, orgID, projectID, revisionID)
 	if err != nil {
+		if errors.Is(err, storeerr.ErrModelGrantUnavailable) {
+			return model.ResolvedClient{}, resolverError(
+				model.ErrorKindAuth,
+				"model_grant_unavailable",
+				"This project does not currently have access to the configured model.",
+				fmt.Errorf("configured model has no active project grant: %w", err),
+			)
+		}
 		if storeerr.IsNotFound(err) {
 			return model.ResolvedClient{}, resolverError(
 				model.ErrorKindInvalidRequest,
@@ -96,18 +104,7 @@ func (r Resolver) Resolve(ctx context.Context, selection model.Selection) (model
 		}
 		return model.ResolvedClient{}, err
 	}
-	providerConfig, err := r.Models.GetModelProviderConfig(ctx, orgID, revision.ModelProviderConfigID)
-	if err != nil {
-		if storeerr.IsNotFound(err) {
-			return model.ResolvedClient{}, resolverError(
-				model.ErrorKindInvalidRequest,
-				"model_provider_config_unavailable",
-				"The configured model provider is no longer available.",
-				err,
-			)
-		}
-		return model.ResolvedClient{}, err
-	}
+	revision, providerConfig := selectionRoute.Revision, selectionRoute.Provider
 	if strings.TrimSpace(providerConfig.EndpointPath) == "" {
 		return model.ResolvedClient{}, resolverError(
 			model.ErrorKindInvalidRequest,
@@ -116,27 +113,10 @@ func (r Resolver) Resolve(ctx context.Context, selection model.Selection) (model
 			errors.New("model endpoint path is required"),
 		)
 	}
-	grant, err := r.Models.GetActiveProjectModelGrantForConfiguredModel(
-		ctx,
-		orgID,
-		projectID,
-		revision.ConfiguredModelID,
-	)
-	if err != nil {
-		if storeerr.IsNotFound(err) {
-			return model.ResolvedClient{}, resolverError(
-				model.ErrorKindAuth,
-				"model_grant_unavailable",
-				"This project does not currently have access to the configured model.",
-				fmt.Errorf("configured model has no active project grant: %w", storeerr.ErrModelGrantUnavailable),
-			)
-		}
-		return model.ResolvedClient{}, err
-	}
 	effectiveRevision, err := modelstore.EffectiveConfiguredModelRevisionForProjectGrant(
 		providerConfig.APIFormat,
 		revision,
-		grant,
+		selectionRoute.Grant,
 	)
 	if err != nil {
 		return model.ResolvedClient{}, resolverError(

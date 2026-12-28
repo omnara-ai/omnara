@@ -682,6 +682,37 @@ RETURNING id, org_id, project_id, configured_model_id,
           input_modalities, output_modalities,
           created_at, updated_at;
 
+-- name: GetProjectModelRoute :one
+-- Resolve the pinned revision with its live provider and policy in one snapshot.
+-- A revoked grant must remain distinguishable from an unavailable revision.
+SELECT r.id, r.org_id, r.configured_model_id, r.model_provider_config_id,
+       r.provider_model_slug, r.context_window_tokens, r.max_output_tokens,
+       r.default_max_output_tokens, r.default_cache_retention,
+       r.supports_tools, r.supports_reasoning, r.default_reasoning_effort,
+       r.supported_reasoning_efforts, r.input_modalities, r.output_modalities,
+       r.api_variant_options, r.created_at, r.pricing,
+       p.management_kind, p.name, p.api_format, p.api_variant, p.base_url, p.endpoint_path,
+       p.request_timeout_ms, p.auth_kind, p.auth_options, p.credential_secret_id,
+       p.created_at AS provider_created_at, p.updated_at AS provider_updated_at,
+       p.idle_timeout_ms, p.headers, p.secret_headers, p.fallback_credential_secret_ids,
+       g.id AS grant_id, g.context_window_tokens AS grant_context_window_tokens,
+       g.max_output_tokens AS grant_max_output_tokens,
+       g.default_max_output_tokens AS grant_default_max_output_tokens,
+       g.default_cache_retention AS grant_default_cache_retention,
+       g.supports_tools AS grant_supports_tools, g.supports_reasoning AS grant_supports_reasoning,
+       g.default_reasoning_effort AS grant_default_reasoning_effort,
+       g.supported_reasoning_efforts AS grant_supported_reasoning_efforts,
+       g.input_modalities AS grant_input_modalities, g.output_modalities AS grant_output_modalities,
+       g.created_at AS grant_created_at, g.updated_at AS grant_updated_at
+FROM configured_model_revisions r
+JOIN configured_models m ON m.org_id = r.org_id AND m.id = r.configured_model_id
+  AND m.deleted_at IS NULL
+JOIN model_provider_configs p ON p.org_id = r.org_id AND p.id = r.model_provider_config_id
+  AND p.deleted_at IS NULL
+LEFT JOIN project_model_grants g ON g.org_id = r.org_id AND g.configured_model_id = r.configured_model_id
+  AND g.project_id = sqlc.arg(project_id)
+WHERE r.org_id = sqlc.arg(org_id) AND r.id = sqlc.arg(revision_id);
+
 -- name: GetConfiguredModelRevisionForUse :one
 SELECT revision.id, revision.org_id, revision.configured_model_id,
        revision.model_provider_config_id,

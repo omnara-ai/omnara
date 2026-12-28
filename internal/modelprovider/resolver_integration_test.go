@@ -351,6 +351,26 @@ func TestResolverMaterializesConfiguredModelRevisionAndCredential(t *testing.T) 
 	require.NoError(t, err, "grant configured model")
 	oldRevisionID := configuredModel.CurrentRevisionID
 
+	t.Run("route matches individual reads and stays project scoped", func(t *testing.T) {
+		models := store.Models()
+		resolvedRoute, err := models.GetProjectModelRoute(ctx, created.Org.ID, created.Project.ID, oldRevisionID)
+		require.NoError(t, err)
+		revision, err := models.GetConfiguredModelRevisionForUse(ctx, created.Org.ID, oldRevisionID)
+		require.NoError(t, err)
+		provider, err := models.GetModelProviderConfig(ctx, created.Org.ID, providerConfig.ID)
+		require.NoError(t, err)
+		policy, err := models.GetActiveProjectModelGrantForConfiguredModel(ctx, created.Org.ID, created.Project.ID, configuredModel.ID)
+		require.NoError(t, err)
+		require.Equal(t, modelstore.ProjectModelRoute{Revision: revision, Provider: provider, Grant: policy}, resolvedRoute)
+
+		denied, err := models.GetProjectModelRoute(ctx, created.Org.ID, uuid.New(), oldRevisionID)
+		require.ErrorIs(t, err, storeerr.ErrModelGrantUnavailable)
+		require.Zero(t, denied)
+		denied, err = models.GetProjectModelRoute(ctx, uuid.New(), created.Project.ID, oldRevisionID)
+		require.ErrorIs(t, err, storeerr.ErrNotFound)
+		require.Zero(t, denied)
+	})
+
 	agentContextWindow := 32000
 	agentMaxOutput := 1024
 	resolved, err := integrationResolver(store).Resolve(ctx, model.Selection{
