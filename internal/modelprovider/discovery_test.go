@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -169,7 +170,7 @@ func TestBedrockCatalogRoutes(t *testing.T) {
 		check := func() {
 			t.Helper()
 			require.False(t, config.SkipCatalogProbe())
-			models, err := discoverModels(t.Context(), client, config, "test-key", nil)
+			models, err := discoverModels(t.Context(), client, nil, config, "test-key", nil)
 			require.NoError(t, err)
 			require.Len(t, models, 1)
 			require.Equal(t, slug, models[0].Slug)
@@ -229,7 +230,7 @@ func TestMantleDiscoveryPreservesCustomAuthHeader(t *testing.T) {
 		require.Empty(t, req.Header.Get("Authorization"))
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"data":[]}`))}, nil
 	})}
-	_, err := discoverModels(t.Context(), client, config, "test-key", nil)
+	_, err := discoverModels(t.Context(), client, nil, config, "test-key", nil)
 	require.NoError(t, err)
 }
 
@@ -248,7 +249,7 @@ func TestMantleCatalogSkipsUnavailableModels(t *testing.T) {
 			]}`)),
 		}, nil
 	})}
-	models, err := discoverModels(t.Context(), client, config, "test-key", nil)
+	models, err := discoverModels(t.Context(), client, nil, config, "test-key", nil)
 	require.NoError(t, err)
 	require.Equal(t, []DiscoveredModel{{Slug: "vendor.second"}}, models)
 }
@@ -673,8 +674,7 @@ func TestDiscoverModelsBlocksLoopbackWithoutInsecureDev(t *testing.T) {
 }
 
 const modelsDevTestResponse = `{
-	"openai":{"models":{"gpt-test":{"name":"GPT","api":{"responses":{}}}}},
-	"google":{"id":"google","models":{
+	"id":"google","models":{
 		"gemini-robotics-er-2-preview":{
 			"id":"gemini-robotics-er-2-preview","name":"Gemini Robotics-ER 2 Preview",
 			"modalities":{"input":["text","image/png"],"output":["text"]},
@@ -712,7 +712,7 @@ const modelsDevTestResponse = `{
 			"capabilities":{"tools":{"supported":true},"reasoning":{"supported":true}},
 			"api":{"interactions":{}}},
 		"gemini-3.8-flash":{"api":"schema changed"}
-	}}
+	}
 }`
 
 const geminiModelsTestResponse = `{"models":[
@@ -828,11 +828,11 @@ func TestDiscoverModelsGeminiFallsBackWithoutModelsDev(t *testing.T) {
 		return catalog
 	}
 	for name, modelsDev := range map[string]*modelsDevCatalog{
-		"not configured":  nil,
-		"unreachable":     {baseURL: unreachable.URL, client: http.DefaultClient},
-		"error status":    respond(http.StatusInternalServerError, "oops"),
-		"invalid JSON":    respond(http.StatusOK, "<html>"),
-		"no Google entry": respond(http.StatusOK, `{"openai":{"models":{}}}`),
+		"not configured": nil,
+		"unreachable":    {baseURL: unreachable.URL, client: http.DefaultClient},
+		"error status":   respond(http.StatusInternalServerError, "oops"),
+		"invalid JSON":   respond(http.StatusOK, "<html>"),
+		"no models":      respond(http.StatusOK, `{"id":"google","models":{}}`),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -868,6 +868,41 @@ func TestModelsDevCatalogKeepsLastGoodCopyAndBacksOff(t *testing.T) {
 	catalog.lastAttempt = time.Now().Add(-2 * catalogFailureRetryBackoff)
 	require.NotEmpty(t, catalog.googleModels(ctx))
 	require.EqualValues(t, 3, requests.Load(), "retry after backoff")
+}
+
+func TestModelsDevCatalogSharesRefreshWithoutBlockingCanceledCallers(t *testing.T) {
+	t.Parallel()
+	started, release := make(chan struct{}, 1), make(chan struct{})
+	catalog, requests := testModelsDevCatalog(t, func(w http.ResponseWriter, _ *http.Request) {
+		started <- struct{}{}
+		<-release
+		_, _ = w.Write([]byte(modelsDevTestResponse))
+	})
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseOnce)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	abandoned := make(chan map[string]modelsDevModel, 1)
+	go func() { abandoned <- catalog.googleModels(ctx) }()
+	<-started
+	cancel()
+	select {
+	case models := <-abandoned:
+		require.Empty(t, models)
+	case <-time.After(5 * time.Second):
+		t.Fatal("canceled caller waited for the refresh")
+	}
+
+	waiting := make(chan map[string]modelsDevModel, 1)
+	go func() { waiting <- catalog.googleModels(context.Background()) }()
+	releaseOnce()
+	select {
+	case models := <-waiting:
+		require.NotEmpty(t, models)
+	case <-time.After(5 * time.Second):
+		t.Fatal("caller did not receive the refreshed catalog")
+	}
+	require.EqualValues(t, 1, requests.Load(), "callers must share one refresh")
 }
 
 func TestFallbackGeminiReasoningEfforts(t *testing.T) {

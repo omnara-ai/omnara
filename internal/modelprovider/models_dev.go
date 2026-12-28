@@ -16,10 +16,10 @@ import (
 
 const (
 	modelsDevBaseURL        = "https://models.dev"
-	modelsDevCatalogPath    = "/experimental/v2.0/api.json"
+	modelsDevCatalogPath    = "/experimental/v2.0/providers/google.json"
 	modelsDevRequestTimeout = 6 * time.Second
-	// The catalog covers every provider and is about 14 MiB uncompressed.
-	modelsDevMaxResponseSize = 64 * 1024 * 1024
+	// The Google catalog is about 110 KB.
+	modelsDevMaxResponseSize = 4 * 1024 * 1024
 	modelsDevInteractionsAPI = "interactions"
 )
 
@@ -57,7 +57,9 @@ type modelsDevCatalog struct {
 	baseURL string
 	client  *http.Client
 
-	mu           sync.Mutex
+	mu sync.Mutex
+	// refreshing is closed when the refresh in progress finishes; nil when there is none.
+	refreshing   chan struct{}
 	models       map[string]modelsDevModel
 	refreshedAt  time.Time
 	lastAttempt  time.Time
@@ -74,31 +76,52 @@ func newModelsDevCatalog() *modelsDevCatalog {
 }
 
 // googleModels returns the cached models keyed by slug, refreshing them when
-// stale. It returns the last good copy, or nil, when models.dev is unavailable.
+// stale. It returns the last good copy, or nil, when models.dev is unavailable
+// or ctx ends first. Callers share one refresh, which outlives a canceled caller.
 func (c *modelsDevCatalog) googleModels(ctx context.Context) map[string]modelsDevModel {
 	if c == nil {
 		return nil
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	now := time.Now()
 	fresh := c.models != nil && now.Sub(c.refreshedAt) < catalogRefreshInterval
 	recentlyFailed := c.attemptError != nil && now.Sub(c.lastAttempt) < catalogFailureRetryBackoff
 	if fresh || recentlyFailed {
+		defer c.mu.Unlock()
 		return c.models
 	}
+	if c.refreshing == nil {
+		c.refreshing = make(chan struct{})
+		go c.refresh(context.WithoutCancel(ctx), c.refreshing)
+	}
+	refreshing := c.refreshing
+	c.mu.Unlock()
+
+	select {
+	case <-refreshing:
+	case <-ctx.Done():
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.models
+}
+
+func (c *modelsDevCatalog) refresh(ctx context.Context, done chan struct{}) {
 	models, err := c.fetch(ctx)
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.lastAttempt = time.Now()
 	c.attemptError = err
 	if err == nil {
 		c.models = models
 		c.refreshedAt = c.lastAttempt
 	}
-	return c.models
+	c.refreshing = nil
+	close(done)
 }
 
 func (c *modelsDevCatalog) fetch(ctx context.Context) (map[string]modelsDevModel, error) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), modelsDevRequestTimeout)
+	ctx, cancel := context.WithTimeout(ctx, modelsDevRequestTimeout)
 	defer cancel()
 	body, err := getDiscoveryEndpoint(
 		ctx, c.client, c.baseURL, modelsDevCatalogPath, "models.dev catalog",
@@ -108,15 +131,13 @@ func (c *modelsDevCatalog) fetch(ctx context.Context) (map[string]modelsDevModel
 		return nil, err
 	}
 	var decoded struct {
-		Google struct {
-			Models map[string]json.RawMessage `json:"models"`
-		} `json:"google"`
+		Models map[string]json.RawMessage `json:"models"`
 	}
 	if err := json.Unmarshal(body, &decoded); err != nil {
 		return nil, errors.New("models.dev catalog returned an unrecognized response")
 	}
-	models := make(map[string]modelsDevModel, len(decoded.Google.Models))
-	for slug, raw := range decoded.Google.Models {
+	models := make(map[string]modelsDevModel, len(decoded.Models))
+	for slug, raw := range decoded.Models {
 		// The schema is experimental: skip an entry that no longer matches, or
 		// that lacks its API list, so the model falls back to the heuristics.
 		var model modelsDevModel
