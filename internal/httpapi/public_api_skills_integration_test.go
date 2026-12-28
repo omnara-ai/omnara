@@ -38,7 +38,7 @@ func TestPublicSkillsUseFlatOwnerAwareRoutes(t *testing.T) {
 	basePath := "/api/v1/orgs/" + project.OrgID + "/skills"
 
 	created := requestSkillUpload(t, handler, basePath, `{"kind":"project","project_id":"`+project.ProjectID+`"}`,
-		"project-skill", project.AdminToken, http.StatusCreated)
+		buildPublicSkillZip(t, "project-skill"), project.AdminToken, http.StatusCreated)
 	skillID, ok := created["id"].(string)
 	require.True(t, ok, "created skill missing id: %+v", created)
 	require.NotEmpty(t, skillID, "created skill missing id: %+v", created)
@@ -78,8 +78,8 @@ func TestPublicSkillsUseFlatOwnerAwareRoutes(t *testing.T) {
 	_, hasFiles := testutil.RequireType[map[string]any](t, listedData[0])["files"]
 	require.False(t, hasFiles, "list skills unexpectedly included files")
 
-	updated := requestSkillReupload(t, handler, basePath+"/"+skillID,
-		"project-skill", project.AdminToken, http.StatusOK)
+	updated := requestSkillUpload(t, handler, basePath+"/"+skillID, "",
+		buildPublicSkillZip(t, "project-skill"), project.AdminToken, http.StatusOK)
 	if updated["id"] != skillID {
 		t.Fatalf("updated skill id = %v, want %s", updated["id"], skillID)
 	}
@@ -89,7 +89,8 @@ func TestPublicSkillsUseFlatOwnerAwareRoutes(t *testing.T) {
 	if updatedFiles, filesOK := updated["files"].([]any); !filesOK || len(updatedFiles) != 2 {
 		t.Fatalf("updated skill files = %+v", updated["files"])
 	}
-	requestSkillReupload(t, handler, basePath+"/"+skillID, "renamed-skill", project.AdminToken, http.StatusBadRequest)
+	requestSkillUpload(t, handler, basePath+"/"+skillID, "",
+		buildPublicSkillZip(t, "renamed-skill"), project.AdminToken, http.StatusBadRequest)
 
 	editedMd := "---\nname: project-skill\ndescription: edited via skill_md\n---\n\n# Edited\n"
 	edited := requestSkillMdEdit(t, handler, basePath+"/"+skillID, editedMd, project.AdminToken, http.StatusOK)
@@ -118,7 +119,7 @@ func TestPublicSkillsUseFlatOwnerAwareRoutes(t *testing.T) {
 		project.AdminToken, http.StatusBadRequest)
 	secondProjectSkill := requestSkillUpload(t, handler, basePath,
 		`{"kind":"project","project_id":"`+project.ProjectID+`"}`,
-		"project-skill-two", project.AdminToken, http.StatusCreated)
+		buildPublicSkillZip(t, "project-skill-two"), project.AdminToken, http.StatusCreated)
 	secondProjectSkillID, ok := secondProjectSkill["id"].(string)
 	require.True(t, ok, "second project skill missing id: %+v", secondProjectSkill)
 	require.NotEmpty(t, secondProjectSkillID, "second project skill missing id: %+v", secondProjectSkill)
@@ -150,7 +151,7 @@ func TestPublicSkillsUseFlatOwnerAwareRoutes(t *testing.T) {
 	}
 
 	userSkill := requestSkillUpload(t, handler, basePath, `{"kind":"user"}`,
-		"user-skill", project.AdminToken, http.StatusCreated)
+		buildPublicSkillZip(t, "user-skill"), project.AdminToken, http.StatusCreated)
 	userSkillID, ok := userSkill["id"].(string)
 	require.True(t, ok, "created user skill missing id: %+v", userSkill)
 	require.NotEmpty(t, userSkillID, "created user skill missing id: %+v", userSkill)
@@ -211,28 +212,9 @@ func TestPublicSkillsUseFlatOwnerAwareRoutes(t *testing.T) {
 func requestSkillUpload(
 	t *testing.T,
 	handler http.Handler,
-	path, owner, name, token string,
-	wantStatus int,
-) map[string]any {
-	t.Helper()
-	return requestSkillArchive(t, handler, path, owner, token, buildPublicSkillZip(t, name), wantStatus)
-}
-
-func requestSkillReupload(
-	t *testing.T,
-	handler http.Handler,
-	path, name, token string,
-	wantStatus int,
-) map[string]any {
-	t.Helper()
-	return requestSkillArchive(t, handler, path, "", token, buildPublicSkillZip(t, name), wantStatus)
-}
-
-func requestSkillArchive(
-	t *testing.T,
-	handler http.Handler,
-	path, owner, token string,
+	path, owner string,
 	archive []byte,
+	token string,
 	wantStatus int,
 ) map[string]any {
 	t.Helper()
@@ -328,6 +310,11 @@ func TestPublicSkillInvalidArchiveCanBeReplaced(t *testing.T) {
 		[]storage.Option{storage.WithBlobStore(integrationblob.MustOpen(t, ctx))})
 	project := bootstrapPublicHTTPProject(t, handler, "skill-repair")
 
+	basePath := "/api/v1/orgs/" + project.OrgID + "/skills"
+	valid := buildPublicSkillZip(t, "guide")
+	prefixed := append([]byte("prefix"), valid...)
+	requestSkillUpload(t, handler, basePath, `{"kind":"org"}`, prefixed, project.AdminToken, http.StatusBadRequest)
+
 	const md = "---\nname: guide\ndescription: original\n---\n\n# Instructions\n"
 	var archive bytes.Buffer
 	writer := zip.NewWriter(&archive)
@@ -343,7 +330,7 @@ func TestPublicSkillInvalidArchiveCanBeReplaced(t *testing.T) {
 	require.NoError(t, err)
 	id, err := publicID(publicid.KindSkill, record.ID)
 	require.NoError(t, err)
-	path := "/api/v1/orgs/" + project.OrgID + "/skills/" + id
+	path := basePath + "/" + id
 	get := func() map[string]any {
 		t.Helper()
 		return requestJSONWithHeaders(t, handler, http.MethodGet, path,
@@ -377,33 +364,16 @@ func TestPublicSkillInvalidArchiveCanBeReplaced(t *testing.T) {
 	var conflict apierror.ResponseError
 	require.ErrorAs(t, download(got), &conflict)
 	require.Equal(t, http.StatusConflict, conflict.Status)
-	requestSkillReupload(t, handler, path, "guide", project.AdminToken, http.StatusOK)
+
+	requestSkillUpload(t, handler, path, "", valid, project.AdminToken, http.StatusOK)
 	repaired := get()
 	require.Equal(t, float64(2), repaired["revision"])
 	require.NotContains(t, repaired, "archive_error")
 	require.Len(t, repaired["files"], 2)
 	require.NoError(t, download(repaired))
 	require.ErrorAs(t, download(got), &conflict)
-}
+	require.Equal(t, http.StatusConflict, conflict.Status)
 
-func TestPublicSkillRejectsPrefixedZipOnCreateAndReplacement(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	handler := newIntegrationServerWithStoreOptions(openIntegrationDB(t, ctx),
-		[]storage.Option{storage.WithBlobStore(integrationblob.MustOpen(t, ctx))})
-	project := bootstrapPublicHTTPProject(t, handler, "skill-signature")
-	path := "/api/v1/orgs/" + project.OrgID + "/skills"
-	const owner = `{"kind":"org"}`
-	prefixed := append([]byte("prefix"), buildPublicSkillZip(t, "guide")...)
-	_, err := zip.NewReader(bytes.NewReader(prefixed), int64(len(prefixed)))
-	require.NoError(t, err, "ZIP reader accepts a prefix but a daemon cannot identify this format")
-	requestSkillArchive(t, handler, path, owner, project.AdminToken, prefixed, http.StatusBadRequest)
-	created := requestSkillUpload(t, handler, path, owner, "guide", project.AdminToken, http.StatusCreated)
-	require.Equal(t, float64(1), created["revision"])
-	detail := path + "/" + testutil.RequireType[string](t, created["id"])
-	requestSkillArchive(t, handler, detail, "", project.AdminToken, prefixed, http.StatusBadRequest)
-	current := requestJSONWithHeaders(t, handler, http.MethodGet, detail, "", "", http.StatusOK,
-		authHeaders(project.AdminToken))
-	require.Equal(t, created["revision_id"], current["revision_id"])
-	require.NotContains(t, current, "archive_error")
+	requestSkillUpload(t, handler, path, "", prefixed, project.AdminToken, http.StatusBadRequest)
+	require.Equal(t, repaired["revision_id"], get()["revision_id"])
 }

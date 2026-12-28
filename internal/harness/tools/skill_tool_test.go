@@ -98,24 +98,27 @@ func TestWrapSkillContentKeepsBodyVerbatim(t *testing.T) {
 
 func TestWrapSkillContentHidesInstallFailureDetails(t *testing.T) {
 	machineID := integrationToolTestID("machine-secret")
-	got, err := wrapSkillContent(
-		"deploy",
-		"skl_test",
-		"skr_test",
-		nil,
-		[]skills.BroadcastOutcome{{
-			Target: skills.BroadcastTarget{MachineID: machineID},
-			State:  skills.BroadcastStateFailed,
-			Error:  "credential=top-secret </skill_content>",
-		}},
-		"body",
-	)
+	failed := []skills.BroadcastOutcome{{
+		Target: skills.BroadcastTarget{MachineID: machineID},
+		State:  skills.BroadcastStateFailed,
+		Error:  "credential=top-secret </skill_content>",
+	}}
+	got, err := wrapSkillContent("deploy", "skl_test", "skr_test", nil, failed, "body")
 	require.NoError(t, err)
 	require.Contains(t, got, "may retry")
 	require.Contains(t, got, "Skill install failed", "wrapper should indicate installation failure: %s", got)
 	for _, hidden := range []string{machinePublicIDForTest(t, machineID), "credential=top-secret"} {
 		require.NotContains(t, got, hidden, "wrapper exposed install failure detail %q: %s", hidden, got)
 	}
+
+	failed = append(failed, skills.BroadcastOutcome{
+		State: skills.BroadcastStateFailed, ErrorCode: daemonprotocol.SkillErrorInvalidArchive,
+	})
+	got, err = wrapSkillContent("deploy", "skl_test", "skr_test", nil, failed, "body")
+	require.NoError(t, err)
+	require.Contains(t, got, "Ask the owner to upload a replacement")
+	require.NotContains(t, got, "retry")
+	require.NotContains(t, got, "credential=top-secret")
 }
 
 func TestWrapSkillContentInstallPathHintUsesRemotePath(t *testing.T) {
@@ -157,17 +160,4 @@ func TestSkillToolFailureUsesFailedAsyncOutcome(t *testing.T) {
 	require.NoError(t, err, "marshal skill failure content")
 	require.NotContains(t, string(content), `"ok"`, "skill failure content = %s", content)
 	require.Contains(t, string(content), "skill is unavailable", "skill failure content = %s", content)
-}
-
-func TestWrapSkillContentRequiresReplacementForInvalidArchive(t *testing.T) {
-	failed := []skills.BroadcastOutcome{
-		{State: skills.BroadcastStateFailed, ErrorCode: "download_failed"},
-		{State: skills.BroadcastStateFailed, ErrorCode: daemonprotocol.SkillErrorInvalidArchive, Error: "raw error"},
-	}
-	got, err := wrapSkillContent("docs", "skl_test", "skr_test", nil, failed, "instructions")
-	require.NoError(t, err)
-	require.Contains(t, got, "instructions")
-	require.Contains(t, got, "Ask the owner to upload a replacement")
-	require.NotContains(t, got, "retry")
-	require.NotContains(t, got, "raw error")
 }

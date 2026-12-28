@@ -64,20 +64,11 @@ func TestMarshalWithAPIVariantOptionsKeepsOwnedBaseFields(t *testing.T) {
 }
 
 func TestMarshalWithAPIVariantOptionsSkipsOwnedFieldsAbsentFromBase(t *testing.T) {
-	body, err := MarshalWithAPIVariantOptions(
-		json.RawMessage(`{"tools":[{"type":"function"}],"temperature":0.2}`),
-		struct {
-			Model string `json:"model"`
-		}{Model: "gpt-test"},
-		"tools",
-	)
-	require.NoError(t, err, "marshal with api_variant_options")
-	var payload map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(body, &payload), "decode payload")
-	_, ok := payload["tools"]
-	require.False(t, ok, "owned absent field was injected: %s", body)
-	if string(payload["temperature"]) != `0.2` {
-		t.Fatalf("temperature = %s, want passthrough option", payload["temperature"])
+	options := json.RawMessage(`{"tools":[{"type":"function"}],"temperature":0.2}`)
+	for _, base := range []any{struct{}{}, nil} {
+		body, err := MarshalWithAPIVariantOptions(options, base, "tools")
+		require.NoError(t, err)
+		require.JSONEq(t, `{"temperature":0.2}`, string(body))
 	}
 }
 
@@ -87,10 +78,4 @@ func TestSetsReportsTopLevelKeys(t *testing.T) {
 	if Sets(options, "session_id") || Sets(nil, "provider") || Sets(json.RawMessage(`[]`), "provider") {
 		t.Fatal("unset, empty, and non-object options must not report keys")
 	}
-}
-
-func TestMarshalWithAPIVariantOptionsMergesIntoNullPayload(t *testing.T) {
-	body, err := MarshalWithAPIVariantOptions(json.RawMessage(`{"store":true,"model":"ignored"}`), nil, "model")
-	require.NoError(t, err)
-	require.JSONEq(t, `{"store":true}`, string(body))
 }

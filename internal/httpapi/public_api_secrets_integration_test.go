@@ -260,9 +260,23 @@ func TestPublicUserOwnedSecretAndGrantParties(t *testing.T) {
 		ProjectID: project.ProjectUUID, UserID: owner.ID, Role: authz.ProjectRoleDeveloper})
 	require.NoError(t, err)
 
-	personal := requestJSONWithHeaders(t, handler, http.MethodPost,
-		"/api/v1/orgs/"+project.OrgID+"/secrets",
-		`{"owner":{"kind":"user"},"name":"personal","material":{"kind":"oauth_token_set","access_token":"personal-access","refresh":{"refresh_token":"personal-refresh","token_endpoint":"https://issuer.example/token","client_id":"client-id","resource":"https://mcp.example"}}}`,
+	secretsPath := "/api/v1/orgs/" + project.OrgID + "/secrets"
+	const material = `{"kind":"oauth_token_set","access_token":"personal-access","refresh":{
+		"refresh_token":"personal-refresh","token_endpoint":"https://issuer.example/token",
+		"client_id":"client-id","resource":"https://mcp.example"}}`
+	const create = `{"owner":{"kind":"user"},"name":"personal","material":` + material + `}`
+	rejectEndpoint := func(path, body string) {
+		t.Helper()
+		invalid := strings.Replace(body, "issuer.example/token", "issuer.example/token#", 1)
+		response := requestJSONWithHeaders(t, handler, http.MethodPost, path, invalid, "",
+			http.StatusBadRequest, authHeaders(ownerToken))
+		message := testutil.RequireType[string](t, response["error"])
+		require.Contains(t, message, "refresh.token_endpoint")
+		require.NotContains(t, message, "issuer.example")
+		require.NotContains(t, message, "personal-")
+	}
+	rejectEndpoint(secretsPath, create)
+	personal := requestJSONWithHeaders(t, handler, http.MethodPost, secretsPath, create,
 		"", http.StatusCreated, authHeaders(ownerToken))
 	secretID := testutil.RequireType[string](t, personal["id"])
 	assertSecretOwner(t, personal, secretstore.SecretOwnerUser, mustPublicUserID(t, owner.ID))
@@ -300,6 +314,7 @@ func TestPublicUserOwnedSecretAndGrantParties(t *testing.T) {
 	}
 	requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs/"+project.OrgID+"/secrets/"+secretID+"/versions",
 		`{"material":{"kind":"generic","value":"wrong-kind"}}`, "", http.StatusBadRequest, authHeaders(ownerToken))
+	rejectEndpoint(secretsPath+"/"+secretID+"/versions", `{"material":`+material+`}`)
 	rotated := requestJSONWithHeaders(t, handler, http.MethodPost,
 		"/api/v1/orgs/"+project.OrgID+"/secrets/"+secretID+"/versions",
 		`{"material":{"kind":"oauth_token_set","access_token":"next-access","refresh":{"refresh_token":"next-refresh","token_endpoint":"https://issuer.example/token","client_id":"client-id","resource":"https://mcp.example"}}}`,
@@ -479,39 +494,4 @@ func createHTTPOrgMemberToken(
 		identitystore.CreatePersonalAccessTokenInput{UserID: user.ID, Name: seed})
 	require.NoError(t, err, "create %s pat", seed)
 	return user, pat.Token
-}
-
-func TestPublicOAuthSecretRejectsInvalidRefreshEndpoint(t *testing.T) {
-	t.Parallel()
-	handler := newIntegrationServer(openIntegrationDB(t, t.Context()))
-	project := bootstrapPublicHTTPProject(t, handler, "oauth-endpoint")
-	headers := authHeaders(project.AdminToken)
-	path := "/api/v1/orgs/" + project.OrgID + "/secrets"
-	const invalid = `{
-		"kind":"oauth_token_set",
-		"access_token":"private-access",
-		"refresh":{
-			"refresh_token":"private-refresh",
-			"token_endpoint":"https://issuer.example/token#",
-			"client_id":"client",
-			"resource":"https://mcp.example"
-		}
-	}`
-	const create = `{"owner":{"kind":"org"},"name":"oauth","material":` + invalid + `}`
-	reject := func(target, body string) {
-		t.Helper()
-		response := requestJSONWithHeaders(t, handler, http.MethodPost, target, body, "", http.StatusBadRequest, headers)
-		message := testutil.RequireType[string](t, response["error"])
-		require.Contains(t, message, "refresh.token_endpoint")
-		require.NotContains(t, message, "issuer.example")
-		require.NotContains(t, message, "private-")
-	}
-	reject(path, create)
-	created := requestJSONWithHeaders(t, handler, http.MethodPost, path,
-		strings.Replace(create, "token#", "token", 1), "", http.StatusCreated, headers)
-	versions := path + "/" + testutil.RequireType[string](t, created["id"]) + "/versions"
-	reject(versions, `{"material":`+invalid+`}`)
-	rotated := requestJSONWithHeaders(t, handler, http.MethodPost, versions,
-		`{"material":`+strings.Replace(invalid, "token#", "token", 1)+`}`, "", http.StatusOK, headers)
-	require.Equal(t, float64(2), rotated["current_version_number"])
 }

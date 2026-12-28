@@ -151,17 +151,28 @@ func TestManagerIsNotIdleUntilInstallReportIsSent(t *testing.T) {
 	require.True(t, m.Idle(), "manager did not become idle after sending the install report")
 }
 
-func TestDownloadStatusErrorIncludesResponseBody(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, "invalid token", http.StatusForbidden)
-	}))
-	defer server.Close()
-	store, err := localstore.Machine(t.TempDir(), "inst-1", "mach-1")
-	require.NoError(t, err, "create machine store")
-	m := NewManager(store, nil, server.Client().Transport, server.URL, testMachineToken, nil)
-	_, err = m.download(context.Background(), daemonprotocol.SkillOffer{SkillID: "skl_test", RevisionID: "skr_test"})
-	require.Error(t, err, "download error")
-	require.Contains(t, err.Error(), "invalid token", "download error")
+func TestInstallReportsDownloadErrors(t *testing.T) {
+	install := func(status int) daemonprotocol.SkillReport {
+		t.Helper()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "invalid token", status)
+		}))
+		defer server.Close()
+		store, err := localstore.Machine(t.TempDir(), "inst-1", "mach-1")
+		require.NoError(t, err)
+		manager := NewManager(store, nil, server.Client().Transport, server.URL, testMachineToken, nil)
+		return manager.install(t.Context(), daemonprotocol.SkillOffer{
+			RequestID: "r1", SkillID: "skl_test", RevisionID: "skr_test", Digest: "sha256:test",
+		})
+	}
+
+	forbidden := install(http.StatusForbidden)
+	require.Equal(t, "download_failed", forbidden.ErrorCode)
+	require.Contains(t, forbidden.Error, "invalid token")
+	conflict := install(http.StatusConflict)
+	require.Equal(t, daemonprotocol.SkillStateFailed, conflict.State)
+	require.Equal(t, daemonprotocol.SkillErrorInvalidArchive, conflict.ErrorCode)
+	require.NotContains(t, conflict.Error, "invalid token")
 }
 
 func TestDownloadUsesOfferCapabilityAndDaemonToken(t *testing.T) {
@@ -361,29 +372,4 @@ func TestInstallDigestMismatchFailsAndLeavesNoMarker(t *testing.T) {
 	require.Equal(t, "digest_mismatch", report.ErrorCode, "report = %+v, want digest_mismatch failure", report)
 	_, err := os.Stat(dir + ".digest")
 	require.True(t, os.IsNotExist(err), "digest marker should not exist after failed install")
-}
-
-func TestInstallDistinguishesInvalidArchiveFromTransientDownloadFailure(t *testing.T) {
-	for _, tc := range []struct {
-		status int
-		code   string
-	}{
-		{http.StatusConflict, daemonprotocol.SkillErrorInvalidArchive},
-		{http.StatusServiceUnavailable, "download_failed"},
-	} {
-		t.Run(http.StatusText(tc.status), func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				http.Error(w, "download error", tc.status)
-			}))
-			defer server.Close()
-			store, err := localstore.Machine(t.TempDir(), "inst-1", "mach-1")
-			require.NoError(t, err)
-			manager := NewManager(store, nil, server.Client().Transport, server.URL, testMachineToken, nil)
-			report := manager.install(t.Context(), daemonprotocol.SkillOffer{
-				RequestID: "r1", SkillID: "skl_test", RevisionID: "skr_test", Digest: "sha256:test",
-			})
-			require.Equal(t, daemonprotocol.SkillStateFailed, report.State)
-			require.Equal(t, tc.code, report.ErrorCode)
-		})
-	}
 }

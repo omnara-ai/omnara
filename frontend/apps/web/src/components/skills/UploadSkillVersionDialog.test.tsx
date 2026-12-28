@@ -7,12 +7,14 @@ import { BlobWriter, TextReader, ZipWriter } from '@zip.js/zip.js'
 import { act } from 'react'
 import { expect, it, vi } from 'vitest'
 
+import { SkillView } from '@/components/skills/SkillView'
 import { UploadSkillVersionDialog } from '@/components/skills/UploadSkillVersionDialog'
 import { bundleSource, type SkillSource } from '@/lib/skill-bundles'
-import { jsonResponse } from '@/test/fake-api'
+import { fakeApi, jsonResponse } from '@/test/fake-api'
 import { fakeId } from '@/test/fixtures'
+import { renderIntegration } from '@/test/integration-render'
 import { setupTestRoot } from '@/test/react-act'
-import { button, field } from '@/test/secret-editor'
+import { button, field, waitForUI } from '@/test/secret-editor'
 
 const orgId = fakeId('org')
 
@@ -140,4 +142,36 @@ it('rejects an upload containing more than one skill', async () => {
   )
   expect(alert()).toBe('set.zip contains 2 skills. Choose a single skill.')
   expect(button('Upload').disabled).toBe(true)
+})
+
+it('keeps instructions readable and offers a replacement for an invalid archive', async () => {
+  const warning = 'Invalid archive. Upload a new archive.'
+  const instructions = skillMd(current.name) + '\n# Instructions'
+  const api = fakeApi([
+    {
+      method: 'GET',
+      path: `/api/v1/orgs/${orgId}/skills/${current.id}`,
+      respond: () => jsonResponse({ ...current, skill_md: instructions, archive_error: warning }),
+    },
+  ])
+  renderIntegration(
+    dom.root,
+    api,
+    <SkillView
+      orgId={orgId}
+      skillId={current.id}
+      permissions={() => ({ canManage: true, canGrant: false })}
+      backLink={null}
+      onRemoved={vi.fn()}
+    />,
+  )
+  await waitForUI(() => {
+    expect(alert()).toBe(warning)
+  })
+  expect(dom.container.textContent).toContain(instructions)
+  expect(dom.container.textContent).not.toContain('Save')
+  act(() => {
+    button('Upload new version').click()
+  })
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Upload new version')
 })
