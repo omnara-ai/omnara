@@ -12453,7 +12453,7 @@ components:
           description: Reasoning effort this project uses by default, such as low or high. Omit to inherit the configured model's.
         supported_reasoning_efforts:
           type: array
-          description: Reasoning efforts this project may use, limited to the configured model's. If this excludes the inherited default_reasoning_effort, set default_reasoning_effort too.
+          description: Reasoning efforts this project may use, limited to the configured model's. If this excludes the inherited default_reasoning_effort, set default_reasoning_effort too. If neither the grant nor the configured model sets a default, medium is sent when allowed, otherwise another allowed effort.
           items:
             type: string
         input_modalities:
@@ -12504,7 +12504,7 @@ components:
           description: Reasoning effort this project uses by default. Null inherits the configured model's.
         supported_reasoning_efforts:
           type: array
-          description: Reasoning efforts this project may use, limited to the configured model's. If this excludes the inherited default_reasoning_effort, set default_reasoning_effort too.
+          description: Reasoning efforts this project may use, limited to the configured model's. If this excludes the inherited default_reasoning_effort, set default_reasoning_effort too. If neither the grant nor the configured model sets a default, medium is sent when allowed, otherwise another allowed effort.
           items:
             type: string
         input_modalities:

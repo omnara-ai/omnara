@@ -148,7 +148,7 @@ func (s *Store) UpdateProjectModelGrant(
 		return ProjectModelGrantRecord{}, fmt.Errorf("load configured model provider config for grant update: %w", err)
 	}
 	merged := applyProjectModelGrantPatch(projectModelGrantRecordFromSQLC(row), input)
-	if err := validateProjectModelGrantWrite(
+	if _, err := EffectiveConfiguredModelForProjectGrant(
 		modelprotocol.APIFormat(providerConfig.ApiFormat),
 		configuredModel,
 		merged,

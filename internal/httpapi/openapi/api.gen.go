@@ -5193,7 +5193,7 @@ type CreateProjectModelGrantRequest struct {
 	// OutputModalities Optional project subset of configured-model output types. Empty or omitted means inherit.
 	OutputModalities *[]string `json:"output_modalities,omitempty"`
 
-	// SupportedReasoningEfforts Reasoning efforts this project may use, limited to the configured model's. If this excludes the inherited default_reasoning_effort, set default_reasoning_effort too.
+	// SupportedReasoningEfforts Reasoning efforts this project may use, limited to the configured model's. If this excludes the inherited default_reasoning_effort, set default_reasoning_effort too. If neither the grant nor the configured model sets a default, medium is sent when allowed, otherwise another allowed effort.
 	SupportedReasoningEfforts *[]string `json:"supported_reasoning_efforts,omitempty"`
 
 	// SupportsReasoning Optional project-level reasoning gate. Can disable reasoning, but cannot enable reasoning when the configured model does not support it.
@@ -8909,7 +8909,7 @@ type UpdateProjectModelGrantRequest struct {
 	// OutputModalities Output types this project may receive, limited to the configured model's.
 	OutputModalities *[]string `json:"output_modalities,omitempty"`
 
-	// SupportedReasoningEfforts Reasoning efforts this project may use, limited to the configured model's. If this excludes the inherited default_reasoning_effort, set default_reasoning_effort too.
+	// SupportedReasoningEfforts Reasoning efforts this project may use, limited to the configured model's. If this excludes the inherited default_reasoning_effort, set default_reasoning_effort too. If neither the grant nor the configured model sets a default, medium is sent when allowed, otherwise another allowed effort.
 	SupportedReasoningEfforts *[]string `json:"supported_reasoning_efforts,omitempty"`
 
 	// SupportsReasoning Project-level reasoning gate. Can disable reasoning, but cannot enable reasoning when the configured model does not support it.

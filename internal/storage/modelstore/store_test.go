@@ -741,8 +741,7 @@ func TestEffectiveConfiguredModelRevisionForProjectGrant(t *testing.T) {
 	}
 }
 
-func TestValidateProjectModelGrantReasoningDefault(t *testing.T) {
-	const missingDefault = "requires default_reasoning_effort"
+func TestProjectModelGrantReasoningDefault(t *testing.T) {
 	const defaultNotAllowed = "default_reasoning_effort must be listed"
 	for _, tc := range []struct {
 		name            string
@@ -750,24 +749,27 @@ func TestValidateProjectModelGrantReasoningDefault(t *testing.T) {
 		modelEfforts    []string
 		grantDefault    string
 		grantEfforts    []string
+		want            string
 		messageContains string
 	}{
-		{name: "explicit default", grantDefault: "low", grantEfforts: []string{"low", "medium"}},
-		{name: "inherited default", modelDefault: "medium", grantEfforts: []string{"low", "medium"}},
+		{name: "explicit default", grantDefault: "low", grantEfforts: []string{"low", "medium"}, want: "low"},
+		{name: "inherited default", modelDefault: "high", grantEfforts: []string{"medium", "high"}, want: "high"},
 		{
 			name:         "explicit default replaces disallowed inherited default",
 			modelDefault: "high",
 			grantDefault: "low",
 			grantEfforts: []string{"low"},
+			want:         "low",
 		},
-		{name: "no default", grantEfforts: []string{"low"}, messageContains: missingDefault},
+		{name: "no default prefers medium", grantEfforts: []string{"low", "medium", "high"}, want: "medium"},
 		{
-			name:            "no default with model efforts",
-			modelEfforts:    []string{"low", "high"},
-			grantEfforts:    []string{"low"},
-			messageContains: missingDefault,
+			name:         "no default with model efforts",
+			modelEfforts: []string{"low", "medium", "high"},
+			grantEfforts: []string{"high", "low"},
+			want:         "low",
 		},
-		{name: "blank default", grantDefault: "  ", grantEfforts: []string{"low"}, messageContains: missingDefault},
+		{name: "no default with unknown efforts", grantEfforts: []string{"turbo", "eco"}, want: "turbo"},
+		{name: "blank default", grantDefault: "  ", grantEfforts: []string{"low"}, want: "low"},
 		{
 			name:            "explicit default not allowed",
 			modelDefault:    "low",
@@ -784,52 +786,63 @@ func TestValidateProjectModelGrantReasoningDefault(t *testing.T) {
 		{name: "unrestricted grant without default"},
 		{name: "model efforts without grant restriction", modelEfforts: []string{"low", "high"}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			model := ConfiguredModelRecord{
-				ID:                        uuid.New(),
-				ContextWindowTokens:       128000,
-				SupportsReasoning:         true,
-				DefaultReasoningEffort:    tc.modelDefault,
-				SupportedReasoningEfforts: tc.modelEfforts,
+		for _, apiFormat := range []modelprotocol.APIFormat{
+			modelprotocol.APIFormatOpenAIResponses,
+			modelprotocol.APIFormatOpenAIChatCompletions,
+			modelprotocol.APIFormatAnthropicMessages,
+			modelprotocol.APIFormatGeminiInteractions,
+		} {
+			if apiFormat == modelprotocol.APIFormatAnthropicMessages && slices.Contains(tc.grantEfforts, "turbo") {
+				continue
 			}
-			created := validateProjectModelGrantForConfiguredModel(
-				modelprotocol.APIFormatGeminiInteractions,
-				model,
-				normalizeProjectModelGrantInput(CreateProjectModelGrantInput{
-					ConfiguredModelID:         model.ID,
-					DefaultReasoningEffort:    tc.grantDefault,
-					SupportedReasoningEfforts: tc.grantEfforts,
-				}),
-			)
-			patched := validateProjectModelGrantWrite(
-				modelprotocol.APIFormatGeminiInteractions,
-				model,
-				applyProjectModelGrantPatch(
-					ProjectModelGrantRecord{ConfiguredModelID: model.ID},
-					UpdateProjectModelGrantInput{
-						DefaultReasoningEffort:    &tc.grantDefault,
-						SupportedReasoningEfforts: &tc.grantEfforts,
-					},
-				),
-			)
-			for operation, err := range map[string]error{"create": created, "update": patched} {
-				if tc.messageContains == "" {
-					require.NoError(t, err, operation)
-					continue
+			t.Run(tc.name+"/"+string(apiFormat), func(t *testing.T) {
+				model := ConfiguredModelRecord{
+					ID:                        uuid.New(),
+					ContextWindowTokens:       128000,
+					SupportsReasoning:         true,
+					DefaultReasoningEffort:    tc.modelDefault,
+					SupportedReasoningEfforts: tc.modelEfforts,
 				}
-				require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig, operation)
-				require.ErrorContains(t, err, tc.messageContains, operation)
-			}
-		})
+				created := validateProjectModelGrantForConfiguredModel(
+					apiFormat,
+					model,
+					normalizeProjectModelGrantInput(CreateProjectModelGrantInput{
+						ConfiguredModelID:         model.ID,
+						DefaultReasoningEffort:    tc.grantDefault,
+						SupportedReasoningEfforts: tc.grantEfforts,
+					}),
+				)
+				effective, patched := EffectiveConfiguredModelForProjectGrant(
+					apiFormat,
+					model,
+					applyProjectModelGrantPatch(
+						ProjectModelGrantRecord{ConfiguredModelID: model.ID},
+						UpdateProjectModelGrantInput{
+							DefaultReasoningEffort:    &tc.grantDefault,
+							SupportedReasoningEfforts: &tc.grantEfforts,
+						},
+					),
+				)
+				for operation, err := range map[string]error{"create": created, "update": patched} {
+					if tc.messageContains == "" {
+						require.NoError(t, err, operation)
+						continue
+					}
+					require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig, operation)
+					require.ErrorContains(t, err, tc.messageContains, operation)
+				}
+				require.Equal(t, tc.want, effective.DefaultReasoningEffort)
+			})
+		}
 	}
 }
 
-func TestExistingGrantWithoutReasoningDefaultStillResolves(t *testing.T) {
+func TestAgentReasoningEffortOverridesRestrictedGrantDefault(t *testing.T) {
 	model := ConfiguredModelRecord{ID: uuid.New(), ContextWindowTokens: 128000, SupportsReasoning: true}
 	effective, err := EffectiveConfiguredModelForAgentOptions(
 		modelprotocol.APIFormatOpenAIResponses,
 		model,
-		ProjectModelGrantRecord{ConfiguredModelID: model.ID, SupportedReasoningEfforts: []string{"low"}},
+		ProjectModelGrantRecord{ConfiguredModelID: model.ID, SupportedReasoningEfforts: []string{"low", "medium"}},
 		agentconfig.ModelOverrides{ReasoningEffort: "low"},
 	)
 	require.NoError(t, err)
