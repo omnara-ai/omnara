@@ -114,7 +114,12 @@ SELECT EXISTS(
       AND r.cancel_requested_at IS NULL AND r.lease_expires_at>statement_timestamp()
 ) AS executable,
  EXISTS(SELECT 1 FROM agent_mcp_connections mc JOIN agents ma ON ma.id=mc.agent_id
- WHERE ma.project_id=sqlc.arg(project_id) AND mc.agent_id=sqlc.arg(agent_id)) AS has_mcp_connections;
+ WHERE ma.project_id=sqlc.arg(project_id) AND mc.agent_id=sqlc.arg(agent_id)) AS has_mcp_connections,
+ -- Only a positive result needs the full route and slug compatibility lookup.
+ EXISTS(SELECT 1 FROM model_call_contexts failure
+ WHERE failure.project_id=sqlc.arg(project_id) AND failure.agent_id=sqlc.arg(agent_id)
+   AND failure.operation_kind='normal' AND failure.state='failed'
+   AND failure.error_kind='replay_rejected') AS has_replay_rejections;
 -- name: CountModelCallRetriesWithErrorCode :one
 SELECT (
   SELECT count(*) FROM model_call_contexts failure

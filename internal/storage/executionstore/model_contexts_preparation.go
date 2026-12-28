@@ -50,16 +50,26 @@ func (s *Store) PrepareNormalModelCall(
 		})
 }
 
+// ModelCallEntry describes optional work visible at the prepared call's
+// execution fence. Prior attempts are terminal before this one can start.
+type ModelCallEntry struct {
+	HasMCPConnections   bool
+	HasReplayRejections bool
+}
+
 func (s *Store) CheckPreparedModelCall(ctx context.Context, projectID, agentID, contextID,
-	runtimeID uuid.UUID) (bool, error) {
+	runtimeID uuid.UUID) (ModelCallEntry, error) {
 	status, err := s.q.ReadModelCallEntry(ctx, dbsqlc.ReadModelCallEntryParams{
 		ProjectID: projectID, AgentID: agentID, ContextID: contextID, RuntimeID: runtimeID,
 	})
 	if err != nil {
-		return false, err
+		return ModelCallEntry{}, err
 	}
 	if !status.Executable {
-		return false, storeerr.ErrAgentNotAdvanceable
+		return ModelCallEntry{}, storeerr.ErrAgentNotAdvanceable
 	}
-	return status.HasMcpConnections, nil
+	return ModelCallEntry{
+		HasMCPConnections:   status.HasMcpConnections,
+		HasReplayRejections: status.HasReplayRejections,
+	}, nil
 }

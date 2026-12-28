@@ -50,16 +50,16 @@ func (e AgentExecutor) executeModelStep(
 	var snapshot executionstore.AgentConfigSnapshotRecord
 	var claim executionstore.ModelCallClaim
 	var err error
-	var knownMCP []bool
+	var entry *executionstore.ModelCallEntry
 	if input.Prepared != nil {
 		claim, snapshot = input.Prepared.Claim, input.Prepared.Snapshot
 		if claim.Claimed {
-			hasMCP, checkErr := e.Store.Execution().CheckPreparedModelCall(ctx, input.ProjectID, input.AgentID,
+			checked, checkErr := e.Store.Execution().CheckPreparedModelCall(ctx, input.ProjectID, input.AgentID,
 				claim.Context.ID, input.RuntimeLockID)
 			if checkErr != nil {
 				return modelStep{}, checkErr
 			}
-			knownMCP = []bool{hasMCP}
+			entry = &checked
 		}
 	} else if input.Kind == executionstore.ModelWorkResume {
 		claim, err = e.Store.Execution().ClaimNextModelCallContext(ctx, executionstore.ClaimNextModelCallContextInput{
@@ -143,7 +143,7 @@ func (e AgentExecutor) executeModelStep(
 			claim.Context.OrgID,
 			input,
 			contract,
-			mcpTrigger, knownMCP...,
+			mcpTrigger, entry,
 		); err != nil {
 			return e.recordNormalPreSendFailure(
 				ctx, input, claim, model.ResolvedClient{}, err,
@@ -227,23 +227,21 @@ func (e AgentExecutor) executeModelStep(
 		return e.recordNormalFailure(ctx, input, claim, resolved, cause, false, model.Response{})
 	}
 
-	policy, err := modelretry.RequestPolicyForModelCall(
-		ctx,
-		e.Store.Execution(),
-		input.ProjectID,
-		input.AgentID,
-		claim.Context.ID,
-		model.RequestPolicyFromCapabilities(capabilities),
-	)
-	if err != nil {
-		return e.recordNormalPreSendFailure(
-			ctx, input, claim, resolved, err,
-			modelretry.PreSendFailure{
-				Code: preSendErrorCodeLoadReplayPolicyFailed,
-				Message: "Omnara could not determine whether provider replay is safe " +
-					"for this attempt.",
-			},
+	policy := model.RequestPolicyFromCapabilities(capabilities)
+	if entry == nil || entry.HasReplayRejections {
+		policy, err = modelretry.RequestPolicyForModelCall(
+			ctx, e.Store.Execution(), input.ProjectID, input.AgentID, claim.Context.ID, policy,
 		)
+		if err != nil {
+			return e.recordNormalPreSendFailure(
+				ctx, input, claim, resolved, err,
+				modelretry.PreSendFailure{
+					Code: preSendErrorCodeLoadReplayPolicyFailed,
+					Message: "Omnara could not determine whether provider replay is safe " +
+						"for this attempt.",
+				},
+			)
+		}
 	}
 	if claim.Context.AttemptNumber > 1 {
 		noProgressFailures, countErr := e.Store.Execution().CountModelCallRetriesWithErrorCode(

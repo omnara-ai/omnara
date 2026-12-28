@@ -117,7 +117,14 @@ WHERE id = $1
 		require.NoError(t, err, "finish current model call")
 	}
 
+	hasRejections := func(contextID uuid.UUID) bool {
+		t.Helper()
+		entry, err := fixture.Store.Execution().CheckPreparedModelCall(ctx, testProjectID, fixture.AgentID, contextID, fixture.Lock.ID)
+		require.NoError(t, err)
+		return entry.HasReplayRejections
+	}
 	currentContextID := insertStarted(originalRevisionID, 500)
+	require.False(t, hasRejections(currentContextID))
 	require.Equal(t, int64(0), cutoff(currentContextID), "cutoff without a replay rejection")
 	finishCurrent(currentContextID)
 
@@ -188,6 +195,7 @@ WHERE id = $1
 	})
 	require.NoError(t, err, "create compatible new revision")
 	sameRouteContextID := insertStarted(sameRouteModel.CurrentRevisionID, 501)
+	require.True(t, hasRejections(sameRouteContextID))
 	require.Equal(t, int64(300), cutoff(sameRouteContextID), "compatible new revision replay cutoff")
 	finishCurrent(sameRouteContextID)
 

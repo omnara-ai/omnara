@@ -24,13 +24,13 @@ func (e AgentExecutor) ensureMCPConnections(
 	input ModelWorkExecution,
 	contract agentconfig.RuntimeContract,
 	trigger mcp.ConnectionTrigger,
-	knownConnections ...bool,
+	entry *executionstore.ModelCallEntry,
 ) error {
 	if len(contract.MCPServers) == 0 {
-		if len(knownConnections) > 0 && !knownConnections[0] {
+		if entry != nil && !entry.HasMCPConnections {
 			return nil
 		}
-		if len(knownConnections) == 0 {
+		if entry == nil {
 			connections, err := e.Store.Execution().ListAgentMCPConnections(ctx, input.ProjectID, input.AgentID)
 			if err != nil {
 				return err
