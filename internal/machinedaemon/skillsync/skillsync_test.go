@@ -359,13 +359,15 @@ func TestInstallRevisionChangeRedownloadsEvenWhenDigestMatches(t *testing.T) {
 }
 
 func TestInstallPathCollisionRequiresReplacement(t *testing.T) {
-	archive, digest := buildSkillArchive(t, "v1", "./canary/payload.txt")
-	m, dir := newTestManager(t, archive, &atomic.Int64{})
-	report := m.install(t.Context(), daemonprotocol.SkillOffer{
-		SkillID: "skl_test", RevisionID: "skr_test", Digest: digest,
-	})
-	require.Equal(t, daemonprotocol.SkillErrorInvalidArchive, report.ErrorCode)
-	require.NoDirExists(t, dir)
+	for _, entry := range []string{"./canary/payload.txt", "canary/payload.txt/run"} {
+		archive, digest := buildSkillArchive(t, "v1", entry)
+		m, dir := newTestManager(t, archive, &atomic.Int64{})
+		report := m.install(t.Context(), daemonprotocol.SkillOffer{
+			SkillID: "skl_test", RevisionID: "skr_test", Digest: digest,
+		})
+		require.Equal(t, daemonprotocol.SkillErrorInvalidArchive, report.ErrorCode, entry)
+		require.NoDirExists(t, dir)
+	}
 }
 
 func TestInstallDigestMismatchFailsAndLeavesNoMarker(t *testing.T) {

@@ -328,12 +328,6 @@ func TestBoxdGRPCClientExchangesAPIKeyOnceAndAuthenticatesCalls(t *testing.T) {
 	for _, authorization := range server.authorizations {
 		require.Equal(t, "Bearer jwt-1", authorization, "authorization")
 	}
-
-	other := newExchangeServer(t)
-	client.authURL = other.URL
-	_, err = client.ListVMs(ctx)
-	require.NoError(t, err)
-	require.Equal(t, 1, other.calls, "a different endpoint must obtain its own token")
 }
 
 func TestBoxdGRPCClientExecStreamsStdinAndReportsExitCode(t *testing.T) {

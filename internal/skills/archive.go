@@ -424,10 +424,7 @@ func readTarGzEntries(raw []byte) ([]archiveEntry, error) {
 	}
 	defer func() { _ = gz.Close() }()
 	tr := tar.NewReader(gz)
-	// Budgets are enforced while walking the stream, not only in
-	// validateAndExtract afterwards: advancing past a regular file with
-	// tr.Next() decompresses its whole payload, so a bomb must be rejected
-	// from the declared header before the walk moves beyond it.
+	// Check the declared size before Next decompresses the rest of the entry.
 	budget := newExtractionBudget()
 	var entries []archiveEntry
 	for {
@@ -605,7 +602,7 @@ func validateArchivePaths(entries []archiveEntry, portable bool) error {
 			name, tail, more := strings.Cut(p.rest, "/")
 			k := key{parent: p.parent, name: name}
 			if portable {
-				k.name = fold.String(norm.NFC.String(name))
+				k.name = norm.NFD.String(fold.String(norm.NFD.String(name)))
 			}
 			isDir := more || p.isDir
 			current, found := seen[k]

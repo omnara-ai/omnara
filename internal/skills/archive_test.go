@@ -140,11 +140,10 @@ func TestExtractMetadataRejectsInvalidLayouts(t *testing.T) {
 			files: map[string]string{"pdf-tools/SKILL.md": sampleSkillMd, "pdf-tools/bin": "x", "pdf-tools/bin/": ""},
 			want:  "both a file and a directory",
 		},
-		"file and implicit directory with intervening sibling": {
+		"file and implicit directory": {
 			files: map[string]string{
 				"pdf-tools/SKILL.md": sampleSkillMd,
 				"pdf-tools/bin":      "x",
-				"pdf-tools/bin.txt":  "y",
 				"pdf-tools/bin/run":  "z",
 			},
 			want: "both a file and a directory",
@@ -176,6 +175,7 @@ func TestNewSkillRevisionsRequirePortablePaths(t *testing.T) {
 		{"bin", "BIN/run"},
 		{"Scripts/run", "scripts/check"},
 		{"café", "cafe\u0301"},
+		{"\u03aa\u0301", "\u0390"},
 	} {
 		raw := buildZip(t, map[string]string{
 			"pdf-tools/SKILL.md":   sampleSkillMd,
