@@ -119,7 +119,9 @@ WHERE id = $1
 
 	hasRejections := func(contextID uuid.UUID) bool {
 		t.Helper()
-		entry, err := fixture.Store.Execution().CheckPreparedModelCall(ctx, testProjectID, fixture.AgentID, contextID, fixture.Lock.ID)
+		entry, err := fixture.Store.Execution().CheckPreparedModelCall(
+			ctx, testProjectID, fixture.AgentID, contextID, fixture.Lock.ID,
+		)
 		require.NoError(t, err)
 		return entry.HasReplayRejections
 	}

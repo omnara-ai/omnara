@@ -1216,18 +1216,19 @@ const queueExecutionEvent = `-- name: QueueExecutionEvent :batchone
 WITH allocated AS (
   UPDATE agents SET next_event_sequence = next_event_sequence + 1
   WHERE project_id = $1 AND agents.id = $2
-  RETURNING agents.id, next_event_sequence - 1 AS sequence
+  RETURNING agents.id, next_event_sequence - 1 AS sequence,
+            $3::uuid AS output_id, $4::uuid AS result_id
 ), appended AS (
   INSERT INTO agent_events(id, agent_id, turn_id, sequence, event_kind,
                            model_output_id, tool_call_result_id, created_at, idempotency_key)
-  SELECT $3, a.id, $4, a.sequence, $5,
-         $6, $7,
-         CASE WHEN $6::uuid IS NOT NULL THEN
+  SELECT $5, a.id, $6, a.sequence, $7,
+         a.output_id, a.result_id,
+         CASE WHEN a.output_id IS NOT NULL THEN
            (SELECT o.created_at FROM model_outputs o
-            WHERE o.agent_id = a.id AND o.id = $6)
+            WHERE o.agent_id = a.id AND o.id = a.output_id)
          ELSE
            (SELECT r.completed_at FROM tool_call_results r
-            WHERE r.agent_id = a.id AND r.id = $7)
+            WHERE r.agent_id = a.id AND r.id = a.result_id)
          END, $8
   FROM allocated a
   RETURNING id, agent_id, sequence, created_at, model_output_id, tool_call_result_id
@@ -1256,11 +1257,11 @@ type QueueExecutionEventBatchResults struct {
 type QueueExecutionEventParams struct {
 	ProjectID      uuid.UUID
 	AgentID        uuid.UUID
+	OutputID       *uuid.UUID
+	ResultID       *uuid.UUID
 	ID             uuid.UUID
 	TurnID         uuid.UUID
 	Kind           string
-	OutputID       *uuid.UUID
-	ResultID       *uuid.UUID
 	IdempotencyKey *string
 	Parts          json.RawMessage
 }
@@ -1280,11 +1281,11 @@ func (q *Queries) QueueExecutionEvent(ctx context.Context, db DBTX, arg []QueueE
 		vals := []interface{}{
 			a.ProjectID,
 			a.AgentID,
+			a.OutputID,
+			a.ResultID,
 			a.ID,
 			a.TurnID,
 			a.Kind,
-			a.OutputID,
-			a.ResultID,
 			a.IdempotencyKey,
 			a.Parts,
 		}

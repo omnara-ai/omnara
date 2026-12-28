@@ -23,7 +23,8 @@ func TestCaptureOpeningPlanWithStaleInputStatistics(t *testing.T) {
 	require.NoError(t, err)
 	_, err = u.DB().Exec(ctx, `INSERT INTO agent_inputs
  (id,project_id,agent_id,state,input_kind,control_type,delivery_mode,queued_at,canceled_at)
- SELECT gen_random_uuid(),$1,$2,'canceled','control','cancel_current','immediate',statement_timestamp(),statement_timestamp()
+ SELECT gen_random_uuid(),$1,$2,'canceled','control','cancel_current','immediate',
+        statement_timestamp(),statement_timestamp()
  FROM generate_series(1,2000)`, f.project, other)
 	require.NoError(t, err)
 	_, err = u.DB().Exec(ctx, `ANALYZE agent_inputs`)

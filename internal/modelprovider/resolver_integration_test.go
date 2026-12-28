@@ -359,7 +359,9 @@ func TestResolverMaterializesConfiguredModelRevisionAndCredential(t *testing.T) 
 		require.NoError(t, err)
 		provider, err := models.GetModelProviderConfig(ctx, created.Org.ID, providerConfig.ID)
 		require.NoError(t, err)
-		policy, err := models.GetActiveProjectModelGrantForConfiguredModel(ctx, created.Org.ID, created.Project.ID, configuredModel.ID)
+		policy, err := models.GetActiveProjectModelGrantForConfiguredModel(
+			ctx, created.Org.ID, created.Project.ID, configuredModel.ID,
+		)
 		require.NoError(t, err)
 		require.Equal(t, modelstore.ProjectModelRoute{Revision: revision, Provider: provider, Grant: policy}, resolvedRoute)
 
