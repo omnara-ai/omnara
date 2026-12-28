@@ -150,6 +150,8 @@ func TestToolContentBatchPreservesJSONNullAndTimestamps(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
+	require.NotNil(t, completed.Projection.CompletedAt)
+	require.Equal(t, completed.Event.Time, *completed.Projection.CompletedAt)
 	require.NoError(t, u.Commit(t.Context(), "tool content batch"))
 	var ordinals []int32
 	var same, rawNull bool
@@ -164,27 +166,61 @@ func TestToolContentBatchPreservesJSONNullAndTimestamps(t *testing.T) {
 	require.True(t, rawNull)
 }
 
-func TestResultEventRejectsWrongProjectBeforeAllocatingSequence(t *testing.T) {
-	f, agentID, _ := commandFixture(t)
+func TestResultEventRejectsWrongProjectOrMissingPayloadBeforeAllocatingSequence(t *testing.T) {
+	f, agentID, lease := commandFixture(t)
 	ctx := t.Context()
-	tx, err := f.pool.Begin(ctx)
-	require.NoError(t, err)
-	defer func() { _ = tx.Rollback(ctx) }()
+	u, h := f.handle(t, agentID)
+	defer func() { _ = u.Rollback(ctx) }()
+	ref := toolCommand(t, h, lease, "built_in")
+	var outputID uuid.UUID
+	require.NoError(t, u.DB().QueryRow(ctx, "SELECT model_output_id FROM tool_calls WHERE id=$1", ref.ID).Scan(&outputID))
 	next := func() int64 {
 		var sequence int64
-		require.NoError(t, tx.QueryRow(ctx, "SELECT next_event_sequence FROM agents WHERE id=$1", agentID).Scan(&sequence))
+		require.NoError(t, u.DB().QueryRow(ctx,
+			"SELECT next_event_sequence FROM agents WHERE id=$1", agentID).Scan(&sequence))
 		return sequence
 	}
 	before := next()
-	outputID := uuid.New()
-	batch := executiondb.New().QueueExecutionEvent(ctx, tx, []executiondb.QueueExecutionEventParams{{
-		ProjectID: uuid.New(), AgentID: agentID, ID: uuid.New(), TurnID: uuid.New(),
-		Kind: "model_output", OutputID: &outputID,
-		Parts: json.RawMessage(`[{"ordinal":0,"kind":"text","text":"ignored","exclude":false,"metadata":{}}]`),
-	}})
-	var readErr error
-	batch.QueryRow(func(_ int, _ executiondb.QueueExecutionEventRow, err error) { readErr = err })
-	require.NoError(t, batch.Close())
-	require.ErrorIs(t, readErr, pgx.ErrNoRows)
-	require.Equal(t, before, next())
+	missing := uuid.New()
+	for _, params := range []executiondb.QueueExecutionEventParams{
+		{ProjectID: uuid.New(), Kind: "model_output", OutputID: &outputID},
+		{ProjectID: f.project, Kind: "tool_result", ResultID: &missing},
+	} {
+		params.AgentID, params.ID, params.TurnID = agentID, uuid.New(), uuid.New()
+		params.Parts = json.RawMessage(`[{"ordinal":0,"kind":"text","text":"ignored","exclude":false,"metadata":{}}]`)
+		batch := executiondb.New().QueueExecutionEvent(ctx, u.DB(), []executiondb.QueueExecutionEventParams{params})
+		var readErr error
+		batch.QueryRow(func(_ int, _ executiondb.QueueExecutionEventRow, err error) { readErr = err })
+		require.NoError(t, batch.Close())
+		require.ErrorIs(t, readErr, pgx.ErrNoRows)
+		require.Equal(t, before, next())
+	}
+}
+
+func TestToolResultWriteRequiresWinningTransition(t *testing.T) {
+	f, a, lease := commandFixture(t)
+	u, h := f.handle(t, a)
+	defer func() { _ = u.Rollback(t.Context()) }()
+	ref := toolCommand(t, h, lease, "built_in")
+	other := uuid.New()
+	for _, params := range []executiondb.CompleteExecutionToolParams{
+		{PreviousState: "awaiting_authorization", FenceID: &other},
+		{PreviousState: "awaiting_authorization", FenceID: &lease, PreviousRuntimeID: &other},
+		{PreviousState: "running", FenceID: &lease},
+	} {
+		params.AgentID, params.ToolID, params.ResultID, params.Outcome = a, ref.ID, uuid.New(), "succeeded"
+		rows := executiondb.New().CompleteExecutionTool(t.Context(), u.DB(),
+			[]executiondb.CompleteExecutionToolParams{params})
+		var readErr error
+		rows.QueryRow(func(_ int, _ uuid.UUID, err error) { readErr = err })
+		require.NoError(t, rows.Close())
+		require.ErrorIs(t, readErr, pgx.ErrNoRows)
+	}
+	// A lost race must leave both the original state and result slot untouched.
+	completed, err := h.CompleteTool(t.Context(), agentexecution.ToolCompletion{
+		ToolRef: ref, Authorize: true, Outcome: "succeeded",
+	})
+	require.NoError(t, err)
+	require.True(t, completed.Changed)
+	require.NotEqual(t, uuid.Nil, completed.ResultID)
 }

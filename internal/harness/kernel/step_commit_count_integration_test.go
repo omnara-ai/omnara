@@ -172,16 +172,16 @@ subagents:
 			t.Logf("cycle trips=%d base=%d facts=%d contexts=%d",
 				trace.RoundTrips.Load(), trace.ExecutionBase.Load(), trace.ExecutionFacts.Load(), trace.ExecutionContexts.Load())
 			if merged && !inline {
-				require.LessOrEqual(t, toolStatements, int64(37), "merged list_agents statement count")
+				require.LessOrEqual(t, toolStatements, int64(36), "merged list_agents statement count")
 			}
 			if inline {
-				require.LessOrEqual(t, toolStatements, int64(22), "tools and next model preparation")
-				require.LessOrEqual(t, trace.RoundTrips.Load()-modelTrips, int64(18))
+				require.LessOrEqual(t, toolStatements, int64(21), "tools and next model preparation")
+				require.LessOrEqual(t, trace.RoundTrips.Load()-modelTrips, int64(16))
 				require.EqualValues(t, 0, trace.ExecutionBase.Load())
 				require.EqualValues(t, 3, trace.ExecutionFacts.Load())
 				require.EqualValues(t, 1, trace.ExecutionContexts.Load())
 			} else if merged {
-				require.LessOrEqual(t, trace.RoundTrips.Load()-modelTrips, int64(33))
+				require.LessOrEqual(t, trace.RoundTrips.Load()-modelTrips, int64(31))
 				require.EqualValues(t, 1, trace.ExecutionBase.Load())
 				require.EqualValues(t, 4, trace.ExecutionFacts.Load())
 				require.EqualValues(t, 1, trace.ExecutionContexts.Load())

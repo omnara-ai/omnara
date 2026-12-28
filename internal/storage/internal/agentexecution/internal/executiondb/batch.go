@@ -149,6 +149,81 @@ func (b *CloseExecutionToolInteractionsBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const completeExecutionTool = `-- name: CompleteExecutionTool :batchone
+WITH completed AS (
+ UPDATE tool_calls c SET state='completed',runtime_lock_id=NULL
+ WHERE c.agent_id=$3 AND c.id=$4 AND c.caller='model'
+  AND c.state=$5 AND c.state<>'completed'
+  AND c.runtime_lock_id IS NOT DISTINCT FROM $6::uuid
+  AND ($7::uuid IS NULL OR EXISTS(SELECT 1 FROM agent_runtime_locks r
+   WHERE r.agent_id=c.agent_id AND r.id=$7 AND r.cancel_requested_at IS NULL
+   AND r.lease_expires_at>statement_timestamp()))
+ RETURNING c.agent_id,c.id
+)
+INSERT INTO tool_call_results(id,agent_id,tool_call_id,outcome,completed_at)
+SELECT $1,c.agent_id,c.id,$2,statement_timestamp() FROM completed c
+RETURNING tool_call_results.id
+`
+
+type CompleteExecutionToolBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type CompleteExecutionToolParams struct {
+	ResultID          uuid.UUID
+	Outcome           string
+	AgentID           uuid.UUID
+	ToolID            uuid.UUID
+	PreviousState     string
+	PreviousRuntimeID *uuid.UUID
+	FenceID           *uuid.UUID
+}
+
+// A result belongs to the exact model call transition which won the fence.
+// The next statement in the batch reads its database completion time.
+func (q *Queries) CompleteExecutionTool(ctx context.Context, db DBTX, arg []CompleteExecutionToolParams) *CompleteExecutionToolBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.ResultID,
+			a.Outcome,
+			a.AgentID,
+			a.ToolID,
+			a.PreviousState,
+			a.PreviousRuntimeID,
+			a.FenceID,
+		}
+		batch.Queue(completeExecutionTool, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &CompleteExecutionToolBatchResults{br, len(arg), false}
+}
+
+func (b *CompleteExecutionToolBatchResults) QueryRow(f func(int, uuid.UUID, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var id uuid.UUID
+		if b.closed {
+			if f != nil {
+				f(t, id, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		row := b.br.QueryRow()
+		err := row.Scan(&id)
+		if f != nil {
+			f(t, id, err)
+		}
+	}
+}
+
+func (b *CompleteExecutionToolBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const createExecutionToolProposal = `-- name: CreateExecutionToolProposal :batchone
 INSERT INTO tool_calls(id,project_id,agent_id,model_output_id,provider_call_id,name,input,type,timeout_seconds,state,created_at)
 SELECT $1,$2,$3,o.id,$4,$5,$6::jsonb,
@@ -1213,23 +1288,22 @@ func (b *PublishExecutionBatchResults) Close() error {
 }
 
 const queueExecutionEvent = `-- name: QueueExecutionEvent :batchone
-WITH allocated AS (
+WITH payload AS (
+  SELECT o.created_at FROM model_outputs o
+  WHERE o.agent_id = $1 AND o.id = $2::uuid
+  UNION ALL
+  SELECT r.completed_at FROM tool_call_results r
+  WHERE r.agent_id = $1 AND r.id = $3::uuid
+), allocated AS (
   UPDATE agents SET next_event_sequence = next_event_sequence + 1
-  WHERE project_id = $1 AND agents.id = $2
-  RETURNING agents.id, next_event_sequence - 1 AS sequence,
-            $3::uuid AS output_id, $4::uuid AS result_id
+  FROM payload
+  WHERE agents.project_id = $4 AND agents.id = $1
+  RETURNING agents.id, next_event_sequence - 1 AS sequence, payload.created_at
 ), appended AS (
   INSERT INTO agent_events(id, agent_id, turn_id, sequence, event_kind,
                            model_output_id, tool_call_result_id, created_at, idempotency_key)
   SELECT $5, a.id, $6, a.sequence, $7,
-         a.output_id, a.result_id,
-         CASE WHEN a.output_id IS NOT NULL THEN
-           (SELECT o.created_at FROM model_outputs o
-            WHERE o.agent_id = a.id AND o.id = a.output_id)
-         ELSE
-           (SELECT r.completed_at FROM tool_call_results r
-            WHERE r.agent_id = a.id AND r.id = a.result_id)
-         END, $8
+         $2, $3, a.created_at, $8
   FROM allocated a
   RETURNING id, agent_id, sequence, created_at, model_output_id, tool_call_result_id
 ), blocks AS (
@@ -1255,10 +1329,10 @@ type QueueExecutionEventBatchResults struct {
 }
 
 type QueueExecutionEventParams struct {
-	ProjectID      uuid.UUID
 	AgentID        uuid.UUID
 	OutputID       *uuid.UUID
 	ResultID       *uuid.UUID
+	ProjectID      uuid.UUID
 	ID             uuid.UUID
 	TurnID         uuid.UUID
 	Kind           string
@@ -1275,14 +1349,16 @@ type QueueExecutionEventRow struct {
 
 // A result and its content share one immutable payload timestamp. Insert the
 // blocks from the scoped event, after any referenced tool proposals exist.
+// A lost tool fence produces no result. In that case skip both allocation
+// and append, so a dependent write cannot mask the ownership conflict.
 func (q *Queries) QueueExecutionEvent(ctx context.Context, db DBTX, arg []QueueExecutionEventParams) *QueueExecutionEventBatchResults {
 	batch := &pgx.Batch{}
 	for _, a := range arg {
 		vals := []interface{}{
-			a.ProjectID,
 			a.AgentID,
 			a.OutputID,
 			a.ResultID,
+			a.ProjectID,
 			a.ID,
 			a.TurnID,
 			a.Kind,

@@ -98,7 +98,7 @@ func TestToolResultWriteQueries(t *testing.T) {
 		Settings: webhookconfig.Settings{URL: "https://example.com/other", EventTypes: []string{"tool_result"}},
 	})
 	require.NoError(t, err)
-	result := checkToolResultWriteQueries(t, f, id, "model", 14)
+	result := checkToolResultWriteQueries(t, f, id, "model", 13)
 	require.NotZero(t, result.Event.ToolCallResultID)
 	var deliveries int
 	require.NoError(t, f.Store.pool.QueryRow(ctx,

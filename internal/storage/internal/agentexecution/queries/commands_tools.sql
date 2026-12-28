@@ -22,11 +22,28 @@ WHERE c.agent_id=sqlc.arg(agent_id) AND c.id=sqlc.arg(id) AND c.caller='model' A
  WHERE r.agent_id=c.agent_id AND r.id=sqlc.narg(fence_id) AND r.cancel_requested_at IS NULL
  AND r.lease_expires_at>statement_timestamp()));
 
--- name: InsertExecutionToolResult :one
+-- name: CompleteExecutionTool :batchone
+-- A result belongs to the exact model call transition which won the fence.
+-- The next statement in the batch reads its database completion time.
+WITH completed AS (
+ UPDATE tool_calls c SET state='completed',runtime_lock_id=NULL
+ WHERE c.agent_id=sqlc.arg(agent_id) AND c.id=sqlc.arg(tool_id) AND c.caller='model'
+  AND c.state=sqlc.arg(previous_state) AND c.state<>'completed'
+  AND c.runtime_lock_id IS NOT DISTINCT FROM sqlc.narg(previous_runtime_id)::uuid
+  AND (sqlc.narg(fence_id)::uuid IS NULL OR EXISTS(SELECT 1 FROM agent_runtime_locks r
+   WHERE r.agent_id=c.agent_id AND r.id=sqlc.narg(fence_id) AND r.cancel_requested_at IS NULL
+   AND r.lease_expires_at>statement_timestamp()))
+ RETURNING c.agent_id,c.id
+)
+INSERT INTO tool_call_results(id,agent_id,tool_call_id,outcome,completed_at)
+SELECT sqlc.arg(result_id),c.agent_id,c.id,sqlc.arg(outcome),statement_timestamp() FROM completed c
+RETURNING tool_call_results.id;
+
+-- name: InsertProgramToolResult :one
 INSERT INTO tool_call_results(agent_id,tool_call_id,outcome,completed_at)
 SELECT c.agent_id,c.id,sqlc.arg(outcome),statement_timestamp() FROM tool_calls c
-WHERE c.agent_id=sqlc.arg(agent_id) AND c.id=sqlc.arg(id) AND c.state='completed'
-RETURNING id,completed_at;
+WHERE c.agent_id=sqlc.arg(agent_id) AND c.id=sqlc.arg(id) AND c.caller='program' AND c.state='completed'
+RETURNING id;
 
 -- name: CloseExecutionToolInteractions :batchmany
 UPDATE agent_interactions SET state='canceled',resolution=jsonb_build_object('reason','tool_call_completed'),resolved_at=statement_timestamp()

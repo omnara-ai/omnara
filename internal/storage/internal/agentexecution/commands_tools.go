@@ -350,16 +350,10 @@ func (h *Handle) completeTool(
 				}},
 		}, nil
 	}
-	if err := h.transitionTool(ctx, m, row, "completed", uuid.Nil, fence); err != nil {
-		return CompletedTool{}, err
-	}
-	q := executiondb.New()
-	inserted, err := q.InsertExecutionToolResult(ctx, h.unit.DB(), executiondb.InsertExecutionToolResultParams{
-		AgentID: h.route.AgentID, ID: row.ID, Outcome: outcome})
+	id, err := uuid.NewV7()
 	if err != nil {
 		return CompletedTool{}, err
 	}
-	id := inserted.ID
 	var blocks PreparedContent
 	if len(prepared) > 0 && prepared[0] != nil {
 		blocks = *prepared[0]
@@ -370,6 +364,10 @@ func (h *Handle) completeTool(
 		return CompletedTool{}, err
 	}
 	batch := factsBatch{DBTX: h.unit.DB()}
+	queueToolCompletion(ctx, &batch, executiondb.CompleteExecutionToolParams{
+		AgentID: h.route.AgentID, ToolID: row.ID, PreviousState: row.State, PreviousRuntimeID: row.RuntimeLockID,
+		FenceID: storeutil.IDFromNil(fence), ResultID: id, Outcome: outcome,
+	})
 	admitted := ExecutionEvent{ID: uuid.New(), TurnID: row.TurnID}
 	h.queueResultEvent(ctx, &batch, &admitted, blocks, executiondb.QueueExecutionEventParams{
 		Kind: "tool_result", ResultID: &id,
@@ -384,8 +382,14 @@ func (h *Handle) completeTool(
 	var closed []executiondb.CloseExecutionToolInteractionsRow
 	h.queueCloseToolInteractions(ctx, &batch, row.ID, &closed)
 	if err := batch.read(ctx); err != nil {
+		// A missed fence also leaves the following event without a payload.
+		// Report the ownership conflict that caused the batch to fail.
+		if errors.Is(err, storeerr.ErrStateTransitionConflict) {
+			return CompletedTool{}, storeerr.ErrStateTransitionConflict
+		}
 		return CompletedTool{}, err
 	}
+	m.changedTools()
 	for _, i := range closed {
 		interaction = &notifications.AgentInteractionUpdate{
 			ID:              i.ID,
@@ -413,7 +417,7 @@ func (h *Handle) completeTool(
 			SourceEventID: row.SourceEventID, ModelCallContextID: row.ContextID, ProviderCallID: row.ProviderCallID,
 			Name:  row.Name,
 			Input: row.Input, Type: row.Type, CreatedAt: row.CreatedAt, State: "completed", Outcome: outcome,
-			CompletedAt: &inserted.CompletedAt},
+			CompletedAt: &admitted.Time},
 	}, nil
 }
 

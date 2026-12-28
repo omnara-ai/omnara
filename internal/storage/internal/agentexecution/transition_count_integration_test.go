@@ -56,7 +56,7 @@ func TestExecutionTransitionStatementBounds(t *testing.T) {
 			_, err := h.RunTool(t.Context(), agentexecution.ToolRef{ID: output.Tools[0].ID, RuntimeLockID: lease})
 			require.NoError(t, err)
 		})
-		measured("complete_prepare", 15, func(h *agentexecution.Handle) {
+		measured("complete_prepare", 14, func(h *agentexecution.Handle) {
 			_, err := h.CompleteTool(t.Context(), agentexecution.ToolCompletion{
 				ToolRef: agentexecution.ToolRef{ID: output.Tools[0].ID, RuntimeLockID: lease},
 				Outcome: "succeeded", Content: []agentexecution.Content{{Kind: "text", Text: "done"}},

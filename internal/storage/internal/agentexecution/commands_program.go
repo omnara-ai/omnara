@@ -607,12 +607,12 @@ func (h *Handle) completeProgramTool(
 		return ProgramTool{}, err
 	}
 	q := executiondb.New()
-	inserted, err := q.InsertExecutionToolResult(ctx, h.unit.DB(), executiondb.InsertExecutionToolResultParams{
+	resultID, err := q.InsertProgramToolResult(ctx, h.unit.DB(), executiondb.InsertProgramToolResultParams{
 		AgentID: h.route.AgentID, ID: row.ID, Outcome: outcome})
 	if err != nil {
 		return ProgramTool{}, err
 	}
-	if err = h.writeContent(ctx, "tool_call_result", inserted.ID, parts); err != nil {
+	if err = h.writeContent(ctx, "tool_call_result", resultID, parts); err != nil {
 		return ProgramTool{}, err
 	}
 	var closed []executiondb.CloseExecutionToolInteractionsRow
@@ -626,7 +626,7 @@ func (h *Handle) completeProgramTool(
 	}
 	h.programToolNotification(row, "completed", interaction)
 	record := programToolRecord(row)
-	record.State, record.ClaimID, record.ResultID = "completed", uuid.Nil, inserted.ID
+	record.State, record.ClaimID, record.ResultID = "completed", uuid.Nil, resultID
 	record.Applied = true
 	return record, nil
 }

@@ -81,29 +81,24 @@ func (q *Queries) ExecutionToolOwner(ctx context.Context, db DBTX, arg Execution
 	return i, err
 }
 
-const insertExecutionToolResult = `-- name: InsertExecutionToolResult :one
+const insertProgramToolResult = `-- name: InsertProgramToolResult :one
 INSERT INTO tool_call_results(agent_id,tool_call_id,outcome,completed_at)
 SELECT c.agent_id,c.id,$1,statement_timestamp() FROM tool_calls c
-WHERE c.agent_id=$2 AND c.id=$3 AND c.state='completed'
-RETURNING id,completed_at
+WHERE c.agent_id=$2 AND c.id=$3 AND c.caller='program' AND c.state='completed'
+RETURNING id
 `
 
-type InsertExecutionToolResultParams struct {
+type InsertProgramToolResultParams struct {
 	Outcome string
 	AgentID uuid.UUID
 	ID      uuid.UUID
 }
 
-type InsertExecutionToolResultRow struct {
-	ID          uuid.UUID
-	CompletedAt time.Time
-}
-
-func (q *Queries) InsertExecutionToolResult(ctx context.Context, db DBTX, arg InsertExecutionToolResultParams) (InsertExecutionToolResultRow, error) {
-	row := db.QueryRow(ctx, insertExecutionToolResult, arg.Outcome, arg.AgentID, arg.ID)
-	var i InsertExecutionToolResultRow
-	err := row.Scan(&i.ID, &i.CompletedAt)
-	return i, err
+func (q *Queries) InsertProgramToolResult(ctx context.Context, db DBTX, arg InsertProgramToolResultParams) (uuid.UUID, error) {
+	row := db.QueryRow(ctx, insertProgramToolResult, arg.Outcome, arg.AgentID, arg.ID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const readExecutionTool = `-- name: ReadExecutionTool :one

@@ -294,3 +294,30 @@ func TestRenewalWaitsForSuccessfulStepRelease(t *testing.T) {
 	require.Zero(t, leases)
 	require.Equal(t, 1, wakes)
 }
+
+func TestRootAnswerReleasesClaimForInputQueuedDuringModelCall(t *testing.T) {
+	f, a := stepFixture(t)
+	u, _, work, prepared := claimPreparedStep(t, f)
+	require.NoError(t, u.Commit(t.Context(), "prepare"))
+
+	u, h := f.handle(t, a)
+	pending := receiveCommand(t, h, "queued", "next turn")
+	require.NoError(t, u.Commit(t.Context(), "queue during generation"))
+
+	u, h = f.handle(t, a)
+	_, err := h.AcceptOutput(t.Context(), agentexecution.AcceptOutputInput{
+		RuntimeLockID: work.RuntimeID, ContextID: prepared.Context.ID, FinishClaim: true,
+		Response: commandResponse(modelenvelope.StopReasonEndTurn),
+	})
+	require.NoError(t, err)
+	require.NoError(t, u.Commit(t.Context(), "answer and release"))
+	outputs, leases, wakes := stepCounts(t, f, a)
+	require.Equal(t, 1, outputs)
+	require.Zero(t, leases)
+	require.Equal(t, 1, wakes)
+
+	u, _, _, next := claimPreparedStep(t, f)
+	defer func() { _ = u.Rollback(t.Context()) }()
+	require.NotEqual(t, prepared.Context.TurnID, next.Context.TurnID)
+	require.Equal(t, []uuid.UUID{pending.ID}, next.Context.Opening.InputIDs)
+}

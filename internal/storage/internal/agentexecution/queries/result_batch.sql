@@ -6,23 +6,24 @@ RETURNING id,created_at;
 -- name: QueueExecutionEvent :batchone
 -- A result and its content share one immutable payload timestamp. Insert the
 -- blocks from the scoped event, after any referenced tool proposals exist.
-WITH allocated AS (
+-- A lost tool fence produces no result. In that case skip both allocation
+-- and append, so a dependent write cannot mask the ownership conflict.
+WITH payload AS (
+  SELECT o.created_at FROM model_outputs o
+  WHERE o.agent_id = sqlc.arg(agent_id) AND o.id = sqlc.narg(output_id)::uuid
+  UNION ALL
+  SELECT r.completed_at FROM tool_call_results r
+  WHERE r.agent_id = sqlc.arg(agent_id) AND r.id = sqlc.narg(result_id)::uuid
+), allocated AS (
   UPDATE agents SET next_event_sequence = next_event_sequence + 1
-  WHERE project_id = sqlc.arg(project_id) AND agents.id = sqlc.arg(agent_id)
-  RETURNING agents.id, next_event_sequence - 1 AS sequence,
-            sqlc.narg(output_id)::uuid AS output_id, sqlc.narg(result_id)::uuid AS result_id
+  FROM payload
+  WHERE agents.project_id = sqlc.arg(project_id) AND agents.id = sqlc.arg(agent_id)
+  RETURNING agents.id, next_event_sequence - 1 AS sequence, payload.created_at
 ), appended AS (
   INSERT INTO agent_events(id, agent_id, turn_id, sequence, event_kind,
                            model_output_id, tool_call_result_id, created_at, idempotency_key)
   SELECT sqlc.arg(id), a.id, sqlc.arg(turn_id), a.sequence, sqlc.arg(kind),
-         a.output_id, a.result_id,
-         CASE WHEN a.output_id IS NOT NULL THEN
-           (SELECT o.created_at FROM model_outputs o
-            WHERE o.agent_id = a.id AND o.id = a.output_id)
-         ELSE
-           (SELECT r.completed_at FROM tool_call_results r
-            WHERE r.agent_id = a.id AND r.id = a.result_id)
-         END, sqlc.narg(idempotency_key)
+         sqlc.narg(output_id), sqlc.narg(result_id), a.created_at, sqlc.narg(idempotency_key)
   FROM allocated a
   RETURNING id, agent_id, sequence, created_at, model_output_id, tool_call_result_id
 ), blocks AS (

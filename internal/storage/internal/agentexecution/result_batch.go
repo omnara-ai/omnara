@@ -31,6 +31,21 @@ func (h *Handle) queueOutput(ctx context.Context, batch *factsBatch, id uuid.UUI
 	})
 }
 
+func queueToolCompletion(ctx context.Context, batch *factsBatch, params executiondb.CompleteExecutionToolParams) {
+	rows := executiondb.New().CompleteExecutionTool(ctx, batch, []executiondb.CompleteExecutionToolParams{params})
+	batch.readers = append(batch.readers, func() {
+		rows.QueryRow(func(_ int, id uuid.UUID, err error) {
+			if errors.Is(err, pgx.ErrNoRows) {
+				err = storeerr.ErrStateTransitionConflict
+			} else if err == nil && id != params.ResultID {
+				err = ErrInvalidState
+			}
+			batch.err = errors.Join(batch.err, err)
+		})
+		batch.err = errors.Join(batch.err, rows.Close())
+	})
+}
+
 func (h *Handle) queueResultEvent(ctx context.Context, batch *factsBatch, event *ExecutionEvent,
 	parts PreparedContent, params executiondb.QueueExecutionEventParams) {
 	params.Parts = parts.data
