@@ -834,3 +834,57 @@ func markIntegrationMCPConnectionReady(
 	})
 	require.NoError(t, err, "mark MCP connection ready")
 }
+
+func TestMCPConnectionRefusesTokenReplacedForAnotherServerDuringRefresh(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fixture := newIntegrationToolFixtureWithMCP(t, ctx, "mcp-oauth-replaced", true)
+	conn, found, err := fixture.Store.Execution().GetMCPConnection(ctx, toolsTestProjectID, fixture.Agent.ID, "docs")
+	require.NoError(t, err, "load MCP connection")
+	require.True(t, found, "load MCP connection")
+	var secretID uuid.UUID
+	var refreshes atomic.Int32
+	tokenServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		refreshes.Add(1)
+		_, _, err := fixture.Store.Secrets().CreateSecretVersion(ctx, secretstore.CreateSecretVersionInput{
+			OrgID:    toolsTestOrgID,
+			SecretID: secretID,
+			Material: secrets.OAuthTokenSetMaterial{AccessToken: "other-server", MCPURL: "https://other.example.com/mcp"},
+			Actor:    toolsTestUserPrincipal(fixture.User.ID),
+		})
+		if err != nil {
+			t.Errorf("replace secret during refresh: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"refreshed","token_type":"Bearer","expires_in":3600}`))
+	}))
+	t.Cleanup(tokenServer.Close)
+	secret, _, err := fixture.Store.Secrets().CreateSecret(ctx, secretstore.CreateSecretInput{
+		OrgID:          toolsTestOrgID,
+		OwnerKind:      secretstore.SecretOwnerProject,
+		OwnerProjectID: toolsTestProjectID,
+		Name:           "mcp-oauth-replaced",
+		Material: secrets.OAuthTokenSetMaterial{
+			AccessToken:         "expiring",
+			AccessTokenLifetime: secrets.FixedOAuthAccessTokenLifetime(30 * time.Second),
+			MCPURL:              conn.EndpointURL,
+			Refresh: &secrets.OAuthRefreshMaterial{
+				RefreshToken: "refresh", TokenEndpoint: tokenServer.URL, ClientID: "client-id", Resource: conn.EndpointURL,
+			},
+		},
+		Actor: toolsTestUserPrincipal(fixture.User.ID),
+	})
+	require.NoError(t, err, "create MCP OAuth secret")
+	secretID = secret.ID
+	server := agentconfig.RuntimeMCPServer{
+		ServerKey: "docs",
+		URL:       conn.EndpointURL,
+		Auth:      &agentconfig.RuntimeMCPAuth{Type: agentconfig.MCPAuthTypeOAuth, SecretID: secret.ID},
+	}
+	bindIntegrationMCPConnection(t, &conn, server)
+	manager := mcp.Manager{Secrets: fixture.Store.Secrets(), OAuthHTTPClient: tokenServer.Client()}
+	wireConn, _, err := manager.Connection(ctx, toolsTestOrgID, toolsTestProjectID, conn, server, "", "")
+	require.ErrorContains(t, err, "authorized for a different mcp url")
+	require.Empty(t, wireConn.BearerToken)
+	require.Equal(t, int32(1), refreshes.Load(), "token replaced during refresh")
+}

@@ -259,7 +259,7 @@ async function runMcpAdd(
       orgId: scope.orgId,
       request,
       onAuthorization(url) {
-        openAuthorizationUrl(report, 'Authorize this MCP server in your browser', url, browser)
+        openAuthorizationUrl(report, 'Authorize in a browser signed in to Omnara', url, browser)
         report.start('Waiting for the MCP OAuth secret to be created')
       },
     })

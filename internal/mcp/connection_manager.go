@@ -506,7 +506,7 @@ func (m Manager) connection(
 	case agentconfig.MCPAuthTypeBearer:
 		wireConn.BearerToken = payload[secrets.KeyValue]
 	case agentconfig.MCPAuthTypeOAuth:
-		token, versionID, err := m.oauthBearerToken(ctx, serverKey, orgID, projectID, secretID, secretPayload)
+		token, versionID, err := m.oauthBearerToken(ctx, serverKey, endpointURL, orgID, projectID, secretID, secretPayload)
 		if err != nil {
 			return Conn{}, identity, err
 		}
@@ -556,23 +556,23 @@ const (
 
 func (m Manager) oauthBearerToken(
 	ctx context.Context,
-	serverKey string,
+	serverKey, endpointURL string,
 	orgID, projectID, secretID uuid.UUID,
 	secretPayload secretstore.SecretPayloadRecord,
 ) (string, uuid.UUID, error) {
-	token, fresh, err := m.oauthAccessToken(serverKey, secretPayload)
+	token, fresh, err := m.oauthAccessToken(serverKey, endpointURL, secretPayload)
 	if err != nil {
 		return "", uuid.Nil, err
 	}
 	if fresh {
 		return token, secretPayload.CurrentVersionID, nil
 	}
-	return m.refreshOAuthBearerTokenWithLease(ctx, serverKey, orgID, projectID, secretID)
+	return m.refreshOAuthBearerTokenWithLease(ctx, serverKey, endpointURL, orgID, projectID, secretID)
 }
 
 func (m Manager) refreshOAuthBearerTokenWithLease(
 	ctx context.Context,
-	serverKey string,
+	serverKey, endpointURL string,
 	orgID, projectID, secretID uuid.UUID,
 ) (string, uuid.UUID, error) {
 	maxWaits := m.OAuthRefreshMaxWaits
@@ -602,6 +602,7 @@ func (m Manager) refreshOAuthBearerTokenWithLease(
 			return m.refreshOAuthBearerTokenAsLeaseOwner(
 				ctx,
 				serverKey,
+				endpointURL,
 				projectID,
 				lease,
 				ownerTimeout,
@@ -629,7 +630,7 @@ func (m Manager) refreshOAuthBearerTokenWithLease(
 		if err != nil {
 			return "", uuid.Nil, wrapStoreErr(fmt.Errorf("read mcp auth secret for %q after refresh wait: %w", serverKey, err))
 		}
-		token, fresh, err := m.oauthAccessToken(serverKey, secretPayload)
+		token, fresh, err := m.oauthAccessToken(serverKey, endpointURL, secretPayload)
 		if err != nil {
 			return "", uuid.Nil, err
 		}
@@ -641,7 +642,7 @@ func (m Manager) refreshOAuthBearerTokenWithLease(
 
 func (m Manager) refreshOAuthBearerTokenAsLeaseOwner(
 	callerCtx context.Context,
-	serverKey string,
+	serverKey, endpointURL string,
 	projectID uuid.UUID,
 	lease secretstore.OAuthRefreshLeaseRecord,
 	timeout time.Duration,
@@ -672,7 +673,7 @@ func (m Manager) refreshOAuthBearerTokenAsLeaseOwner(
 		return "", uuid.Nil, wrapStoreErr(fmt.Errorf("read mcp auth secret for %q as refresh lease owner: %w", serverKey, err))
 	}
 	payload := secretPayload.Payload
-	token, fresh, err := m.oauthAccessToken(serverKey, secretPayload)
+	token, fresh, err := m.oauthAccessToken(serverKey, endpointURL, secretPayload)
 	if err != nil {
 		return "", uuid.Nil, err
 	}
@@ -751,7 +752,11 @@ func (m Manager) refreshOAuthBearerTokenAsLeaseOwner(
 				readErr,
 			))
 		}
-		if currentToken, fresh, tokenErr := m.oauthAccessToken(serverKey, current); tokenErr == nil && fresh {
+		currentToken, fresh, tokenErr := m.oauthAccessToken(serverKey, endpointURL, current)
+		if tokenErr != nil {
+			return "", uuid.Nil, tokenErr
+		}
+		if fresh {
 			return currentToken, current.CurrentVersionID, nil
 		}
 		return "", uuid.Nil, fmt.Errorf(
@@ -765,9 +770,16 @@ func (m Manager) refreshOAuthBearerTokenAsLeaseOwner(
 }
 
 func (m Manager) oauthAccessToken(
-	serverKey string,
+	serverKey, endpointURL string,
 	secretPayload secretstore.SecretPayloadRecord,
 ) (string, bool, error) {
+	if mcpURL := secretPayload.Payload[secrets.KeyMCPURL]; mcpURL != "" && mcpURL != endpointURL {
+		return "", false, fmt.Errorf(
+			"%w: mcp oauth secret for %q was authorized for a different mcp url",
+			ErrCredential,
+			serverKey,
+		)
+	}
 	accessToken := secretPayload.Payload[secrets.KeyAccessToken]
 	if accessToken == "" {
 		return "", false, fmt.Errorf("%w: mcp oauth secret for %q is missing access token", ErrCredential, serverKey)

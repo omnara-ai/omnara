@@ -21,7 +21,6 @@ const (
 	manualRouteAccessAuthRequired          manualRouteAccess = "auth-required"
 	manualRouteAccessProviderSigned        manualRouteAccess = "provider-signed"
 	manualRouteAccessProviderUnsignedProbe manualRouteAccess = "provider-unsigned-probe"
-	manualRouteAccessOAuthState            manualRouteAccess = "oauth-state"
 	manualRouteAccessStatic                manualRouteAccess = "static"
 )
 
@@ -32,7 +31,7 @@ type manualRouteContract struct {
 }
 
 var serverManualRouteContracts = []manualRouteContract{
-	{Method: http.MethodGet, Pattern: mcpOAuthCallbackPath, Access: manualRouteAccessOAuthState},
+	{Method: http.MethodGet, Pattern: mcpOAuthCallbackPath, Access: manualRouteAccessAuthRequired},
 	{Method: http.MethodGet, Pattern: integrationOAuthCallbackPath, Access: manualRouteAccessAuthRequired},
 	{Method: http.MethodGet, Pattern: githubManifestCallbackPath, Access: manualRouteAccessAuthRequired},
 	{Method: http.MethodGet, Pattern: mcpOAuthClientMetadataPath, Access: manualRouteAccessStatic},
