@@ -122,7 +122,7 @@ subagents:
 			modelStatements := trace.Statements.Load()
 			modelTrips := trace.RoundTrips.Load()
 			if merged {
-				require.LessOrEqual(t, modelTrips, int64(29))
+				require.LessOrEqual(t, modelTrips, int64(28))
 				require.EqualValues(t, 0, trace.ExecutionBase.Load())
 				require.EqualValues(t, 2, trace.ExecutionFacts.Load())
 				require.Zero(t, trace.ExecutionContexts.Load())
@@ -130,7 +130,7 @@ subagents:
 			t.Logf("model trips=%d base=%d facts=%d contexts=%d",
 				trace.RoundTrips.Load(), trace.ExecutionBase.Load(), trace.ExecutionFacts.Load(), trace.ExecutionContexts.Load())
 			if merged {
-				require.LessOrEqual(t, modelStatements, int64(36), "merged model statement count")
+				require.LessOrEqual(t, modelStatements, int64(35), "merged model statement count")
 			}
 			t.Logf("%s: %d statements for one model step", name, modelStatements)
 			toolClaimInput := kernelTestClaimInput(f.Now)
@@ -179,8 +179,8 @@ subagents:
 			}
 			if inline {
 				require.Zero(t, clockReads.Load(), "a fresh tool result carries the database time")
-				require.LessOrEqual(t, toolStatements, int64(20), "tools and next model preparation")
-				require.LessOrEqual(t, trace.RoundTrips.Load()-modelTrips, int64(15))
+				require.LessOrEqual(t, toolStatements, int64(19), "tools and next model preparation")
+				require.LessOrEqual(t, trace.RoundTrips.Load()-modelTrips, int64(14))
 				require.EqualValues(t, 0, trace.ExecutionBase.Load())
 				require.EqualValues(t, 3, trace.ExecutionFacts.Load())
 				require.EqualValues(t, 1, trace.ExecutionContexts.Load())
