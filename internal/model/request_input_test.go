@@ -356,7 +356,8 @@ func TestEstimatedFitPreservesRequestAndBudgetDecisions(t *testing.T) {
 	// request may fit but still need a smaller wire allowance.
 	caps := model.Capabilities{ContextWindowTokens: 10_000, DefaultMaxOutputTokens: 7_000}
 	policy := model.RequestPolicyFromCapabilities(caps)
-	full := caps.ContextWindowTokens - modelcontext.DefaultSafetyMarginTokens(caps.ContextWindowTokens) - policy.MaxOutputTokens
+	full := caps.ContextWindowTokens -
+		modelcontext.DefaultSafetyMarginTokens(caps.ContextWindowTokens) - policy.MaxOutputTokens
 	for _, adapter := range adapterWireClients(wireClientConfig{capabilities: caps}) {
 		t.Run(adapter.name, func(t *testing.T) {
 			client := &projectionCounter{Client: adapter.client}
