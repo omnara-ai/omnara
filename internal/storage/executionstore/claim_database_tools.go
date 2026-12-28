@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution"
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
+	"github.com/omnara-ai/omnara/internal/storage/internal/storeutil"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 )
 
@@ -15,7 +16,7 @@ import (
 type claimedToolRead struct {
 	call   ToolCallRecord
 	config *AgentConfigRecord
-	caller *AgentRecord
+	caller agentToolCaller
 }
 
 type DatabaseToolPlan func(context.Context, *ToolCallReader) (ToolCallCompletionInput, bool, error)
@@ -29,15 +30,22 @@ func (s *Store) completeClaimedDatabaseTools(
 		return nil, nil, nil
 	}
 	prepared := claim.Tool.Prepared
-	if prepared.databaseBlocked {
+	if prepared.databaseBlocked || len(prepared.databaseRows) == 0 {
 		return nil, nil, nil
 	}
-	calls := prepared.databaseCalls
-	plans := make([]DatabaseToolPlan, len(calls))
-	transactions := make([]*toolCallTransaction, len(calls))
+	rows := prepared.databaseRows
+	first := &rows[0]
+	caller := agentToolCaller{
+		ID: first.AgentID, ProjectID: first.ProjectID, ParentAgentID: storeutil.IDFromPtr(first.CallerParentID),
+		State: AgentState(first.CallerState), CurrentConfigID: first.CallerConfigID,
+	}
+	plans := make([]DatabaseToolPlan, len(rows))
+	transactions := make([]*toolCallTransaction, len(rows))
 	q := dbsqlc.New(unit.DB())
 	var err error
-	for i, call := range calls {
+	for i := range rows {
+		row := &rows[i]
+		call := claimedToolCallRecord(row)
 		if call.Type != "built_in" || call.State != ToolCallStateAwaitingAuthorization && call.State != ToolCallStateReady {
 			return nil, nil, nil
 		}
@@ -60,7 +68,7 @@ func (s *Store) completeClaimedDatabaseTools(
 				RuntimeLockID: claim.RuntimeLock.ID, ToolCallID: call.ID, Authorize: true,
 				BatchOutputID: claim.Tool.ModelOutputID, RequireCompletion: true,
 			},
-			observedState: call.State, claimedRead: &claimedToolRead{call: call, config: &prepared.Config},
+			observedState: call.State, claimedRead: &claimedToolRead{call: call, config: &prepared.Config, caller: caller},
 		}
 	}
 	completions := make([]ToolCallCompletionInput, len(plans))
@@ -70,9 +78,6 @@ func (s *Store) completeClaimedDatabaseTools(
 		if err != nil || !complete {
 			return nil, nil, databaseToolFallbackError(err)
 		}
-	}
-	if len(transactions) == 0 {
-		return nil, nil, nil
 	}
 	h, err := unit.Handle(claim.ProjectID, claim.AgentID)
 	if err != nil {

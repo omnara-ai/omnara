@@ -179,8 +179,8 @@ subagents:
 			}
 			if inline {
 				require.Zero(t, clockReads.Load(), "a fresh tool result carries the database time")
-				require.LessOrEqual(t, toolStatements, int64(19), "tools and next model preparation")
-				require.LessOrEqual(t, trace.RoundTrips.Load()-modelTrips, int64(13))
+				require.LessOrEqual(t, toolStatements, int64(17), "tools and next model preparation")
+				require.LessOrEqual(t, trace.RoundTrips.Load()-modelTrips, int64(12))
 				require.EqualValues(t, 0, trace.ExecutionBase.Load())
 				require.EqualValues(t, 3, trace.ExecutionFacts.Load())
 				require.EqualValues(t, 1, trace.ExecutionContexts.Load())
@@ -779,4 +779,30 @@ model:
 	require.NoError(t, result.Err)
 	require.Equal(t, slow, result.Value.AgentID)
 	requireToolContinuation(t, f, result.Value)
+}
+
+func TestDatabaseToolClaimChecksCurrentCallerConfig(t *testing.T) {
+	ctx := t.Context()
+	f, agentID := databaseToolClaimFixture(t, []model.ToolCall{
+		{ID: "list", Name: "list_agents", Input: json.RawMessage(`{}`)},
+	}, "")
+	// Keep the original call and its pinned config. The locked caller now
+	// has a different config which no longer grants access to subagents.
+	current := f.createConfigAndProfileBookmark(t, ctx, "No subagents", "no-subagents", `instruction: Work alone.
+model:
+  provider_config: openai-prod
+  name: database-tools
+`)
+	_, err := f.Pool.Exec(ctx, "UPDATE agents SET current_config_id=$1 WHERE id=$2", current.CurrentConfigID, agentID)
+	require.NoError(t, err)
+	input := kernelTestClaimInput(f.Now)
+	input.DatabaseTools = tools.PlanDatabaseTool
+	claim, found, err := f.Store.Execution().ClaimNextAgentWork(ctx, input)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, executionstore.AgentWorkTool, claim.Kind)
+	var completed bool
+	require.NoError(t, f.Pool.QueryRow(ctx,
+		"SELECT EXISTS (SELECT 1 FROM tool_call_results WHERE agent_id=$1)", agentID).Scan(&completed))
+	require.False(t, completed)
 }

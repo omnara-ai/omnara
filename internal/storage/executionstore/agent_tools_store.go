@@ -34,6 +34,28 @@ type AgentToolTarget struct {
 	LastActivityAt       time.Time
 }
 
+// These are the only caller fields used to authorize agent tools. The
+// original policy still comes from the model call that requested the tool.
+type agentToolCaller struct {
+	ID, ProjectID, ParentAgentID, CurrentConfigID uuid.UUID
+	State                                         AgentState
+}
+
+func (agent AgentRecord) toolCaller() agentToolCaller {
+	return agentToolCaller{
+		ID: agent.ID, ProjectID: agent.ProjectID, ParentAgentID: agent.ParentAgentID,
+		CurrentConfigID: agent.CurrentConfigID, State: agent.State,
+	}
+}
+
+func (r *ToolCallReader) agentToolCaller(ctx context.Context) (agentToolCaller, error) {
+	if read := r.transaction.claimedRead; read != nil {
+		return read.caller, nil
+	}
+	agent, err := r.Agent(ctx)
+	return agent.toolCaller(), err
+}
+
 type agentToolAccess struct {
 	name             string
 	original         agentconfig.RuntimeContract
@@ -43,7 +65,7 @@ type agentToolAccess struct {
 }
 
 func loadAgentToolAccess(
-	ctx context.Context, q *dbsqlc.Queries, caller AgentRecord, contextID uuid.UUID, name string,
+	ctx context.Context, q *dbsqlc.Queries, caller agentToolCaller, contextID uuid.UUID, name string,
 ) (*agentToolAccess, error) {
 	original, config, err := loadToolRuntimeContract(ctx, q, caller.ProjectID, caller.ID, contextID)
 	if err != nil {
@@ -52,7 +74,7 @@ func loadAgentToolAccess(
 	return &agentToolAccess{name: name, original: original, originalConfigID: config.ID}, nil
 }
 
-func (access *agentToolAccess) refresh(ctx context.Context, q *dbsqlc.Queries, caller AgentRecord) error {
+func (access *agentToolAccess) refresh(ctx context.Context, q *dbsqlc.Queries, caller agentToolCaller) error {
 	if caller.State != AgentStateActive {
 		return storeerr.ErrStateTransitionConflict
 	}
@@ -80,7 +102,7 @@ func (access *agentToolAccess) refresh(ctx context.Context, q *dbsqlc.Queries, c
 }
 
 func (r *ToolCallReader) agentToolAccess(
-	ctx context.Context, name string, caller AgentRecord,
+	ctx context.Context, name string, caller agentToolCaller,
 ) (*agentToolAccess, error) {
 	tx := r.transaction
 	if err := tx.requireRuntime(); err != nil {
@@ -120,10 +142,11 @@ func (r *ToolCallReader) agentToolAccess(
 func (s *Store) CheckAgentToolTarget(
 	ctx context.Context, projectID, callerID, contextID uuid.UUID, name string, targetID, turnID uuid.UUID,
 ) error {
-	caller, err := loadAgentInProjectTx(ctx, s.pool, projectID, callerID)
+	agent, err := loadAgentInProjectTx(ctx, s.pool, projectID, callerID)
 	if err != nil {
 		return err
 	}
+	caller := agent.toolCaller()
 	access, err := loadAgentToolAccess(ctx, s.q, caller, contextID, name)
 	if err != nil {
 		return err
@@ -141,7 +164,7 @@ func (s *Store) CheckAgentToolTarget(
 }
 
 func (access *agentToolAccess) loadTarget(
-	ctx context.Context, db dbsqlc.DBTX, caller AgentRecord, id uuid.UUID,
+	ctx context.Context, db dbsqlc.DBTX, caller agentToolCaller, id uuid.UUID,
 ) (AgentRecord, error) {
 	if id == caller.ID {
 		return AgentRecord{}, agentToolTargetUnavailable()
@@ -174,7 +197,7 @@ func (r *ToolCallReader) ListConfiguredToolAgents(
 	if page.Limit < 1 || page.Limit > toolcatalog.MaxAgentListPageSize {
 		return nil, storeerr.ErrInvalidRequest
 	}
-	caller, err := r.Agent(ctx)
+	caller, err := r.agentToolCaller(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -235,7 +258,7 @@ func listedAgentTarget(row dbsqlc.ListConfiguredToolAgentsRow) AgentToolTarget {
 }
 
 func (r *ToolCallReader) readAgentToolTarget(ctx context.Context, id uuid.UUID) (AgentToolTarget, error) {
-	caller, err := r.Agent(ctx)
+	caller, err := r.agentToolCaller(ctx)
 	if err != nil {
 		return AgentToolTarget{}, err
 	}
@@ -307,7 +330,7 @@ func (cmd agentToolReadCommand) check(ctx context.Context, reader *ToolCallReade
 		(access.name == toolcatalog.ToolNameReadAgent && len(cmd.targets) != 1) {
 		return storeerr.ErrInvalidRequest
 	}
-	caller, err := reader.Agent(ctx)
+	caller, err := reader.agentToolCaller(ctx)
 	if err != nil {
 		return err
 	}
@@ -403,11 +426,12 @@ func SendAgentMessageForToolCall(
 		if err != nil {
 			return nil, err
 		}
-		access, err := reader.agentToolAccess(ctx, toolcatalog.ToolNameSendAgentMessage, caller)
+		identity := caller.toolCaller()
+		access, err := reader.agentToolAccess(ctx, toolcatalog.ToolNameSendAgentMessage, identity)
 		if err != nil {
 			return nil, err
 		}
-		target, err := access.loadTarget(ctx, tx.tx, caller, input.TargetAgentID)
+		target, err := access.loadTarget(ctx, tx.tx, identity, input.TargetAgentID)
 		if err != nil {
 			return nil, err
 		}

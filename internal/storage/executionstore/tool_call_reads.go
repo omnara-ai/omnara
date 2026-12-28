@@ -14,14 +14,7 @@ import (
 
 func (r *ToolCallReader) Agent(ctx context.Context) (AgentRecord, error) {
 	t := r.transaction
-	if t.claimedRead != nil && t.claimedRead.caller != nil {
-		return *t.claimedRead.caller, nil
-	}
-	caller, err := loadAgentInProjectTx(ctx, t.tx, t.input.ProjectID, t.input.AgentID)
-	if err == nil && t.claimedRead != nil {
-		t.claimedRead.caller = &caller
-	}
-	return caller, err
+	return loadAgentInProjectTx(ctx, t.tx, t.input.ProjectID, t.input.AgentID)
 }
 
 func (r *ToolCallReader) AgentDepth(ctx context.Context) (int, error) {

@@ -15,7 +15,6 @@ type PreparedToolWork struct {
 	Context         ModelCallContextRecord
 	Config          AgentConfigRecord
 	FirstCall       *ToolCallRecord
-	databaseCalls   []ToolCallRecord
 	databaseRows    []dbsqlc.ListClaimToolCallsRow
 	wholeBatch      bool
 	databaseBlocked bool
@@ -43,20 +42,15 @@ func prepareToolWorkTx(
 		}
 		result.databaseRows = rows
 		result.wholeBatch = len(rows) > 0 && rows[0].WholeBatch
-		for _, row := range rows {
-			record := ToolCallRecord{
-				ID: row.ID, ProjectID: row.ProjectID, AgentID: row.AgentID, TurnID: row.TurnID,
-				SourceEventID: row.SourceEventID, ModelCallContextID: row.ModelCallContextID,
-				ProviderCallID: row.ProviderCallID, Name: row.Name, Input: row.Input, Type: row.Type,
-				State: ToolCallState(row.State), CreatedAt: row.CreatedAt, ResultContentParts: row.ResultContentParts,
-			}
+		for i := range rows {
+			row := &rows[i]
 			runnable := row.State == "awaiting_authorization" ||
 				row.State == "ready" && (row.Type == "built_in" || row.Type == "mcp")
 			if runnable && result.FirstCall == nil {
+				record := claimedToolCallRecord(row)
 				result.FirstCall = &record
 			}
 			result.databaseBlocked = result.databaseBlocked || row.HasPermission || row.RuntimeLockID != nil || !runnable
-			result.databaseCalls = append(result.databaseCalls, record)
 		}
 		return result, nil
 	}
@@ -71,4 +65,13 @@ func prepareToolWorkTx(
 		result.FirstCall = &record
 	}
 	return result, nil
+}
+
+func claimedToolCallRecord(row *dbsqlc.ListClaimToolCallsRow) ToolCallRecord {
+	return ToolCallRecord{
+		ID: row.ID, ProjectID: row.ProjectID, AgentID: row.AgentID, TurnID: row.TurnID,
+		SourceEventID: row.SourceEventID, ModelCallContextID: row.ModelCallContextID,
+		ProviderCallID: row.ProviderCallID, Name: row.Name, Input: row.Input, Type: row.Type,
+		State: ToolCallState(row.State), CreatedAt: row.CreatedAt, ResultContentParts: row.ResultContentParts,
+	}
 }

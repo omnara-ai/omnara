@@ -366,9 +366,12 @@ WHERE agent.project_id=sqlc.arg(project_id) AND result.agent_id=sqlc.arg(agent_i
  AND result.tool_call_id=sqlc.arg(tool_call_id);
 
 -- name: ListClaimToolCalls :many
+-- The claim holds the caller lock. Fetch its current policy inputs alongside
+-- the pending model calls. Program calls belong to their parent, not this batch.
 SELECT call.id, call.project_id, call.agent_id,
-  call.turn_id, call.source_event_id,
-  call.model_call_context_id,
+  source.turn_id, source.id AS source_event_id,
+  output.model_call_context_id,
+  agent.state AS caller_state, agent.current_config_id AS caller_config_id, agent.parent_agent_id AS caller_parent_id,
   call.provider_call_id, call.name, call.input,
   call.type, call.state,output.id AS model_output_id,
   context.operation_kind,context.attempt_number,context.input_event_sequence,context.source_event_sequence_end,
@@ -381,14 +384,17 @@ SELECT call.id, call.project_id, call.agent_id,
   call.created_at, NULL::timestamptz AS completed_at,
   EXISTS(SELECT 1 FROM agent_interactions i WHERE i.agent_id=call.agent_id
     AND i.tool_call_id=call.id AND i.interaction_kind='permission') AS has_permission
-FROM tool_call_read_projection call
+FROM tool_calls call
+JOIN agents agent ON agent.id=call.agent_id AND agent.project_id=call.project_id
 JOIN model_outputs output ON output.agent_id=call.agent_id AND output.id=call.model_output_id
-JOIN model_call_contexts context ON context.agent_id=call.agent_id AND context.id=call.model_call_context_id
+JOIN model_call_contexts context ON context.agent_id=call.agent_id AND context.id=output.model_call_context_id
 JOIN agent_events source ON source.agent_id=call.agent_id AND source.model_output_id=call.model_output_id
+  AND source.event_kind='model_output'
 LEFT JOIN content_blocks call_block ON call_block.agent_id = call.agent_id
   AND call_block.tool_call_id = call.id
   AND call_block.block_kind = 'tool_call'
-WHERE call.project_id = sqlc.arg(project_id)
+WHERE call.caller = 'model'
+  AND call.project_id = sqlc.arg(project_id)
   AND call.agent_id = sqlc.arg(agent_id)
   AND call.model_output_id = sqlc.arg(model_output_id)
   AND call.state <> 'completed'
