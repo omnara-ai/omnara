@@ -69,6 +69,7 @@ export async function executeCustomTool(
           signal,
           throwOnError: true,
           responseStyle: 'fields',
+          parseAs: 'json',
         })
       ).data
       if (current.state !== 'ready') {
@@ -139,6 +140,7 @@ export async function executeCustomTool(
         fetch,
         throwOnError: true,
         responseStyle: 'fields',
+        parseAs: 'json',
       }),
     )
     submission = 'accepted'
