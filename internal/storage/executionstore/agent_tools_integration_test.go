@@ -144,12 +144,14 @@ func TestListAgentsRelationPagePlans(t *testing.T) {
 	common, rare := profile("common"), profile("rare")
 	tx := integrationdb.BeginTx(t, ctx, f.Store.pool)
 	_, err := tx.Exec(ctx, `INSERT INTO agents(id,org_id,project_id,root_agent_id,parent_agent_id,
-		subagent_key,agent_profile_id,state,current_config_id,created_at,updated_at)
+		subagent_key,agent_profile_id,state,archived_at,current_config_id,created_at,updated_at)
 		SELECT sample.id,parent.org_id,parent.project_id,CASE WHEN n > 4996 THEN parent.id ELSE sample.id END,
 			CASE WHEN n > 4996 THEN parent.id END,CASE WHEN n > 4996 THEN 'fork' ELSE '' END,
-			CASE WHEN n > 4992 THEN $3::uuid ELSE $2::uuid END,'active',parent.current_config_id,now(),now()
+			CASE WHEN n > 4992 THEN $3::uuid ELSE $2::uuid END,
+			CASE WHEN n = 4999 THEN 'archived' ELSE 'active' END,CASE WHEN n = 4999 THEN now() END,
+			parent.current_config_id,now(),now()
 		FROM agents parent CROSS JOIN (
-			SELECT ('00000000-0000-4000-8000-' || lpad(to_hex(n),12,'0'))::uuid AS id,n FROM generate_series(1,5000) n
+			SELECT ('00000000-0000-4000-8000-' || lpad(to_hex(n),12,'0'))::uuid AS id,n FROM generate_series(1,5500) n
 		) sample WHERE parent.id=$1`, f.AgentID, common, rare)
 	require.NoError(t, err)
 	_, err = tx.Exec(ctx, "ANALYZE agents")
@@ -180,6 +182,9 @@ func TestListAgentsRelationPagePlans(t *testing.T) {
 	query := integrationdb.GeneratedQuery(t, "../internal/dbsqlc/agent_tools.sql.go", "ListConfiguredToolAgents")
 	_, err = tx.Exec(ctx, "PREPARE list_allowed AS "+query)
 	require.NoError(t, err)
+	children := integrationdb.GeneratedQuery(t, "../internal/dbsqlc/agent_tools.sql.go", "ListToolSubagents")
+	_, err = tx.Exec(ctx, "PREPARE list_children AS "+children)
+	require.NoError(t, err)
 	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
 		_, err := tx.Exec(ctx, "SET LOCAL plan_cache_mode="+mode)
 		require.NoError(t, err)
@@ -189,7 +194,9 @@ func TestListAgentsRelationPagePlans(t *testing.T) {
 			after             int
 			want              []uuid.UUID
 		}{
-			{"children", "subagent", all, all, 0, ids(4997, 4998, 4999)},
+			{"children", "subagent", all, all, 0, ids(4997, 4998, 5000)},
+			{"children continuation", "subagent", all, all, 4998, ids(5000, 5001, 5002)},
+			{"last children", "subagent", all, all, 5498, ids(5499, 5500)},
 			{"all peers", "peer", all, all, 0, ids(1, 2, 3)},
 			{"all relations", "all", all, all, 4995, ids(4996, 4997, 4998)},
 			{"sparse IDs", "peer", exact, exact, 0, ids(4994, 4995, 4996)},
@@ -207,17 +214,19 @@ func TestListAgentsRelationPagePlans(t *testing.T) {
 			{"selectors to project", "peer", mixed, all, 0, ids(4992, 4993, 4994)},
 		} {
 			t.Run(mode+"/"+test.name, func(t *testing.T) {
-				const execute = "EXECUTE list_allowed($1,$2,$3,$4,$5,3,$6,$7,$8,$9,$10,$11,$12)"
 				var cursorAt *time.Time
 				var cursorID *uuid.UUID
 				if test.after != 0 {
 					cursorID = &ids(test.after)[0]
 					require.NoError(t, tx.QueryRow(ctx, "SELECT created_at FROM agents WHERE id=$1", cursorID).Scan(&cursorAt))
 				}
-				args := []any{pgx.QueryExecModeSimpleProtocol, testProjectID, f.AgentID, cursorAt, cursorID,
-					test.relation != "subagent", test.relation != "peer", test.original.all, test.current.all,
-					array(test.original.ids), array(test.current.ids),
-					array(test.original.profiles), array(test.current.profiles),
+				execute := "EXECUTE list_children($1,$2,$3,$4,3)"
+				args := []any{pgx.QueryExecModeSimpleProtocol, testProjectID, f.AgentID, cursorAt, cursorID}
+				if test.relation != "subagent" {
+					execute = "EXECUTE list_allowed($1,$2,$3,$4,3,$5,$6,$7,$8,$9,$10,$11)"
+					args = append(args, test.relation != "peer", test.original.all, test.current.all,
+						array(test.original.ids), array(test.current.ids),
+						array(test.original.profiles), array(test.current.profiles))
 				}
 				rows, err := tx.Query(ctx, execute, args...)
 				require.NoError(t, err)

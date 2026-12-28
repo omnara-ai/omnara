@@ -183,32 +183,55 @@ func (r *ToolCallReader) ListConfiguredToolAgents(
 		return nil, err
 	}
 	policy := access.policy
-	params := dbsqlc.ListConfiguredToolAgentsParams{
+	includeSubagents := page.Relation == "all" || page.Relation == "subagent"
+	includePeers := (page.Relation == "all" || page.Relation == "peer") &&
+		policy.Original.HasPeers() && policy.Current.HasPeers()
+	if !includeSubagents && !includePeers {
+		return []AgentToolTarget{}, nil
+	}
+
+	var cursorAt *time.Time
+	var cursorID *uuid.UUID
+	if page.After.Set {
+		cursorAt, cursorID = &page.After.CreatedAt, &page.After.ID
+	}
+	if !includePeers {
+		rows, err := r.transaction.q.ListToolSubagents(ctx, dbsqlc.ListToolSubagentsParams{
+			ProjectID: caller.ProjectID, CallerAgentID: caller.ID, RowLimit: page.Limit + 1,
+			CursorCreatedAt: cursorAt, CursorID: cursorID,
+		})
+		if err != nil {
+			return nil, err
+		}
+		result := make([]AgentToolTarget, 0, len(rows))
+		for _, row := range rows {
+			result = append(result, listedAgentTarget(dbsqlc.ListConfiguredToolAgentsRow(row)))
+		}
+		return result, nil
+	}
+	rows, err := r.transaction.q.ListConfiguredToolAgents(ctx, dbsqlc.ListConfiguredToolAgentsParams{
 		ProjectID: caller.ProjectID, CallerAgentID: caller.ID, RowLimit: page.Limit + 1,
-		IncludeSubagents: page.Relation == "all" || page.Relation == "subagent",
-		IncludePeers: (page.Relation == "all" || page.Relation == "peer") &&
-			policy.Original.HasPeers() && policy.Current.HasPeers(),
+		CursorCreatedAt: cursorAt, CursorID: cursorID, IncludeSubagents: includeSubagents,
 		OriginalAll: policy.Original.AllProjectAgents, CurrentAll: policy.Current.AllProjectAgents,
 		OriginalAgents: policy.Original.AgentIDs, OriginalProfiles: policy.Original.AgentProfileIDs,
 		CurrentAgents: policy.Current.AgentIDs, CurrentProfiles: policy.Current.AgentProfileIDs,
-	}
-	if page.After.Set {
-		params.CursorCreatedAt = &page.After.CreatedAt
-		params.CursorID = &page.After.ID
-	}
-	rows, err := r.transaction.q.ListConfiguredToolAgents(ctx, params)
+	})
 	if err != nil {
 		return nil, err
 	}
 	result := make([]AgentToolTarget, 0, len(rows))
 	for _, row := range rows {
-		result = append(result, AgentToolTarget{
-			ID: row.ID, Name: row.Name, ProfileID: storeutil.IDFromPtr(row.AgentProfileID),
-			ParentID: storeutil.IDFromPtr(row.ParentAgentID), Key: row.SubagentKey, CreatedAt: row.CreatedAt,
-			RunningProcessCount: int(row.RunningProcessCount), WorkingSubagentCount: int(row.WorkingSubagentCount),
-			State: row.ActivityState, LastActivityAt: row.LastActivityAt})
+		result = append(result, listedAgentTarget(row))
 	}
 	return result, nil
+}
+
+func listedAgentTarget(row dbsqlc.ListConfiguredToolAgentsRow) AgentToolTarget {
+	return AgentToolTarget{
+		ID: row.ID, Name: row.Name, ProfileID: storeutil.IDFromPtr(row.AgentProfileID),
+		ParentID: storeutil.IDFromPtr(row.ParentAgentID), Key: row.SubagentKey, CreatedAt: row.CreatedAt,
+		RunningProcessCount: int(row.RunningProcessCount), WorkingSubagentCount: int(row.WorkingSubagentCount),
+		State: row.ActivityState, LastActivityAt: row.LastActivityAt}
 }
 
 func (r *ToolCallReader) readAgentToolTarget(ctx context.Context, id uuid.UUID) (AgentToolTarget, error) {

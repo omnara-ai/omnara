@@ -60,34 +60,34 @@ WITH candidates AS NOT MATERIALIZED (
                                 coalesce($4::uuid, '00000000-0000-0000-0000-000000000000'::uuid))
 ), peers AS NOT MATERIALIZED (
   SELECT id, agent_profile_id, created_at FROM candidates
-  WHERE $5::boolean AND parent_agent_id IS NULL
+  WHERE parent_agent_id IS NULL
 ), page AS MATERIALIZED (
   (SELECT id, created_at FROM candidates
-   WHERE $7::boolean AND parent_agent_id = $2
-   ORDER BY created_at, id LIMIT $6::integer)
+   WHERE $6::boolean AND parent_agent_id = $2
+   ORDER BY created_at, id LIMIT $5::integer)
   UNION
   (SELECT id, created_at FROM peers
-   WHERE $8::boolean AND $9::boolean
-   ORDER BY created_at, id LIMIT $6::integer)
+   WHERE $7::boolean AND $8::boolean
+   ORDER BY created_at, id LIMIT $5::integer)
   UNION
   SELECT id, created_at FROM peers
-  WHERE NOT ($8 AND $9)
-    AND id = ANY($10::uuid[] || $11::uuid[])
+  WHERE NOT ($7 AND $8)
+    AND id = ANY($9::uuid[] || $10::uuid[])
+    AND ($7 OR id = ANY($9)
+         OR agent_profile_id = ANY($11::uuid[]))
     AND ($8 OR id = ANY($10)
          OR agent_profile_id = ANY($12::uuid[]))
-    AND ($9 OR id = ANY($11)
-         OR agent_profile_id = ANY($13::uuid[]))
   UNION
   SELECT matches.id, matches.created_at
-  FROM unnest(CASE WHEN $8 THEN $13
-                   ELSE $12 END) AS allowed(profile_id)
+  FROM unnest(CASE WHEN $7 THEN $12
+                   ELSE $11 END) AS allowed(profile_id)
   CROSS JOIN LATERAL (
     SELECT id, created_at FROM peers WHERE agent_profile_id = allowed.profile_id
-    ORDER BY created_at, id LIMIT $6::integer
+    ORDER BY created_at, id LIMIT $5::integer
   ) matches
-  WHERE NOT ($8 AND $9)
-    AND ($9 OR allowed.profile_id = ANY($13))
-  ORDER BY created_at, id LIMIT $6::integer
+  WHERE NOT ($7 AND $8)
+    AND ($8 OR allowed.profile_id = ANY($12))
+  ORDER BY created_at, id LIMIT $5::integer
 )
 SELECT agent.id, agent.parent_agent_id, agent.subagent_key, agent.agent_profile_id, agent.created_at, agent.name,
        cardinality(details.background_process_ids)::integer AS running_process_count,
@@ -106,7 +106,6 @@ type ListConfiguredToolAgentsParams struct {
 	CallerAgentID    uuid.UUID
 	CursorCreatedAt  *time.Time
 	CursorID         *uuid.UUID
-	IncludePeers     bool
 	RowLimit         int32
 	IncludeSubagents bool
 	OriginalAll      bool
@@ -136,7 +135,6 @@ func (q *Queries) ListConfiguredToolAgents(ctx context.Context, arg ListConfigur
 		arg.CallerAgentID,
 		arg.CursorCreatedAt,
 		arg.CursorID,
-		arg.IncludePeers,
 		arg.RowLimit,
 		arg.IncludeSubagents,
 		arg.OriginalAll,
@@ -153,6 +151,88 @@ func (q *Queries) ListConfiguredToolAgents(ctx context.Context, arg ListConfigur
 	items := []ListConfiguredToolAgentsRow{}
 	for rows.Next() {
 		var i ListConfiguredToolAgentsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ParentAgentID,
+			&i.SubagentKey,
+			&i.AgentProfileID,
+			&i.CreatedAt,
+			&i.Name,
+			&i.RunningProcessCount,
+			&i.WorkingSubagentCount,
+			&i.ActivityState,
+			&i.LastActivityAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listToolSubagents = `-- name: ListToolSubagents :many
+SELECT agent.id, agent.parent_agent_id, agent.subagent_key, agent.agent_profile_id, agent.created_at, agent.name,
+       cardinality(details.background_process_ids)::integer AS running_process_count,
+       cardinality(details.working_subagent_ids)::integer AS working_subagent_count,
+       activity.state::text AS activity_state,
+       details.last_activity_at::timestamptz AS last_activity_at
+FROM (
+  SELECT a.id, a.parent_agent_id, a.subagent_key, a.agent_profile_id, a.created_at,
+         a.name, a.project_id, a.state
+  FROM agents a
+  WHERE a.project_id = $1
+    AND a.parent_agent_id = $2::uuid
+    AND a.state = 'active'
+    AND (a.created_at, a.id) > (coalesce($3::timestamptz, '-infinity'::timestamptz),
+                                coalesce($4::uuid, '00000000-0000-0000-0000-000000000000'::uuid))
+  ORDER BY a.created_at, a.id LIMIT $5::integer
+) agent
+CROSS JOIN LATERAL agent_activity_state(agent.id, agent.state) activity
+CROSS JOIN LATERAL agent_activity_details(agent.project_id, agent.id, agent.created_at) details
+ORDER BY agent.created_at, agent.id
+`
+
+type ListToolSubagentsParams struct {
+	ProjectID       uuid.UUID
+	CallerAgentID   uuid.UUID
+	CursorCreatedAt *time.Time
+	CursorID        *uuid.UUID
+	RowLimit        int32
+}
+
+type ListToolSubagentsRow struct {
+	ID                   uuid.UUID
+	ParentAgentID        *uuid.UUID
+	SubagentKey          string
+	AgentProfileID       *uuid.UUID
+	CreatedAt            time.Time
+	Name                 string
+	RunningProcessCount  int32
+	WorkingSubagentCount int32
+	ActivityState        string
+	LastActivityAt       time.Time
+}
+
+// A caller limited to direct children needs one ordered index range.
+// Keep peer selection out of this plan, even when the page is empty.
+func (q *Queries) ListToolSubagents(ctx context.Context, arg ListToolSubagentsParams) ([]ListToolSubagentsRow, error) {
+	rows, err := q.db.Query(ctx, listToolSubagents,
+		arg.ProjectID,
+		arg.CallerAgentID,
+		arg.CursorCreatedAt,
+		arg.CursorID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListToolSubagentsRow{}
+	for rows.Next() {
+		var i ListToolSubagentsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.ParentAgentID,
