@@ -137,6 +137,10 @@ func (s *Signer) sign(ctx context.Context, request *http.Request, payloadHash st
 	if err != nil {
 		return err
 	}
+	signingTime := time.Now()
+	if resolved.CanExpire && !resolved.Expires.After(signingTime) {
+		return fmt.Errorf("aws credentials expired")
+	}
 	return s.signer.SignHTTP(
 		ctx,
 		resolved,
@@ -144,7 +148,7 @@ func (s *Signer) sign(ctx context.Context, request *http.Request, payloadHash st
 		payloadHash,
 		s.service,
 		s.region,
-		time.Now(),
+		signingTime,
 	)
 }
 
@@ -174,10 +178,11 @@ func newAssumeRoleCredentialProvider(
 	roleARN string,
 	externalID string,
 ) aws.CredentialsProvider {
-	return stscreds.NewAssumeRoleProvider(client, roleARN, func(options *stscreds.AssumeRoleOptions) {
+	provider := stscreds.NewAssumeRoleProvider(client, roleARN, func(options *stscreds.AssumeRoleOptions) {
 		options.RoleSessionName = "omnara"
 		if externalID != "" {
 			options.ExternalID = aws.String(externalID)
 		}
 	})
+	return aws.CredentialsProviderFunc(provider.Retrieve)
 }

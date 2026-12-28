@@ -4,6 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"regexp"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,6 +24,70 @@ import (
 )
 
 var ErrBlobStoreNotConfigured = errors.New("blob store is not configured")
+
+var storageCodePattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+
+type contentError struct {
+	operation string
+	cause     error
+}
+
+func (e contentError) Error() string { return "could not " + e.operation + " artifact content" }
+func (e contentError) Unwrap() error { return e.cause }
+
+func wrapContentError(ctx context.Context, operation, blobKey string, cause error) error {
+	var err error = contentError{operation, cause}
+	if errors.Is(cause, context.Canceled) {
+		return err
+	}
+	fields := log.Fields{"artifact.storage.operation": operation, "blob.key": blobKey}
+	var response blobstore.S3ResponseError
+	var status int
+	var code string
+	if errors.As(cause, &response) {
+		status = response.HTTPStatusCode()
+		if status > 0 {
+			fields["artifact.storage.http_status"] = status
+		}
+		if id := response.ServiceRequestID(); id != "" {
+			fields["artifact.storage.request_id"] = id
+		}
+		var service interface{ ErrorCode() string }
+		if errors.As(response, &service) && storageCodePattern.MatchString(service.ErrorCode()) {
+			code = service.ErrorCode()
+			fields["artifact.storage.code"] = code
+		}
+	}
+
+	reason := "other"
+	var upstream interface{ HTTPStatusCode() int }
+	var network net.Error
+	isNetwork := errors.As(cause, &network)
+	switch {
+	case operation == "read" && errors.Is(cause, blobstore.ErrNotFound):
+		reason = "missing_content"
+		err = fmt.Errorf("artifact content: %w", storeerr.ErrNotFound)
+	case errors.Is(cause, blobstore.ErrMissingDigest):
+		reason = "missing_digest"
+	case errors.Is(cause, io.ErrUnexpectedEOF):
+		reason = "unexpected_eof"
+	case isNetwork && network.Timeout():
+		reason = "timeout"
+	case operation == "read" && status == http.StatusForbidden && code == "AccessDenied":
+		reason = "denied_or_missing"
+	case status > 0:
+		reason = "http"
+	case errors.As(cause, &upstream) && upstream.HTTPStatusCode() > 0:
+		reason = "non_s3_http"
+	case isNetwork:
+		reason = "network"
+	}
+	fields["artifact.storage.reason"] = reason
+	event := log.NewEvent(ctx, "artifact.storage.failed", fields)
+	event.Level(log.WarnLevel)
+	event.Done(ctx)
+	return err
+}
 
 type ArtifactRecord struct {
 	ID             uuid.UUID `json:"id"`
@@ -94,21 +162,25 @@ func (s *Store) CreateArtifact(
 	artifactKey := artifactObjectKey(input.AgentID, artifactID)
 	metadata, err := s.blobs.PutBlob(ctx, artifactKey, input.Content)
 	if err != nil {
-		return ArtifactRecord{}, fmt.Errorf("upload artifact content: %w", err)
+		return ArtifactRecord{}, wrapContentError(ctx, "upload", artifactKey, err)
 	}
 	input.Digest = metadata.Digest
 	input.SizeBytes = &metadata.SizeBytes
 	record, err := s.createArtifactRecord(ctx, artifactID, input)
 	// The transaction has committed or rolled back before external cleanup starts.
 	if !record.Created || errors.Is(err, pgx.ErrTxCommitRollback) {
-		cleanupErr := s.blobs.DeleteBlob(context.WithoutCancel(ctx), artifactKey)
-		if err != nil && cleanupErr != nil {
-			err = errors.Join(err, fmt.Errorf("cleanup uploaded artifact content: %w", cleanupErr))
-		} else if cleanupErr != nil {
-			event := log.NewEvent(ctx, "artifact.replay.cleanup", log.Fields{
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		cleanupErr := s.blobs.DeleteBlob(cleanupCtx, artifactKey)
+		cancel()
+		if cleanupErr != nil {
+			eventName, id := "artifact.replay.cleanup", record.ID
+			if err != nil {
+				eventName, id = "artifact.upload.cleanup", artifactID
+			}
+			event := log.NewEvent(ctx, eventName, log.Fields{
 				"project.id":  input.ProjectID,
 				"agent.id":    input.AgentID,
-				"artifact.id": record.ID,
+				"artifact.id": id,
 				"blob.key":    artifactKey,
 			})
 			event.Level(log.WarnLevel)
@@ -222,16 +294,10 @@ func (s *Store) GetArtifactBlob(
 	if s.blobs == nil {
 		return nil, ArtifactRecord{}, ErrBlobStoreNotConfigured
 	}
-	content, _, err := s.blobs.GetBlob(ctx, artifactObjectKey(record.AgentID, record.ID))
+	artifactKey := artifactObjectKey(record.AgentID, record.ID)
+	content, _, err := s.blobs.GetBlob(ctx, artifactKey)
 	if err != nil {
-		if errors.Is(err, blobstore.ErrNotFound) {
-			return nil, ArtifactRecord{}, fmt.Errorf(
-				"load artifact %s content: %w",
-				record.ID,
-				storeerr.ErrNotFound,
-			)
-		}
-		return nil, ArtifactRecord{}, fmt.Errorf("load artifact %s content: %w", record.ID, err)
+		return nil, ArtifactRecord{}, wrapContentError(ctx, "read", artifactKey, err)
 	}
 	return content, record, nil
 }

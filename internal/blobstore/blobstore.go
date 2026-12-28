@@ -18,7 +18,10 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
-var ErrNotFound = errors.New("blob not found")
+var (
+	ErrNotFound      = errors.New("blob not found")
+	ErrMissingDigest = errors.New("missing the " + digestMetadataKey + " object metadata")
+)
 
 // ContentDigest is the canonical digest format for blob content; artifact
 // idempotent-replay validation compares these digests.
@@ -53,6 +56,11 @@ type S3Config struct {
 	// UsePathStyle addresses the bucket as a path segment instead of a
 	// subdomain. Required by many S3-compatible servers.
 	UsePathStyle bool
+}
+
+type S3ResponseError interface {
+	s3.ResponseError
+	HTTPStatusCode() int
 }
 
 type S3Store struct {
@@ -130,11 +138,7 @@ func (s *S3Store) GetBlob(ctx context.Context, key string) ([]byte, Metadata, er
 	content := buf.Bytes()
 	digest, ok := output.Metadata[digestMetadataKey]
 	if !ok {
-		return nil, Metadata{}, fmt.Errorf(
-			"blob %q is missing the %s object metadata; it was not written by this store",
-			key,
-			digestMetadataKey,
-		)
+		return nil, Metadata{}, fmt.Errorf("blob %q is %w; it was not written by this store", key, ErrMissingDigest)
 	}
 	return content, Metadata{Digest: digest, SizeBytes: int64(len(content))}, nil
 }

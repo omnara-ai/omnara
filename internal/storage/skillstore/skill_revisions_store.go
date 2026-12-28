@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -64,7 +65,11 @@ func (s *Store) createSkillRevisionForIdentity(
 			return SkillRecord{}, fmt.Errorf("upload skill archive: %w", err)
 		}
 		cleanupBlob := func() {
-			_ = s.blobs.DeleteBlob(context.WithoutCancel(ctx), blobKey)
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			skillops.Purge(cleanupCtx, s.blobs, []skillops.ArchiveRef{
+				{SkillID: skillID, RevisionID: revisionID},
+			})
 		}
 		if blobMeta.Digest == "" {
 			cleanupBlob()

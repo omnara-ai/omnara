@@ -283,6 +283,7 @@ type responsesOutputItem struct {
 	Status           string                   `json:"status"`
 	CallID           string                   `json:"call_id"`
 	Name             string                   `json:"name"`
+	Namespace        string                   `json:"namespace"`
 	Arguments        model.ToolArgumentString `json:"arguments"`
 	Content          []responsesContentPart   `json:"content"`
 	Summary          []responsesSummaryPart   `json:"summary"`

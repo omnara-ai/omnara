@@ -2111,3 +2111,11 @@ func assertNoOpenInteractions(t *testing.T, ctx context.Context, store *storage.
 	require.NoError(t, err, "list open interactions")
 	require.Len(t, page.Interactions, 0, "expected no open interactions")
 }
+
+func (c fixedModelClient) Project(ctx context.Context, input model.PrepareInput) (model.PreparedRequest, error) {
+	return c.Prepare(ctx, input)
+}
+
+func (c *sequenceModelClient) Project(ctx context.Context, input model.PrepareInput) (model.PreparedRequest, error) {
+	return c.Prepare(ctx, input)
+}

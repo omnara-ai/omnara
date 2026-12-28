@@ -476,3 +476,39 @@ it('aborts an in-flight result POST when a completed notification arrives', asyn
   expect(submitted).toEqual([found])
   response.resolve(accepted(found))
 })
+
+it('reads a ready call as JSON even when the client defaults to text', async () => {
+  const { client } = api(() => accepted(found))
+  client.setConfig({ parseAs: 'text' })
+  const worker = createCustomToolWorker({
+    client,
+    path,
+    tools: { lookup_customer: () => Promise.resolve(found) },
+  })
+  await expect(worker.handle(ready)).resolves.toEqual({ status: 'completed' })
+})
+
+it('reads recovery pages as JSON even when the client defaults to text', async () => {
+  const { client } = api((request) => toolPage(request, []))
+  client.setConfig({ parseAs: 'text' })
+  const worker = createCustomToolWorker({
+    client,
+    path,
+    tools: { lookup_customer: () => Promise.resolve(found) },
+  })
+  await expect(worker.check()).resolves.toEqual({ results: [], nextCursor: null })
+})
+
+it('validates the submission response even when the client defaults to text', async () => {
+  const { client } = api(() => Response.json({}, { status: 201 }))
+  client.setConfig({ parseAs: 'text' })
+  const worker = createCustomToolWorker({
+    client,
+    path,
+    tools: { lookup_customer: () => Promise.resolve(found) },
+  })
+  await expect(worker.handle(ready)).rejects.toMatchObject({
+    name: 'CustomToolDeliveryError',
+    result: found,
+  })
+})

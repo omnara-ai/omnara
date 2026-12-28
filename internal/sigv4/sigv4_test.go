@@ -3,6 +3,7 @@ package sigv4
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/aws-sdk-go-v2/service/sts/types"
+	"github.com/aws/smithy-go"
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/secrets"
 	"github.com/stretchr/testify/assert"
@@ -42,6 +44,22 @@ func TestSignerApply(t *testing.T) {
 	assert.Equal(t, expectedPayloadHash, request.Header.Get("X-Amz-Content-Sha256"), "X-Amz-Content-Sha256")
 	assert.NotContains(t, authorization, "content-length", "Authorization header signs content-length: %q",
 		authorization)
+	t.Run("expired credentials are not signed", func(t *testing.T) {
+		provider := aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+			return aws.Credentials{
+				AccessKeyID: "ASIAEXPIRED", SecretAccessKey: "expired-secret",
+				CanExpire: true, Expires: time.Now().Add(-time.Hour),
+			}, nil
+		})
+		expiredSigner, err := NewSigner("bedrock-mantle", "us-west-2", provider)
+		require.NoError(t, err)
+		request, err := http.NewRequest(http.MethodPost,
+			"https://bedrock-mantle.us-west-2.api.aws/v1/chat/completions", nil)
+		require.NoError(t, err)
+		require.ErrorContains(t, expiredSigner.Apply(request), "expired")
+		require.Empty(t, request.Header.Get("Authorization"))
+	})
+
 	gotBody, err := io.ReadAll(request.Body)
 	require.NoError(t, err, "read request body")
 	require.True(t, bytes.Equal(gotBody, body), "signed body = %s, want %s", gotBody, body)
@@ -85,6 +103,51 @@ func TestAssumeRoleCredentialProvider(t *testing.T) {
 	require.Equal(t, "assumed-session", resolved.SessionToken, "resolved credentials = %+v", resolved)
 	require.True(t, resolved.CanExpire, "resolved credentials = %+v", resolved)
 	require.True(t, resolved.Expires.Equal(expires), "resolved credentials = %+v", resolved)
+	for _, stsErr := range []error{
+		errors.New("STS is unavailable"),
+		&smithy.GenericAPIError{Code: "AccessDeniedException", Message: "STS denied the role"},
+	} {
+		t.Run(stsErr.Error(), func(t *testing.T) {
+			calls := 0
+			client := assumeRoleClientFunc(func(context.Context, *sts.AssumeRoleInput,
+				...func(*sts.Options)) (*sts.AssumeRoleOutput, error) {
+				calls++
+				if calls == 2 {
+					return nil, stsErr
+				}
+				accessKey, expires := "ASIAEXPIRED", time.Now().Add(-time.Hour)
+				if calls >= 3 {
+					accessKey, expires = "ASIARECOVERED", time.Now().Add(time.Hour)
+				}
+				return &sts.AssumeRoleOutput{Credentials: &types.Credentials{
+					AccessKeyId: aws.String(accessKey), SecretAccessKey: aws.String("assumed-secret"),
+					SessionToken: aws.String("assumed-session"), Expiration: &expires,
+				}}, nil
+			})
+			provider := aws.NewCredentialsCache(newAssumeRoleCredentialProvider(client,
+				"arn:aws:iam::123456789012:role/ReadOnly", "external"), func(options *aws.CredentialsCacheOptions) {
+				options.ExpiryWindow = 30 * time.Second
+			})
+			resolved, err := provider.Retrieve(context.Background())
+			require.NoError(t, err)
+			require.True(t, resolved.Expired())
+			signer, err := NewSigner("bedrock-mantle", "us-west-2", provider)
+			require.NoError(t, err)
+			request, err := http.NewRequest(http.MethodPost,
+				"https://bedrock-mantle.us-west-2.api.aws/v1/chat/completions", nil)
+			require.NoError(t, err)
+			err = signer.Apply(request)
+			require.ErrorIs(t, err, stsErr)
+			require.Contains(t, err.Error(), stsErr.Error())
+			require.Empty(t, request.Header.Get("Authorization"))
+			require.Equal(t, 2, calls)
+			require.NoError(t, signer.Apply(request))
+			require.Contains(t, request.Header.Get("Authorization"), "Credential=ASIARECOVERED/")
+			require.Equal(t, 3, calls)
+			require.NoError(t, signer.Apply(request))
+			require.Equal(t, 3, calls)
+		})
+	}
 }
 
 func TestResolveCredentialProviderScopesSecretVersionByRegion(t *testing.T) {

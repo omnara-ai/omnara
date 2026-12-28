@@ -30,6 +30,10 @@ type ResolvedMedia struct {
 	Data       []byte `json:"-"`
 }
 
+func (m ResolvedMedia) ExceedsBase64Limit(limit int) bool {
+	return max(m.SizeBytes, int64(len(m.Data))) > int64(limit/4)*3
+}
+
 // Opening media is mandatory; historical media is selected newest-first.
 func (b Builder) resolveMedia(
 	ctx context.Context, bundle *Bundle, projector MediaProjector, textBudgetTokens int,
@@ -437,6 +441,9 @@ func ArtifactPublicID(artifactID string) string {
 }
 
 func ResolvedMediaOccurrences(bundle Bundle) []ResolvedMediaOccurrence {
+	if len(bundle.ResolvedMedia) == 0 {
+		return nil
+	}
 	var out []ResolvedMediaOccurrence
 	for _, owner := range orderedMediaContentOwners(&bundle) {
 		content, err := owner.content(&bundle)

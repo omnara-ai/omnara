@@ -24,15 +24,6 @@ func (p protocol) IsStreamingResponse(contentType string) bool {
 	return route.MatchesMediaType(contentType, route.ServerSentEventsMediaType)
 }
 
-func (p protocol) BuildStreamRequest(body json.RawMessage) (json.RawMessage, error) {
-	var decoded map[string]json.RawMessage
-	if err := json.Unmarshal(body, &decoded); err != nil {
-		return nil, fmt.Errorf("decode anthropic request for streaming: %w", err)
-	}
-	decoded["stream"] = json.RawMessage(`true`)
-	return json.Marshal(decoded)
-}
-
 func (p protocol) ConsumeStream(
 	ctx context.Context,
 	body io.Reader,
@@ -138,7 +129,8 @@ type anthropicStreamAccumulator struct {
 	id             string
 	servedModel    string
 	stopReasonRaw  string
-	usageRaw       usage
+	startUsage     usage
+	deltaUsage     usage
 	content        []json.RawMessage
 	toolInputs     []anthropicStreamToolInput
 	activeBlock    *anthropicStreamBlock
@@ -154,7 +146,9 @@ type anthropicStreamToolInput struct {
 }
 
 func (a *anthropicStreamAccumulator) partialResponse() model.Response {
-	out := anthropicResponseEvidence(messagesResponse{ID: a.id, Model: a.servedModel, Usage: a.usageRaw})
+	out := anthropicResponseEvidence(messagesResponse{
+		ID: a.id, Model: a.servedModel, Usage: mergeAnthropicUsage(a.startUsage, a.deltaUsage),
+	})
 	out.Usage.Incomplete = out.Usage != (model.Usage{})
 	return out
 }
@@ -190,7 +184,7 @@ func (a *anthropicStreamAccumulator) handle(ctx context.Context, ev route.SSEEve
 		}
 		a.id = msg.Message.ID
 		a.servedModel = msg.Message.Model
-		a.usageRaw = mergeAnthropicUsage(a.usageRaw, msg.Message.Usage)
+		a.startUsage = msg.Message.Usage
 		return nil
 	case "content_block_start":
 		var frame struct {
@@ -243,7 +237,7 @@ func (a *anthropicStreamAccumulator) handle(ctx context.Context, ev route.SSEEve
 		if frame.Delta.StopReason != "" {
 			a.stopReasonRaw = frame.Delta.StopReason
 		}
-		a.usageRaw = mergeAnthropicUsage(a.usageRaw, frame.Usage)
+		a.deltaUsage = mergeAnthropicUsage(a.deltaUsage, frame.Usage)
 		return nil
 	case "message_stop":
 		a.sawMessageStop = true
@@ -470,6 +464,9 @@ func (a *anthropicStreamAccumulator) responseBody() (json.RawMessage, error) {
 	if content == nil {
 		content = []json.RawMessage{}
 	}
+	initial := a.startUsage
+	initial.OutputTokens = modelenvelope.ReportedCount{}
+	initial.OutputTokensDetails = outputTokensDetails{}
 	body, err := json.Marshal(map[string]any{
 		"id":          a.id,
 		"type":        "message",
@@ -477,7 +474,7 @@ func (a *anthropicStreamAccumulator) responseBody() (json.RawMessage, error) {
 		"model":       a.servedModel,
 		"content":     content,
 		"stop_reason": a.stopReasonRaw,
-		"usage":       a.usageRaw,
+		"usage":       mergeAnthropicUsage(initial, a.deltaUsage),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("assemble anthropic streamed response body: %w", err)
