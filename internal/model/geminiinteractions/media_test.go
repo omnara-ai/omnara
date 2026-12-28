@@ -123,7 +123,7 @@ func TestMediaEncoding(t *testing.T) {
 }
 
 func TestPrepareKeepsLargeMedia(t *testing.T) {
-	const imageBytes = 8 << 20
+	const imageBytes = 8 * 1024 * 1024
 	client := Client{
 		EndpointPath:      "/interactions",
 		ProviderModelSlug: "gemini-4-hydrogen",
