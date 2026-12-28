@@ -359,7 +359,7 @@ func TestInstallRevisionChangeRedownloadsEvenWhenDigestMatches(t *testing.T) {
 }
 
 func TestInstallPathCollisionRequiresReplacement(t *testing.T) {
-	for _, entry := range []string{"./canary/payload.txt", "canary/payload.txt/run"} {
+	for _, entry := range []string{"./canary/payload.txt", "canary/payload.txt/sub/run"} {
 		archive, digest := buildSkillArchive(t, "v1", entry)
 		m, dir := newTestManager(t, archive, &atomic.Int64{})
 		report := m.install(t.Context(), daemonprotocol.SkillOffer{
