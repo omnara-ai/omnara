@@ -1818,10 +1818,7 @@ func TestDeleteUserAccountDeletesOwnedSkillsAndSecrets(t *testing.T) {
 	})
 	require.NoError(t, err, "create owned secret")
 	require.NoError(t, store.Identity().DeleteUserAccount(ctx, member.ID), "delete account")
-	var skillDeleted bool
-	require.NoError(t, pool.QueryRow(ctx, `SELECT deleted_at IS NOT NULL FROM skills WHERE org_id = $1 AND id = $2`,
-		testOrgID, skill.ID).Scan(&skillDeleted), "load owned skill after account deletion")
-	require.True(t, skillDeleted, "user-owned skill should be deleted with the account")
+	assertSkillRevisionSetDeleted(t, ctx, store, skill.ID)
 	var secretSoftDeleted bool
 	var secretVersions int
 	if err := pool.QueryRow(
@@ -2416,7 +2413,7 @@ func TestRemoveOrgMemberCascadesAccessGrants(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := openIntegrationDB(t, ctx)
-	store := newSecretIntegrationStore(pool)
+	store := newSecretIntegrationStore(pool, WithBlobStore(integrationblob.MustOpen(t, ctx)))
 	seedDefaultProject(t, ctx, store)
 	member := mustCreateIdentityUser(t, ctx, store, "remove-member@example.com", "Member")
 	_, err := store.Identity().AddOrgMembership(ctx,
@@ -2426,6 +2423,10 @@ func TestRemoveOrgMemberCascadesAccessGrants(t *testing.T) {
 		OrgID: testOrgID, ProjectID: testProjectID, UserID: member.ID, Role: "developer",
 	})
 	require.NoError(t, err, "add project membership")
+	skill := createIntegrationSkill(t, ctx, store, skillstore.CreateSkillInput{
+		OrgID: testOrgID, OwnerKind: skillstore.SkillOwnerUser, OwnerUserID: member.ID,
+		Name: "removed-member-skill", Actor: userPrincipal(member.ID),
+	})
 	userSecret, _, err := store.Secrets().CreateSecret(ctx, secretstore.CreateSecretInput{
 		OrgID:       testOrgID,
 		OwnerKind:   secretstore.SecretOwnerUser,
@@ -2438,6 +2439,7 @@ func TestRemoveOrgMemberCascadesAccessGrants(t *testing.T) {
 
 	require.NoError(t, store.Identity().RemoveOrgMember(ctx,
 		identitystore.RemoveOrgMemberInput{OrgID: testOrgID, UserID: member.ID}), "remove org member")
+	assertSkillRevisionSetDeleted(t, ctx, store, skill.ID)
 
 	_, err = store.Identity().UpdateOrgMemberRole(ctx, identitystore.UpdateOrgMemberRoleInput{
 		OrgID: testOrgID, UserID: member.ID, Role: "admin",
