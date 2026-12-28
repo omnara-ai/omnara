@@ -127,6 +127,7 @@ func TestPrepareDropsOldestMediaToFitProviderBodyLimit(t *testing.T) {
 	prepared, err := client.prepareWithinRequestBodyLimit(context.Background(),
 		model.PrepareInput{Context: bundle, Policy: policy}, len(oneMediaPrepared.Body))
 	require.NoError(t, err, "prepare bounded media")
+	require.True(t, prepared.MediaPrunedForBodyLimit)
 	body := string(prepared.Body)
 	require.NotContains(t, body, base64.StdEncoding.EncodeToString(oldData),
 		"oldest media should be removed from bounded request: %s", body)
@@ -135,6 +136,14 @@ func TestPrepareDropsOldestMediaToFitProviderBodyLimit(t *testing.T) {
 	require.Contains(t, body, mediaTestPublicID(oldID),
 		"removed media must remain as a textual reference: %s", body)
 	require.LessOrEqual(t, len(prepared.Body), len(oneMediaPrepared.Body), "bounded body bytes")
+	projected, err := client.buildWithinRequestBodyLimit(
+		context.Background(),
+		model.PrepareInput{Context: bundle, Policy: policy},
+		len(oneMediaPrepared.Body),
+		client.routeClient().Project,
+	)
+	require.NoError(t, err)
+	require.Equal(t, prepared, projected, "projection must preserve the prepared request after media pruning")
 }
 
 func TestPrepareDropsOneHistoricalOccurrenceWhenOpeningReusesArtifact(t *testing.T) {
@@ -291,19 +300,26 @@ func TestPrepareOmitsHistoricalImageAboveBedrockPerImageLimit(t *testing.T) {
 			},
 		},
 	}
-	encoded := base64.StdEncoding.EncodeToString(data)
-	for _, test := range []struct {
-		variant   modelprotocol.APIVariant
-		wantImage bool
-	}{{variant: modelprotocol.APIVariantDefault, wantImage: true}, {variant: modelprotocol.APIVariantBedrock}} {
-		client := Client{EndpointPath: testEndpointPath, ProviderModelSlug: "claude-test", APIVariant: test.variant}
-		prepared, err := client.Prepare(context.Background(), model.PrepareInput{
-			Context: bundle,
-			Policy:  model.RequestPolicy{MaxOutputTokens: 64},
-		})
-		require.NoError(t, err, "prepare %s", test.variant)
-		require.Equal(t, test.wantImage, strings.Contains(string(prepared.Body), encoded), "%s", test.variant)
-	}
+	client := Client{EndpointPath: testEndpointPath, ProviderModelSlug: "claude-test"}
+	input := model.PrepareInput{Context: bundle, Policy: model.RequestPolicy{MaxOutputTokens: 64}}
+	direct, err := client.Prepare(t.Context(), input)
+	require.NoError(t, err)
+	require.Contains(t, string(direct.Body), `"type":"image"`)
+
+	client.APIVariant = modelprotocol.APIVariantBedrock
+	prepared, err := client.Prepare(t.Context(), input)
+	require.NoError(t, err)
+	require.NotContains(t, string(prepared.Body), `"type":"image"`)
+	require.Contains(t, string(prepared.Body), modelcontext.ArtifactPublicID(historicalID))
+	require.False(t, prepared.MediaPrunedForBodyLimit, "a fixed image limit leaves the historical prefix stable")
+
+	metadata := bundle.ResolvedMedia[historicalID]
+	metadata.SizeBytes, metadata.Data = int64(len(data)), nil
+	bundle.ResolvedMedia[historicalID] = metadata
+	require.Empty(t, client.ProjectRenderedMedia(bundle), "skip the download using size alone")
+	metadata.SizeBytes--
+	bundle.ResolvedMedia[historicalID] = metadata
+	require.Len(t, client.ProjectRenderedMedia(bundle), 1, "the exact limit is allowed")
 }
 
 func TestPrepareRendersNonResolvedMediaPartsAsText(t *testing.T) {

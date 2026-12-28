@@ -91,7 +91,7 @@ func TestAgentExecutorReusesPersistedMeasuredInputForActualAdapterRequest(t *tes
 	}
 	require.NoError(t, executor.ExecuteModelWork(ctx, second))
 	require.Len(t, requests, 2, "measured request should go directly to normal generation")
-	freshEstimate := modelcontext.EstimatePreparedRequest(requests[1], nil)
+	freshEstimate := modelcontext.EstimateSerializedTextTokens(requests[1])
 	require.Greater(t, freshEstimate, model.UsableInputTokensForRequest(
 		client.ModelCapabilities, model.RequestPolicyFromCapabilities(client.ModelCapabilities)),
 		"fixture must need the stored measurement to avoid unnecessary compaction")
@@ -153,7 +153,7 @@ func TestAgentExecutorInvalidatesMeasuredInputAfterLiveSkillChange(t *testing.T)
 				return nil, err
 			}
 			requests = append(requests, append(json.RawMessage(nil), body...))
-			measured := modelcontext.EstimatePreparedRequest(body, nil) + 1000
+			measured := modelcontext.EstimateSerializedTextTokens(body) + 1000
 			observedInput = append(observedInput, measured)
 			response := fmt.Sprintf(
 				`{"id":"measurement_response_%d","object":"chat.completion","model":"live-static-shrink",`+

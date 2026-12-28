@@ -500,11 +500,7 @@ func TestToolSearchLoadsDeferredToolsInCodeMode(t *testing.T) {
 				Outcome: executionstore.ToolResultOutcomeSucceeded, ResultContentParts: parts}), nil
 		})
 		require.NoError(t, err)
-		found, ok := modelcontext.ToolSearchResultFromToolResult(modelcontext.ToolResultRef{
-			Name: toolcatalog.ToolNameToolSearch, Type: toolcatalog.ToolTypeBuiltIn,
-			Outcome: executionstore.ToolResultOutcomeSucceeded, ContentParts: parts})
-		require.True(t, ok)
-		return found
+		return decodeToolSearchResult(t, parts)
 	}
 
 	found := search("call_search_code_mode")

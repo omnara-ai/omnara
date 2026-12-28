@@ -1,9 +1,11 @@
 package modelcontext
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
@@ -19,9 +21,16 @@ const OutputNoProgressNotice = "[Automatic Omnara harness notice] Your previous 
 type HistoryEntry struct {
 	Sequence                 int64
 	Message                  Message
+	UserContent              []ContentBlock
 	AssistantContent         []AssistantContentEntry
-	ToolResults              []ToolResultRef
+	ToolResults              []HistoryToolResult
 	ReasoningEffortReduction int
+}
+
+type HistoryToolResult struct {
+	ToolResultRef
+	Blocks     []ContentBlock
+	ToolSearch *ToolSearchResult
 }
 
 type AssistantContentEntry interface {
@@ -29,7 +38,7 @@ type AssistantContentEntry interface {
 }
 
 type AssistantBlockEntry struct {
-	Content json.RawMessage
+	ContentBlock
 }
 
 type AssistantToolCallEntry struct {
@@ -39,16 +48,85 @@ type AssistantToolCallEntry struct {
 func (AssistantBlockEntry) assistantContentEntry()    {}
 func (AssistantToolCallEntry) assistantContentEntry() {}
 
+type HistoryBuilder struct {
+	parsed map[int64]parsedContent
+}
+
+type parsedContent struct {
+	owner  blockOwner
+	raw    json.RawMessage
+	blocks []ContentBlock
+}
+
+func (h *HistoryBuilder) parse(sequence int64, owner blockOwner, raw json.RawMessage) ([]ContentBlock, error) {
+	if h == nil {
+		return decodeBlocks(raw, owner)
+	}
+	if prev, ok := h.parsed[sequence]; ok && prev.owner == owner && bytes.Equal(prev.raw, raw) {
+		return prev.blocks, nil
+	}
+	blocks, err := decodeBlocks(raw, owner)
+	if err != nil {
+		return nil, err
+	}
+	if h.parsed == nil {
+		h.parsed = make(map[int64]parsedContent)
+	}
+	h.parsed[sequence] = parsedContent{owner, raw, blocks}
+	return blocks, nil
+}
+
+type projectedMedia map[MediaOccurrenceRef]*RenderedMedia
+
+func (media projectedMedia) bind(blocks []ContentBlock, kind mediaOccurrenceOwner, index int) []ContentBlock {
+	if len(media) == 0 {
+		return blocks
+	}
+	var out []ContentBlock
+	for i, block := range blocks {
+		if block.Type != BlockMediaRef {
+			continue
+		}
+		m := media[MediaOccurrenceRef{ownerKind: kind, ownerIndex: index, partIndex: i}]
+		if m == nil || m.Media.ArtifactID != block.ArtifactID {
+			continue
+		}
+		if out == nil {
+			out = slices.Clone(blocks)
+		}
+		out[i].Media = m
+	}
+	if out == nil {
+		return blocks
+	}
+	return out
+}
+
 func CanonicalHistory(bundle Bundle) ([]HistoryEntry, error) {
-	resultsByContext := make(map[string][]ToolResultRef)
-	for _, result := range bundle.ToolResults {
+	return (*HistoryBuilder)(nil).Build(bundle)
+}
+
+func (h *HistoryBuilder) Build(bundle Bundle) ([]HistoryEntry, error) {
+	media := make(projectedMedia, len(bundle.RenderedMedia))
+	for i := range bundle.RenderedMedia {
+		m := &bundle.RenderedMedia[i]
+		media[m.Occurrence] = m
+	}
+	resultsByContext := make(map[string][]HistoryToolResult)
+	for i, result := range bundle.ToolResults {
 		if result.ModelCallContextID == "" {
 			return nil, errors.New("tool result is missing its model call context")
 		}
-		resultsByContext[result.ModelCallContextID] = append(
-			resultsByContext[result.ModelCallContextID],
-			result,
-		)
+		entry := HistoryToolResult{ToolResultRef: result}
+		if len(result.ContentParts) > 0 {
+			blocks, err := h.parse(result.ResultEventSequence, resultBlocks, result.ContentParts)
+			if err != nil {
+				return nil, fmt.Errorf("tool result %s content: %w", result.ToolCallID, err)
+			}
+			entry.Blocks = media.bind(blocks, mediaOccurrenceOwnerToolResult, i)
+			entry.resolveToolSearch(bundle.ToolSpecs)
+		}
+		resultsByContext[result.ModelCallContextID] = append(resultsByContext[result.ModelCallContextID], entry)
 	}
 
 	entries := make([]HistoryEntry, 0, len(bundle.Messages))
@@ -58,7 +136,12 @@ func CanonicalHistory(bundle Bundle) ([]HistoryEntry, error) {
 		if message.Sequence <= 0 {
 			return nil, errors.New("model context message event sequence is required")
 		}
-		if err := validateMessageContentBlocks(message.Role, message.Content); err != nil {
+		owner, err := messageOwner(message.Role)
+		if err != nil {
+			return nil, err
+		}
+		blocks, err := h.parse(message.Sequence, owner, message.Content)
+		if err != nil {
 			return nil, fmt.Errorf("message %s content: %w", message.ID, err)
 		}
 		entry := HistoryEntry{Sequence: message.Sequence, Message: message}
@@ -74,15 +157,16 @@ func CanonicalHistory(bundle Bundle) ([]HistoryEntry, error) {
 			if len(results) != 0 {
 				return nil, errors.New("tool results are linked to a non-assistant message")
 			}
+			entry.UserContent = media.bind(blocks, mediaOccurrenceOwnerMessage, index)
 			entries = append(entries, entry)
 			continue
 		}
-		content, orderedResults, err := canonicalAssistantContent(message.Content, results)
+		content, orderedResults, err := canonicalAssistantContent(blocks, results)
 		if err != nil {
 			return nil, fmt.Errorf("assemble assistant message %s: %w", message.ID, err)
 		}
 		if message.OutputNoProgressRetries > 0 {
-			notice, err := outputNoProgressEntry(message.InputEventSequence, message.OutputNoProgressRetries)
+			notice, err := noticeEntry(message.InputEventSequence, OutputNoProgressNotice, message.OutputNoProgressRetries)
 			if err != nil {
 				return nil, err
 			}
@@ -99,23 +183,18 @@ func CanonicalHistory(bundle Bundle) ([]HistoryEntry, error) {
 		delete(resultsByContext, contextID)
 		entries = append(entries, entry)
 		if message.StopReason == modelenvelope.StopReasonMaxTokens && len(orderedResults) == 0 {
-			content, err := json.Marshal([]modelenvelope.ResponsePart{{
-				Type: modelenvelope.ResponsePartTypeText, Text: outputLimitNotice,
-			}})
+			notice, err := noticeEntry(message.Sequence, outputLimitNotice, 0)
 			if err != nil {
 				return nil, err
 			}
-			entries = append(entries, HistoryEntry{
-				Sequence: message.Sequence,
-				Message:  Message{Role: modelprotocol.RoleUser, Sequence: message.Sequence, Content: content},
-			})
+			entries = append(entries, notice)
 		}
 	}
 	if len(resultsByContext) != 0 {
 		return nil, errors.New("tool results are missing their source model output")
 	}
 	if bundle.OutputNoProgressRetries > 0 {
-		notice, err := outputNoProgressEntry(bundle.InputEventSequence, bundle.OutputNoProgressRetries)
+		notice, err := noticeEntry(bundle.InputEventSequence, OutputNoProgressNotice, bundle.OutputNoProgressRetries)
 		if err != nil {
 			return nil, err
 		}
@@ -124,9 +203,9 @@ func CanonicalHistory(bundle Bundle) ([]HistoryEntry, error) {
 	return entries, nil
 }
 
-func outputNoProgressEntry(sequence int64, retries int) (HistoryEntry, error) {
+func noticeEntry(sequence int64, text string, retries int) (HistoryEntry, error) {
 	content, err := json.Marshal([]modelenvelope.ResponsePart{{
-		Type: modelenvelope.ResponsePartTypeText, Text: OutputNoProgressNotice,
+		Type: modelenvelope.ResponsePartTypeText, Text: text,
 	}})
 	if err != nil {
 		return HistoryEntry{}, err
@@ -134,21 +213,15 @@ func outputNoProgressEntry(sequence int64, retries int) (HistoryEntry, error) {
 	return HistoryEntry{
 		Sequence:                 sequence,
 		Message:                  Message{Role: modelprotocol.RoleUser, Sequence: sequence, Content: content},
+		UserContent:              []ContentBlock{{Type: BlockText, Text: text}},
 		ReasoningEffortReduction: retries,
 	}, nil
 }
 
 func canonicalAssistantContent(
-	raw json.RawMessage,
-	results []ToolResultRef,
-) ([]AssistantContentEntry, []ToolResultRef, error) {
-	var blocks []json.RawMessage
-	if err := json.Unmarshal(raw, &blocks); err != nil || blocks == nil {
-		if err == nil {
-			err = errors.New("content must be a JSON array")
-		}
-		return nil, nil, err
-	}
+	blocks []ContentBlock,
+	results []HistoryToolResult,
+) ([]AssistantContentEntry, []HistoryToolResult, error) {
 	resultIndexByCallID := make(map[string]int, len(results))
 	for index := range results {
 		callID := results[index].ToolCallID
@@ -162,41 +235,29 @@ func canonicalAssistantContent(
 	}
 
 	content := make([]AssistantContentEntry, 0, len(blocks))
-	orderedResults := make([]ToolResultRef, 0, len(results))
+	orderedResults := make([]HistoryToolResult, 0, len(results))
 	usedResults := make(map[int]struct{}, len(results))
-	for index, block := range blocks {
-		var discriminator struct {
-			Type canonicalContentBlockType `json:"type"`
-		}
-		if err := json.Unmarshal(block, &discriminator); err != nil {
-			return nil, nil, fmt.Errorf("decode content block %d: %w", index, err)
-		}
-		if discriminator.Type != canonicalContentBlockToolCall {
-			content = append(content, AssistantBlockEntry{Content: block})
+	for _, block := range blocks {
+		if block.Type != BlockToolCall {
+			content = append(content, AssistantBlockEntry{ContentBlock: block})
 			continue
 		}
-		var link struct {
-			ToolCallID string `json:"tool_call_id"`
-		}
-		if err := json.Unmarshal(block, &link); err != nil || link.ToolCallID == "" {
-			return nil, nil, fmt.Errorf("content block %d has an invalid tool call link", index)
-		}
-		resultIndex, ok := resultIndexByCallID[link.ToolCallID]
+		resultIndex, ok := resultIndexByCallID[block.ToolCallID]
 		if !ok {
 			return nil, nil, fmt.Errorf(
 				"tool call %s has no completed result",
-				link.ToolCallID,
+				block.ToolCallID,
 			)
 		}
 		if _, duplicate := usedResults[resultIndex]; duplicate {
 			return nil, nil, fmt.Errorf(
 				"tool call %s appears more than once",
-				link.ToolCallID,
+				block.ToolCallID,
 			)
 		}
 		usedResults[resultIndex] = struct{}{}
 		content = append(content, AssistantToolCallEntry{
-			ToolCall: results[resultIndex],
+			ToolCall: results[resultIndex].ToolResultRef,
 		})
 		orderedResults = append(orderedResults, results[resultIndex])
 	}
