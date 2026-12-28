@@ -3,6 +3,7 @@ package model_test
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"strings"
 	"testing"
 
@@ -336,6 +337,81 @@ func TestProviderBaselineRequiresSameProviderRoute(t *testing.T) {
 			})
 			require.NoError(t, err)
 			require.False(t, prepared.UsesProviderInputUsage)
+		})
+	}
+}
+
+type projectionCounter struct {
+	model.Client
+	projections int
+}
+
+func (c *projectionCounter) Project(ctx context.Context, in model.PrepareInput) (model.PreparedRequest, error) {
+	c.projections++
+	return c.Client.Project(ctx, in)
+}
+
+func TestEstimatedFitPreservesRequestAndBudgetDecisions(t *testing.T) {
+	// The normal admission reserve is smaller than the requested output. A
+	// request may fit but still need a smaller wire allowance.
+	caps := model.Capabilities{ContextWindowTokens: 10_000, DefaultMaxOutputTokens: 7_000}
+	policy := model.RequestPolicyFromCapabilities(caps)
+	full := caps.ContextWindowTokens - modelcontext.DefaultSafetyMarginTokens(caps.ContextWindowTokens) - policy.MaxOutputTokens
+	for _, adapter := range adapterWireClients(wireClientConfig{capabilities: caps}) {
+		t.Run(adapter.name, func(t *testing.T) {
+			client := &projectionCounter{Client: adapter.client}
+			bundle := measuredInputBundle(t, client)
+			bundle.InputEventSequence = 4
+			bundle.Messages = append(bundle.Messages, modelcontext.Message{
+				Role: modelprotocol.RoleUser, Sequence: 4,
+				Content: json.RawMessage(`[{"type":"text","text":"next"}]`),
+			})
+			local, err := client.Prepare(t.Context(), model.PrepareInput{Context: bundle, Policy: policy})
+			require.NoError(t, err)
+			boundary := full - local.InputTokenEstimate
+			require.Positive(t, boundary)
+			for _, tc := range []struct {
+				name     string
+				reported int
+				stale    bool
+			}{
+				{"exact fit", boundary, false},
+				{"stale within bound", 1, true},
+				{"past bound", boundary + 1, false},
+				{"clamp", 2_600, false},
+				{"compact", 6_000, false},
+				{"stale", 6_000, true},
+				{"overflow", math.MaxInt, false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					bundle.Messages[1].Usage.InputTokens = modelenvelope.Reported(tc.reported)
+					input := model.PrepareForSendInput{Context: bundle, Policy: policy}
+					if tc.stale {
+						input.Context.SystemPrompt = "changed"
+					}
+					client.projections = 0
+					want, err := model.PrepareForSend(t.Context(), client, input)
+					require.NoError(t, err)
+					require.Positive(t, client.projections)
+					client.projections = 0
+					input.AllowEstimatedFit = true
+					got, err := model.PrepareForSend(t.Context(), client, input)
+					require.NoError(t, err)
+					if tc.reported <= boundary {
+						require.Zero(t, client.projections)
+						require.Equal(t, !tc.stale, want.UsesProviderInputUsage)
+						require.False(t, got.UsesProviderInputUsage)
+						require.Equal(t, want.InputBudget.UsableInputTokens, got.InputBudget.UsableInputTokens)
+						require.Equal(t, want.InputBudget.Fits(), got.InputBudget.Fits())
+						require.Equal(t, want.Body, got.Body)
+						require.Equal(t, want.InputFingerprint, got.InputFingerprint)
+						require.Equal(t, want.MaxOutputTokens, got.MaxOutputTokens)
+					} else {
+						require.Positive(t, client.projections)
+						require.Equal(t, want, got)
+					}
+				})
+			}
 		})
 	}
 }
