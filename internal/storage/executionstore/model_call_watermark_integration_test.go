@@ -191,7 +191,8 @@ INSERT INTO content_blocks(agent_id,owner_kind,owner_tool_call_result_id,ordinal
   structured_data,exclude_from_model_context,created_at)
 SELECT agent_id, 'tool_call_result', result_a_id, 0, 'text', 'result ' || k, NULL, false, now() FROM transcript_turns
 UNION ALL
-SELECT agent_id, 'tool_call_result', result_a_id, 1, 'structured_data', NULL, jsonb_build_object('k', k), false, now()
+SELECT agent_id, 'tool_call_result', result_a_id, 1, 'structured_data', NULL,
+  jsonb_build_object('k', k, 'items', jsonb_build_array('a "quote"', NULL, true)), false, now()
 FROM transcript_turns
 ;
 INSERT INTO agent_events(id,agent_id,turn_id,sequence,event_kind,tool_call_result_id,created_at)
@@ -556,7 +557,9 @@ func expectedLongTranscriptToolCall(t *testing.T, lt longTranscript, turn int) e
 		ToolResultEventSequence: sourceSequence + 1, Caller: "model",
 		ResultContentParts: canonicalJSON(t, []any{
 			map[string]any{"type": "text", "text": fmt.Sprintf("result %d", turn)},
-			map[string]any{"type": "structured_data", "value": map[string]any{"k": turn}},
+			map[string]any{"type": "structured_data", "value": map[string]any{
+				"k": turn, "items": []any{`a "quote"`, nil, true},
+			}},
 		})}
 }
 

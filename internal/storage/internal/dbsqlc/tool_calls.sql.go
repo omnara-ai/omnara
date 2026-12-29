@@ -506,7 +506,7 @@ SELECT tc.id, tc.project_id, tc.agent_id, tc.turn_id,
   tool_result_event.sequence AS tool_result_event_sequence,
   tc.provider_call_id, tc.name, tc.input, tc.type, tc.state, result.outcome,
   tc.runtime_lock_id,
-  coalesce(result_blocks.content_parts, '[]'::jsonb)::jsonb AS result_content_parts,
+  coalesce(result_blocks.content_parts, '[]'::json)::json AS result_content_parts,
   tc.created_at, result.completed_at
 FROM selected_calls tc
 JOIN content_blocks call_block
@@ -522,19 +522,19 @@ JOIN agent_events tool_result_event
  AND tool_result_event.tool_call_result_id = result.id
  AND tool_result_event.event_kind = 'tool_result'
 LEFT JOIN LATERAL (
-  SELECT coalesce(jsonb_agg(
+  SELECT coalesce(json_agg(
     CASE
-      WHEN block.block_kind = 'text' THEN jsonb_build_object('type', 'text', 'text', block.text_content)
-      WHEN block.block_kind = 'structured_data' THEN jsonb_build_object('type', 'structured_data', 'value', block.structured_data)
+      WHEN block.block_kind = 'text' THEN json_build_object('type', 'text', 'text', block.text_content)
+      WHEN block.block_kind = 'structured_data' THEN json_build_object('type', 'structured_data', 'value', block.structured_data)
       WHEN block.block_kind = 'artifact' THEN
-        jsonb_build_object('type', 'media_ref', 'artifact_id', block.artifact_id::text)
+        json_build_object('type', 'media_ref', 'artifact_id', block.artifact_id::text)
     END
     ORDER BY block.ordinal, block.id
   ) FILTER (
     WHERE block.id IS NOT NULL
       AND block.block_kind IN ('text', 'structured_data', 'artifact')
       AND NOT block.exclude_from_model_context
-  ), '[]'::jsonb) AS content_parts
+  ), '[]'::json) AS content_parts
   FROM content_blocks block
   WHERE block.agent_id = result.agent_id
     AND block.owner_tool_call_result_id = result.id
@@ -569,11 +569,13 @@ type ListCompletedToolCallsAtWatermarkRow struct {
 	State                   string
 	Outcome                 string
 	RuntimeLockID           *uuid.UUID
-	ResultContentParts      json.RawMessage
+	ResultContentParts      []byte
 	CreatedAt               time.Time
 	CompletedAt             time.Time
 }
 
+// The outer array goes straight to modelcontext. Embed the stored
+// structured values directly and avoid rebuilding a binary JSON tree.
 func (q *Queries) ListCompletedToolCallsAtWatermark(ctx context.Context, arg ListCompletedToolCallsAtWatermarkParams) ([]ListCompletedToolCallsAtWatermarkRow, error) {
 	rows, err := q.db.Query(ctx, listCompletedToolCallsAtWatermark,
 		arg.AfterEventSequence,
