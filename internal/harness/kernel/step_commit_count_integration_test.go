@@ -686,6 +686,16 @@ func TestProductionContinueStepStatements(t *testing.T) {
 	require.LessOrEqual(t, statements, int64(18))
 	require.LessOrEqual(t, trips, int64(12))
 	require.EqualValues(t, 1, commits)
+
+	// The second batch replaced a completed batch without reloading it.
+	// Compare the committed head with an independent replay of the events.
+	report, err := f.Store.Execution().SampleExecutionHeads(ctx, uuid.Nil, 1)
+	require.NoError(t, err)
+	require.Len(t, report.Samples, 1)
+	sample := report.Samples[0]
+	require.Equal(t, agentID, sample.AgentID)
+	require.NoError(t, sample.Err)
+	require.Empty(t, sample.Differences)
 }
 
 func TestDatabaseToolClaimKeepsEarlierResults(t *testing.T) {
