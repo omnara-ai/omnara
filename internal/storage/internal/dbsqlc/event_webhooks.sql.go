@@ -21,7 +21,8 @@ WITH saturated_orgs AS MATERIALIZED (
     GROUP BY org_id
     HAVING count(*) >= $1::bigint
 ), candidate AS (
-    SELECT delivery.id
+    SELECT delivery.id,
+           greatest(delivery.next_attempt_at, delivery.claim_expires_at) AS due_at
     FROM event_webhook_deliveries delivery
     WHERE delivery.next_attempt_at <= statement_timestamp()
       AND delivery.created_at > statement_timestamp()
@@ -40,7 +41,8 @@ FROM candidate
 WHERE delivery.id = candidate.id
 RETURNING delivery.id, delivery.webhook_id, delivery.agent_id, delivery.org_id, delivery.event_sequence, delivery.tool_call_id,
     delivery.tool_state, delivery.interaction_update, delivery.attempt_count, delivery.claim_token, delivery.created_at,
-    delivery.next_attempt_at
+    delivery.next_attempt_at,
+    greatest(extract(epoch FROM statement_timestamp() - candidate.due_at), 0)::double precision AS queue_wait_seconds
 `
 
 type ClaimEventWebhookDeliveryParams struct {
@@ -61,6 +63,7 @@ type ClaimEventWebhookDeliveryRow struct {
 	ClaimToken        *uuid.UUID
 	CreatedAt         time.Time
 	NextAttemptAt     time.Time
+	QueueWaitSeconds  float64
 }
 
 func (q *Queries) ClaimEventWebhookDelivery(ctx context.Context, arg ClaimEventWebhookDeliveryParams) (ClaimEventWebhookDeliveryRow, error) {
@@ -79,6 +82,7 @@ func (q *Queries) ClaimEventWebhookDelivery(ctx context.Context, arg ClaimEventW
 		&i.ClaimToken,
 		&i.CreatedAt,
 		&i.NextAttemptAt,
+		&i.QueueWaitSeconds,
 	)
 	return i, err
 }

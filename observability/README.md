@@ -34,8 +34,9 @@ retry/complete persistence failures, and cancellation. The
 age, including retry waiting. It excludes skipped endpoints and failed attempts;
 a receiver can acknowledge the same delivery again after a lost response or persistence failure.
 The `omnara_event_webhook_queue_wait_seconds` histogram, labeled the same way,
-measures the time from when a delivery became due (`next_attempt_at`) until a
-worker started the attempt, before payload reads and the HTTP request. Recipient
+measures the time from when a delivery became due (`next_attempt_at`, or the
+prior `claim_expires_at` when recovering an expired claim) until PostgreSQL
+claimed it, before payload reads and the HTTP request. Recipient
 time is in `omnara_http_client_request_duration_seconds{host="event_webhook"}`,
 so the two separate platform queueing from slow receivers.
 The `event_webhook.delivery_attempt` wide event also includes

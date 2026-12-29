@@ -133,7 +133,7 @@ func (s *Sender) listenForWakeups(ctx context.Context, notify func()) {
 }
 
 func (s *Sender) deliver(ctx context.Context, delivery executionstore.EventWebhookDelivery) {
-	s.recorder.RecordQueueWait(delivery.NextAttemptAt, delivery.AttemptCount)
+	s.recorder.RecordQueueWait(delivery.QueueWait, delivery.AttemptCount)
 	ctx, event := logent.EventWebhookDeliveryAttempt(logpkg.WithLogger(ctx, s.log), delivery)
 	defer event.Done(ctx)
 	attemptCtx, cancel := context.WithTimeout(ctx, attemptTimeout)

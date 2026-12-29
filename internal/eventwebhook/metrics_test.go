@@ -142,10 +142,10 @@ func TestSenderRecordsQueueWaitSeparatelyFromHTTPTime(t *testing.T) {
 		}, metrics.NewHTTPClientRecorder(set, metrics.SubsystemHTTPClient),
 			metrics.WithHTTPClientHostLabel("event_webhook"), metrics.WithHTTPClientPathLabel("/*"))
 		delivery.CreatedAt = time.Now().Add(-time.Minute)
-		delivery.NextAttemptAt = time.Now().Add(-250 * time.Millisecond)
+		delivery.QueueWait = 250 * time.Millisecond
 		store.pending <- delivery
 		retry := delivery
-		retry.ID, retry.AttemptCount, retry.NextAttemptAt = uuid.New(), 2, time.Now().Add(-4*time.Second)
+		retry.ID, retry.AttemptCount, retry.QueueWait = uuid.New(), 2, 4*time.Second
 		store.pending <- retry
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan struct{})

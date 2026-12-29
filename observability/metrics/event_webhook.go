@@ -35,8 +35,8 @@ func NewEventWebhookRecorder(set *Set) *EventWebhookRecorder {
 		}, []string{"attempt"}),
 		queueWait: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Namespace: set.Namespace(), Subsystem: "event_webhook", Name: "queue_wait_seconds",
-			Help: "Time from when a delivery became due until a worker started it, before payload reads and the " +
-				"HTTP request; retries are measured from their scheduled time.",
+			Help: "Time from when a delivery became due until PostgreSQL claimed it, before payload reads and the " +
+				"HTTP request; retries are measured from their scheduled time or expired claim time.",
 			Buckets: []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 5, 10, 30, 60},
 		}, []string{"attempt"}),
 	}
@@ -81,9 +81,9 @@ func (m *EventWebhookRecorder) RecordAcknowledged(createdAt time.Time, attempt i
 	}
 }
 
-func (m *EventWebhookRecorder) RecordQueueWait(dueAt time.Time, attempt int32) {
-	if m != nil && !dueAt.IsZero() {
-		m.queueWait.WithLabelValues(attemptLabel(attempt)).Observe(math.Max(time.Since(dueAt).Seconds(), 0))
+func (m *EventWebhookRecorder) RecordQueueWait(wait time.Duration, attempt int32) {
+	if m != nil {
+		m.queueWait.WithLabelValues(attemptLabel(attempt)).Observe(math.Max(wait.Seconds(), 0))
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -119,9 +120,15 @@ func TestEventWebhookWakeupReachesEveryWorkerAfterCommit(t *testing.T) {
 	}
 
 	stopped := workers[0]
-	sub, err := bus.SubscribeEventWebhookWakeups(ctx, func(context.Context) { t.Error("handler ran after unsubscribe") })
+	var unsubscribed atomic.Bool
+	sub, err := bus.SubscribeEventWebhookWakeups(ctx, func(context.Context) {
+		if unsubscribed.Load() {
+			t.Error("handler ran after unsubscribe")
+		}
+	})
 	require.NoError(t, err)
 	require.NoError(t, sub.Unsubscribe())
+	unsubscribed.Store(true)
 	require.NoError(t, bus.PublishEventWebhookWakeup(ctx), "publish event webhook wakeup")
 	select {
 	case <-stopped:

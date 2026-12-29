@@ -415,11 +415,16 @@ func TestEventWebhookClaimsRecoverAndExpire(t *testing.T) {
 	require.Equal(t, "ready", *first.ToolState)
 	require.Equal(t, &interaction, first.InteractionUpdate)
 	require.Equal(t, int32(1), first.AttemptCount)
+	require.GreaterOrEqual(t, first.QueueWait, time.Duration(0))
+	require.Less(t, first.QueueWait, 10*time.Second)
 	_, err = fixture.Store.Execution().ClaimEventWebhookDelivery(ctx, 128)
 	require.ErrorIs(t, err, storeerr.ErrNotFound)
 	_, err = fixture.Store.pool.Exec(
 		ctx,
-		"UPDATE event_webhook_deliveries SET claim_expires_at = statement_timestamp() - interval '1 second' WHERE id = $1",
+		`UPDATE event_webhook_deliveries
+		 SET next_attempt_at = statement_timestamp() - interval '1 minute',
+		     claim_expires_at = statement_timestamp() - interval '1 second'
+		 WHERE id = $1`,
 		first.ID,
 	)
 	require.NoError(t, err)
@@ -428,6 +433,8 @@ func TestEventWebhookClaimsRecoverAndExpire(t *testing.T) {
 	require.Equal(t, first.ID, second.ID)
 	require.NotEqual(t, first.ClaimToken, second.ClaimToken)
 	require.Equal(t, int32(2), second.AttemptCount)
+	require.GreaterOrEqual(t, second.QueueWait, 500*time.Millisecond)
+	require.Less(t, second.QueueWait, 10*time.Second)
 	require.NoError(t, fixture.Store.Execution().CompleteEventWebhookDelivery(ctx, first.ID, first.ClaimToken))
 	_, err = fixture.Store.Execution().RetryEventWebhookDelivery(ctx, first.ID, first.ClaimToken, time.Minute)
 	require.ErrorIs(t, err, storeerr.ErrNotFound)
@@ -451,6 +458,8 @@ func TestEventWebhookClaimsRecoverAndExpire(t *testing.T) {
 	require.Equal(t, first.ID, third.ID)
 	require.Equal(t, first.InteractionUpdate, third.InteractionUpdate)
 	require.Equal(t, int32(3), third.AttemptCount)
+	require.GreaterOrEqual(t, third.QueueWait, 500*time.Millisecond)
+	require.Less(t, third.QueueWait, 10*time.Second)
 	_, err = fixture.Store.pool.Exec(ctx,
 		"UPDATE event_webhook_deliveries SET created_at = statement_timestamp() - interval '9 minutes 30 seconds' WHERE id = $1",
 		third.ID,

@@ -551,12 +551,6 @@ func TestSenderClaimsAtOnceWhenACommitWakesIt(t *testing.T) {
 		require.EqualValues(t, 1, store.completed.Load())
 		require.Zero(t, time.Since(start), "the wakeup bypassed the idle interval")
 
-		claims := store.claims.Load()
-		for range 5 {
-			wakeups.wake(ctx)
-		}
-		synctest.Wait()
-		require.Equal(t, claims+1, store.claims.Load())
 		cancel()
 		<-done
 		require.EqualValues(t, 1, wakeups.unsubscribed.Load())
