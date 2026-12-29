@@ -95,3 +95,21 @@ it('requires a value after the kind in the Braintrust parent header', () => {
   expect(braintrustParentError('braintrust', [])).toBeUndefined()
   expect(braintrustParentError('otel', rows('project_id:'))).toBeUndefined()
 })
+
+it('presets the traceroot endpoint with a bearer API key over protobuf', () => {
+  const traceroot = applyVariantSwitch({
+    nextVariant: 'traceroot',
+    endpoint: '',
+    encoding: 'json',
+    authKind: 'none',
+    authHeaderName: '',
+    authUsername: '',
+    credentialSecretId: '',
+    headerRows: [],
+    secretHeaderRows: [],
+  })
+  expect(traceroot.endpoint).toBe('https://app.traceroot.ai/api/v1/public/traces')
+  expect(traceroot.encoding).toBe('protobuf')
+  expect(traceroot.authKind).toBe('bearer_token')
+  expect(traceroot.headerRows).toEqual([])
+})

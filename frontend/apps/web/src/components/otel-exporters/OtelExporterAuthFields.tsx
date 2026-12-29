@@ -17,6 +17,11 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 
+const secretPlaceholders: Partial<Record<OtelTraceVariant, string>> = {
+  langsmith: 'lsv2_…',
+  traceroot: 'tr-…',
+}
+
 function credentialCopy(variant: OtelTraceVariant, authKind: OtelExporterAuthKind) {
   const label = otelVariantLabels[variant]
   if (authKind === 'basic') {
@@ -34,7 +39,7 @@ function credentialCopy(variant: OtelTraceVariant, authKind: OtelExporterAuthKin
     usernameLabel: '',
     usernamePlaceholder: '',
     secretLabel: authKind === 'bearer_token' ? 'Bearer token' : 'API key',
-    secretPlaceholder: variant === 'langsmith' ? 'lsv2_…' : 'sk-…',
+    secretPlaceholder: secretPlaceholders[variant] ?? 'sk-…',
     defaultSecretName: `${variant}-api-key`,
     emptyDescription: `No secrets yet — use New secret to store your ${label} credential.`,
   }

@@ -6,12 +6,19 @@ import {
   textRowsFromRecord,
 } from '@/components/key-value/keyValueRows'
 
-export const variants: OtelTraceVariant[] = ['otel', 'langfuse', 'braintrust', 'langsmith']
+export const variants: OtelTraceVariant[] = [
+  'otel',
+  'langfuse',
+  'braintrust',
+  'langsmith',
+  'traceroot',
+]
 export const otelVariantLabels: Record<OtelTraceVariant, string> = {
   otel: 'OpenTelemetry',
   langfuse: 'Langfuse',
   braintrust: 'Braintrust',
   langsmith: 'LangSmith',
+  traceroot: 'traceroot',
 }
 
 export const otelEncodingLabels: Record<OtelExporterEncoding, string> = {
@@ -39,6 +46,7 @@ export const variantEncodings: Record<OtelTraceVariant, OtelExporterEncoding[]> 
   langfuse: ['protobuf', 'json'],
   braintrust: ['protobuf'],
   langsmith: ['protobuf'],
+  traceroot: ['protobuf'],
 }
 
 /** The hosted traces endpoint of each backend, filled in when its variant is picked. */
@@ -47,6 +55,7 @@ export const variantEndpoints: Record<OtelTraceVariant, string> = {
   langfuse: 'https://cloud.langfuse.com/api/public/otel/v1/traces',
   braintrust: 'https://api.braintrust.dev/otel/v1/traces',
   langsmith: 'https://api.smith.langchain.com/otel/v1/traces',
+  traceroot: 'https://app.traceroot.ai/api/v1/public/traces',
 }
 
 interface VariantPreset {
@@ -72,6 +81,7 @@ const variantPresets: Record<OtelTraceVariant, VariantPreset> = {
     authHeaderName: 'x-api-key',
     textHeaders: {},
   },
+  traceroot: { authKind: 'bearer_token', authHeaderName: '', textHeaders: {} },
 }
 
 /**
