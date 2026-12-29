@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/omnara-ai/omnara/internal/machinedaemon/localstore"
 	"github.com/omnara-ai/omnara/internal/processaction"
@@ -617,16 +618,21 @@ func readProcessOutputWindow(
 	if err != nil {
 		return outputWindow{}, err
 	}
+	head = trimSplitCharacter(head)
 	tailStart := endOffset - int64(maxBytes-headBytes)
 	tail, err := readProcessOutputBytes(file, baseOffset, tailStart, endOffset-tailStart)
 	if err != nil {
 		return outputWindow{}, err
 	}
+	for i := 1; i < utf8.UTFMax && len(tail) > 1 && !utf8.RuneStart(tail[0]); i++ {
+		tail = tail[1:]
+		tailStart++
+	}
 	return outputWindow{
 		Output:    processOutputText(head),
 		Tail:      processOutputText(tail),
 		Start:     start,
-		HeadEnd:   start + int64(headBytes),
+		HeadEnd:   start + int64(len(head)),
 		TailStart: tailStart,
 		Next:      endOffset,
 		Truncated: cursor < baseOffset,
@@ -700,13 +706,29 @@ func readProcessOutputRange(
 			return "", 0, 0, false, io.ErrUnexpectedEOF
 		}
 	}
-	next := start + readLength
+	if readLength < available {
+		data = trimSplitCharacter(data)
+	}
+	next := start + int64(len(data))
 	truncated = truncated || next < endOffset
 	return processOutputText(data),
 		start,
 		next,
 		truncated,
 		nil
+}
+
+// trimSplitCharacter drops a UTF-8 character cut off at the end of data so the next read returns it whole.
+func trimSplitCharacter(data []byte) []byte {
+	for i := len(data) - 1; i > 0 && i > len(data)-utf8.UTFMax; i-- {
+		if utf8.RuneStart(data[i]) {
+			if !utf8.FullRune(data[i:]) {
+				return data[:i]
+			}
+			break
+		}
+	}
+	return data
 }
 
 func processOutputText(data []byte) string {
