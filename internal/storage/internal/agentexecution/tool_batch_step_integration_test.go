@@ -126,3 +126,36 @@ func TestToolCompletionReplayKeepsNewerClaim(t *testing.T) {
 	require.ErrorIs(t, err, storeerr.ErrIdempotencyConflict)
 	require.NoError(t, u.Rollback(t.Context()))
 }
+
+func TestAcceptOutputPublishesRunnableToolsWithInterveningInputs(t *testing.T) {
+	ctx := t.Context()
+	f, agent := stepFixture(t)
+	u, _, work, prepared := claimPreparedStep(t, f)
+	require.NoError(t, u.Commit(ctx, "start model"))
+	u, h := f.handle(t, agent)
+	receiveCommand(t, h, "queued", "queued while streaming")
+	receiveCommand(t, h, "steering", "steer while streaming")
+	require.NoError(t, u.Commit(ctx, "inputs arrived"))
+	u, h = f.handle(t, agent)
+	output, err := h.AcceptOutput(ctx, stepToolOutput(prepared, work.RuntimeID, 2))
+	require.NoError(t, err)
+	require.NoError(t, u.Commit(ctx, "publish model output"))
+
+	tx, err := f.pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	diff, err := agentexecution.CompareExecutionHead(ctx, tx, agentexecution.AgentRoute{
+		AgentID: agent, ProjectID: f.project, RootAgentID: agent,
+	})
+	require.NoError(t, err)
+	require.Empty(t, diff)
+	require.NoError(t, tx.Rollback(ctx))
+
+	u, h = f.handle(t, agent)
+	next := assertCommandState(t, u, h)
+	require.Equal(t, agentexecution.WorkTool, next.Selection.Work)
+	require.Equal(t, output.ID, next.Selection.Tool.OutputID)
+	require.True(t, next.View.Inputs.Queued)
+	require.True(t, next.View.Inputs.Steering)
+	require.NoError(t, u.Rollback(ctx))
+}

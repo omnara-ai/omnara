@@ -122,15 +122,15 @@ subagents:
 			modelStatements := trace.Statements.Load()
 			modelTrips := trace.RoundTrips.Load()
 			if merged {
-				require.LessOrEqual(t, modelTrips, int64(27))
+				require.LessOrEqual(t, modelTrips, int64(26))
 				require.EqualValues(t, 0, trace.ExecutionBase.Load())
-				require.EqualValues(t, 2, trace.ExecutionFacts.Load())
+				require.EqualValues(t, 1, trace.ExecutionFacts.Load())
 				require.Zero(t, trace.ExecutionContexts.Load())
 			}
 			t.Logf("model trips=%d base=%d facts=%d contexts=%d",
 				trace.RoundTrips.Load(), trace.ExecutionBase.Load(), trace.ExecutionFacts.Load(), trace.ExecutionContexts.Load())
 			if merged {
-				require.LessOrEqual(t, modelStatements, int64(34), "merged model statement count")
+				require.LessOrEqual(t, modelStatements, int64(33), "merged model statement count")
 			}
 			t.Logf("%s: %d statements for one model step", name, modelStatements)
 			toolClaimInput := kernelTestClaimInput(f.Now)
@@ -145,7 +145,7 @@ subagents:
 			}
 			if merged {
 				require.EqualValues(t, 0, trace.ExecutionBase.Load(), "tool claim base loads")
-				require.EqualValues(t, 3, trace.ExecutionFacts.Load(), "tool claim fact loads")
+				require.EqualValues(t, 2, trace.ExecutionFacts.Load(), "tool claim fact loads")
 				require.EqualValues(t, 1, trace.ExecutionContexts.Load(), "tool claim context loads")
 			}
 			tool := ToolWorkExecution{
@@ -182,12 +182,12 @@ subagents:
 				require.LessOrEqual(t, toolStatements, int64(17), "tools and next model preparation")
 				require.LessOrEqual(t, trace.RoundTrips.Load()-modelTrips, int64(12))
 				require.EqualValues(t, 0, trace.ExecutionBase.Load())
-				require.EqualValues(t, 3, trace.ExecutionFacts.Load())
+				require.EqualValues(t, 2, trace.ExecutionFacts.Load())
 				require.EqualValues(t, 1, trace.ExecutionContexts.Load())
 			} else if merged {
 				require.LessOrEqual(t, trace.RoundTrips.Load()-modelTrips, int64(31))
 				require.EqualValues(t, 1, trace.ExecutionBase.Load())
-				require.EqualValues(t, 4, trace.ExecutionFacts.Load())
+				require.EqualValues(t, 3, trace.ExecutionFacts.Load())
 				require.EqualValues(t, 1, trace.ExecutionContexts.Load())
 			}
 			t.Logf("%s: %d statements for list_agents step", name, toolStatements)

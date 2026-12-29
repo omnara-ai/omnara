@@ -179,15 +179,33 @@ func (h *Handle) AcceptOutput(ctx context.Context, input AcceptOutputInput) (Acc
 			return AcceptedOutput{}, storeerr.ErrStateTransitionConflict
 		}
 		evidence, proposals := input.prepared.evidence, input.prepared.proposals
-		m.knownContexts = []executiondb.LoadExecutionContextsRow{{
-			ID: source.ID, AgentID: source.AgentID, TurnID: source.TurnID,
-			OperationKind: source.OperationKind, AttemptNumber: source.AttemptNumber,
-			InputEventSequence:     source.InputEventSequence,
-			SourceEventSequenceEnd: source.SourceEventSequenceEnd, State: source.State, RecoveryKind: source.RecoveryKind,
-			RetryAt: source.RetryAt, OpeningInputIds: source.OpeningInputIds, OpeningEventSequence: source.OpeningEventSequence}}
-		snapshot, err := h.LoadExecution(ctx)
-		if err != nil {
-			return AcceptedOutput{}, err
+		pipelined := true
+		for _, call := range proposals {
+			if call.Error != "" {
+				pipelined = false
+			}
+		}
+		var parentEffect string
+		if h.route.AgentID != h.route.RootAgentID {
+			parentEffect = ParentEffectKind(input.Response)
+		}
+		released := pipelined && input.FinishClaim && parentEffect == ""
+		// For a fresh batch, SelectNext always chooses the new runnable
+		// tools before inputs or model work. A previous batch still needs
+		// its result watermark checked against this attempt.
+		publishTools := released && len(proposals) > 0 && m.canPublishNewTools(source)
+		var snapshot ExecutionSnapshot
+		if !publishTools {
+			m.knownContexts = []executiondb.LoadExecutionContextsRow{{
+				ID: source.ID, AgentID: source.AgentID, TurnID: source.TurnID,
+				OperationKind: source.OperationKind, AttemptNumber: source.AttemptNumber,
+				InputEventSequence:     source.InputEventSequence,
+				SourceEventSequenceEnd: source.SourceEventSequenceEnd, State: source.State, RecoveryKind: source.RecoveryKind,
+				RetryAt: source.RetryAt, OpeningInputIds: source.OpeningInputIds, OpeningEventSequence: source.OpeningEventSequence}}
+			snapshot, err = h.LoadExecution(ctx)
+			if err != nil {
+				return AcceptedOutput{}, err
+			}
 		}
 		var replay *json.RawMessage
 		if len(input.Response.ProviderReplay) > 0 {
@@ -231,17 +249,6 @@ func (h *Handle) AcceptOutput(ctx context.Context, input AcceptOutputInput) (Acc
 		h.queueResultEvent(ctx, &batch, &result.Event, input.prepared.content,
 			executiondb.QueueExecutionEventParams{Kind: "model_output", OutputID: &outputID})
 		h.queueTurnAdvance(ctx, &batch, result.Event, len(proposals) == 0)
-		pipelined := true
-		for _, call := range proposals {
-			if call.Error != "" {
-				pipelined = false
-			}
-		}
-		var parentEffect string
-		if h.route.AgentID != h.route.RootAgentID {
-			parentEffect = ParentEffectKind(input.Response)
-		}
-		released := pipelined && input.FinishClaim && parentEffect == ""
 		if pipelined {
 			if err = h.queueOutputSuccess(ctx, &batch, source, evidence); err != nil {
 				return AcceptedOutput{}, err
@@ -254,6 +261,16 @@ func (h *Handle) AcceptOutput(ctx context.Context, input AcceptOutputInput) (Acc
 		}
 		if err = batch.read(ctx); err != nil {
 			return AcceptedOutput{}, err
+		}
+		if publishTools {
+			if result.Event.Sequence <= source.InputEventSequence {
+				return AcceptedOutput{}, ErrInvalidState
+			}
+			m.head.PendingToolOutputID = outputID
+			m.head.IncompleteTools = true
+			m.head.LogicalReadyAt = &result.Event.Time
+			m.dirty = true
+			return result, nil
 		}
 		if pipelined {
 			m.changed()
@@ -310,6 +327,14 @@ func (h *Handle) AcceptOutput(ctx context.Context, input AcceptOutputInput) (Acc
 		}
 		return result, nil
 	})
+}
+
+func (m *executionMutation) canPublishNewTools(source executiondb.ReadExecutionAttemptRow) bool {
+	head := m.head
+	return !m.dirty && m.loaded == nil && head.CurrentTurnID == source.TurnID &&
+		head.NormalContextID == source.ID && head.CompactionContextID == uuid.Nil &&
+		head.MaxNormalInputSequence == source.InputEventSequence && head.StopSequence <= source.InputEventSequence &&
+		!head.IncompleteTools && head.PendingToolOutputID == uuid.Nil && head.PendingOutputLimitID == uuid.Nil
 }
 
 func (h *Handle) replayOutput(ctx context.Context, contextID uuid.UUID, tools []ToolProposal) (AcceptedOutput, error) {
