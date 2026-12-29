@@ -14,6 +14,8 @@ on:
 permissions:
   contents: read
 
+cache-mode: none
+
 concurrency:
   group: omnarad-release
   cancel-in-progress: false
@@ -22,23 +24,27 @@ concurrency:
 jobs:
   metadata:
     name: Validate release
-    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
+    if: >-
+      (github.event_name == 'push' && !github.event.deleted) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
       version: ${{ steps.release.outputs.version }}
-      release_sha: ${{ steps.release.outputs.release_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify release commit belongs to main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache: false
 
-      - name: Validate source and version
+      - name: Validate release version
         id: release
         env:
           INPUT_VERSION: ${{ inputs.version }}
@@ -74,7 +80,6 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache: false
 
       - name: Build and verify
         env:
@@ -146,7 +151,6 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache: false
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -197,7 +201,6 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache: false
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -216,7 +219,6 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_SHA: ${{ needs.metadata.outputs.release_sha }}
           VERSION: ${{ needs.metadata.outputs.version }}
         run: |
           set -euo pipefail
@@ -235,7 +237,7 @@ jobs:
               sort_by(.version) | last.tag // empty
             ')
           {
-            echo "Canonical omnarad $VERSION binaries built from $RELEASE_SHA. macOS binaries require macOS 13 or later."
+            echo "Canonical omnarad $VERSION binaries built from $GITHUB_SHA. macOS binaries require macOS 13 or later."
             echo
             gh api "repos/$GH_REPO/releases/generate-notes" -f tag_name="$GITHUB_REF_NAME" ${prev_tag:+-f previous_tag_name="$prev_tag"} --jq .body
           } > "$RUNNER_TEMP/release-notes.md"
@@ -270,7 +272,6 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache: false
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -281,7 +282,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           OMNARAD_VERSION: ${{ needs.metadata.outputs.version }}
-          RELEASE_SHA: ${{ needs.metadata.outputs.release_sha }}
         run: |
           go run ./tools/omnarad-release promote --dir release
           gh release edit "$GITHUB_REF_NAME" --latest
