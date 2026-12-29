@@ -186,18 +186,14 @@ func (h *Handle) PublishCheckpoint(
 			return PublishedCheckpoint{}, err
 		}
 		q := executiondb.New()
-		prepared, err := q.PrepareCheckpointPublication(
+		source, err := q.ReadExecutionAttempt(
 			ctx,
 			h.unit.DB(),
-			executiondb.PrepareCheckpointPublicationParams{
-				AgentID: h.route.AgentID, ProjectID: h.route.ProjectID, ID: input.ContextID,
-				StopSequence: m.head.StopSequence,
-			},
+			executiondb.ReadExecutionAttemptParams{AgentID: h.route.AgentID, ID: input.ContextID},
 		)
 		if err != nil {
 			return PublishedCheckpoint{}, err
 		}
-		source := checkpointSource(prepared)
 		if source.OperationKind != "compaction" || source.SourceEventSequenceEnd == nil {
 			return PublishedCheckpoint{}, storeerr.ErrStateTransitionConflict
 		}
@@ -222,14 +218,20 @@ func (h *Handle) PublishCheckpoint(
 		if source.RuntimeLockID != input.RuntimeLockID {
 			return PublishedCheckpoint{}, storeerr.ErrRuntimeLockInactive
 		}
-		if end <= prepared.Covered {
+		reads := newPipeline(h.unit.DB())
+		boundary := queueRow(reads, q.ValidateExecutionCheckpoint(ctx, reads,
+			[]executiondb.ValidateExecutionCheckpointParams{{
+				AgentID: h.route.AgentID, Watermark: source.InputEventSequence, EndSequence: end,
+			}}))
+		opening := h.queueOpening(ctx, reads, source.TurnID, nil, m.head.StopSequence)
+		if err = reads.send(ctx); err != nil {
+			return PublishedCheckpoint{}, err
+		}
+		if end <= boundary.Covered {
 			return PublishedCheckpoint{}, storeerr.ErrStateTransitionConflict
 		}
-		if prepared.Events != end-prepared.Covered || prepared.OpenAuthorities {
+		if boundary.Events != end-boundary.Covered || boundary.OpenAuthorities {
 			return PublishedCheckpoint{}, storeerr.ErrCheckpointBoundaryUnsafe
-		}
-		if !prepared.Active {
-			return PublishedCheckpoint{}, pgx.ErrNoRows
 		}
 		finish, pending, err := h.finishParams(ctx, source, ContextSucceeded, failure, input.Evidence)
 		if err != nil {
@@ -248,8 +250,8 @@ func (h *Handle) PublishCheckpoint(
 				SourceEnd:       end,
 				ContextID:       source.ID,
 				Summary:         input.Summary,
-				OpeningIds:      prepared.OpeningIds,
-				OpeningSequence: optionalSequence(prepared.OpeningSequence)}}))
+				OpeningIds:      opening.InputIDs,
+				OpeningSequence: optionalSequence(opening.EventSequence)}}))
 		event := h.queueEvent(ctx, writes, source.TurnID, "context_checkpoint", uuid.Nil, uuid.Nil, checkpointID, false)
 		h.queueAdvanceTurn(ctx, writes, *event, false)
 		h.queueFinish(ctx, writes, m, finish)
@@ -264,25 +266,6 @@ func (h *Handle) PublishCheckpoint(
 		return PublishedCheckpoint{ID: checkpoint.ID, Event: *event, Created: true,
 			SourceEnd: end, CreatedAt: checkpoint.CreatedAt}, nil
 	})
-}
-
-func checkpointSource(row executiondb.PrepareCheckpointPublicationRow) executiondb.ReadExecutionAttemptRow {
-	return executiondb.ReadExecutionAttemptRow{
-		ID: row.ID, AgentID: row.AgentID, TurnID: row.TurnID, OperationKind: row.OperationKind,
-		AttemptNumber: row.AttemptNumber, InputEventSequence: row.InputEventSequence,
-		SourceEventSequenceEnd: row.SourceEventSequenceEnd, State: row.State, RecoveryKind: row.RecoveryKind,
-		RetryAt: row.RetryAt, OpeningInputIds: row.OpeningInputIds, OpeningEventSequence: row.OpeningEventSequence,
-		RuntimeLockID: row.RuntimeLockID, AgentConfigID: row.AgentConfigID,
-		ConfiguredModelRevisionID: row.ConfiguredModelRevisionID, ApiFormat: row.ApiFormat,
-		ApiVariant: row.ApiVariant, ProviderRequestID: row.ProviderRequestID,
-		ProviderResponseID: row.ProviderResponseID, ErrorKind: row.ErrorKind, ErrorCode: row.ErrorCode,
-		ErrorMessage: row.ErrorMessage, ErrorDetails: row.ErrorDetails, InputTokensTotal: row.InputTokensTotal,
-		UncachedInputTokens: row.UncachedInputTokens, CacheReadInputTokens: row.CacheReadInputTokens,
-		CacheWriteInputTokens: row.CacheWriteInputTokens, OutputTokensTotal: row.OutputTokensTotal,
-		ReasoningOutputTokens: row.ReasoningOutputTokens, ProviderReportedCostUsd: row.ProviderReportedCostUsd,
-		ProviderMetadata: row.ProviderMetadata, ProviderModelSlug: row.ProviderModelSlug, Pricing: row.Pricing,
-		InputFingerprint: row.InputFingerprint, CreatedAt: row.CreatedAt,
-	}
 }
 
 func compactionSourceProjectionAdvances(source executiondb.ReadExecutionAttemptRow, input BeginCompactionInput) bool {

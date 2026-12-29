@@ -4,3 +4,29 @@
 // source: publication.sql
 
 package executiondb
+
+import (
+	"context"
+
+	"github.com/google/uuid"
+)
+
+const deferExecutionClaim = `-- name: DeferExecutionClaim :execrows
+UPDATE agent_wakeups
+SET ready_at=statement_timestamp()+($1::bigint*interval '1 second'),
+    updated_at=statement_timestamp()
+WHERE agent_id=$2 AND ready_at<=statement_timestamp()
+`
+
+type DeferExecutionClaimParams struct {
+	DelaySeconds int64
+	AgentID      uuid.UUID
+}
+
+func (q *Queries) DeferExecutionClaim(ctx context.Context, db DBTX, arg DeferExecutionClaimParams) (int64, error) {
+	result, err := db.Exec(ctx, deferExecutionClaim, arg.DelaySeconds, arg.AgentID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}

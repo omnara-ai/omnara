@@ -40,7 +40,7 @@ WHERE agent_wakeups.ready_at IS DISTINCT FROM CASE
 RETURNING agent_id
 ) SELECT scope.agent_id FROM scope;
 
--- name: DeferExecutionClaim :batchexec
+-- name: DeferExecutionClaim :execrows
 UPDATE agent_wakeups
 SET ready_at=statement_timestamp()+(sqlc.arg(delay_seconds)::bigint*interval '1 second'),
     updated_at=statement_timestamp()
@@ -55,9 +55,14 @@ WITH deliveries AS MATERIALIZED (
 ), matched AS MATERIALIZED (
     SELECT agent.id AS agent_id, webhook.id, webhook.org_id, d.event_type
     FROM (SELECT DISTINCT agent_id, event_type FROM deliveries) d
-    JOIN agents agent ON agent.id = d.agent_id
-    -- Match once per incoming agent and type. Starting with a sparse webhook
-    -- table can otherwise expand every agent in an unrelated project.
+    -- Look up each incoming agent, then match once per agent and type. A plain
+    -- join can otherwise scan every agent or expand unrelated projects.
+    CROSS JOIN LATERAL (
+        SELECT a.id, a.org_id, a.project_id, a.agent_profile_id
+        FROM agents a
+        WHERE a.id = d.agent_id
+        LIMIT 1
+    ) agent
     CROSS JOIN LATERAL (
         SELECT DISTINCT ON (w.url, w.signing_secret_id) w.id, w.org_id, w.project_id
         FROM event_webhooks w

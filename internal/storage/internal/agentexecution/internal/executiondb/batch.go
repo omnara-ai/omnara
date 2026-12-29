@@ -471,58 +471,6 @@ func (b *CreateExecutionToolProposalBatchResults) Close() error {
 	return b.br.Close()
 }
 
-const deferExecutionClaim = `-- name: DeferExecutionClaim :batchexec
-UPDATE agent_wakeups
-SET ready_at=statement_timestamp()+($1::bigint*interval '1 second'),
-    updated_at=statement_timestamp()
-WHERE agent_id=$2 AND ready_at<=statement_timestamp()
-`
-
-type DeferExecutionClaimBatchResults struct {
-	br     pgx.BatchResults
-	tot    int
-	closed bool
-}
-
-type DeferExecutionClaimParams struct {
-	DelaySeconds int64
-	AgentID      uuid.UUID
-}
-
-func (q *Queries) DeferExecutionClaim(ctx context.Context, db DBTX, arg []DeferExecutionClaimParams) *DeferExecutionClaimBatchResults {
-	batch := &pgx.Batch{}
-	for _, a := range arg {
-		vals := []interface{}{
-			a.DelaySeconds,
-			a.AgentID,
-		}
-		batch.Queue(deferExecutionClaim, vals...)
-	}
-	br := db.SendBatch(ctx, batch)
-	return &DeferExecutionClaimBatchResults{br, len(arg), false}
-}
-
-func (b *DeferExecutionClaimBatchResults) Exec(f func(int, error)) {
-	defer b.br.Close()
-	for t := 0; t < b.tot; t++ {
-		if b.closed {
-			if f != nil {
-				f(t, ErrBatchAlreadyClosed)
-			}
-			continue
-		}
-		_, err := b.br.Exec()
-		if f != nil {
-			f(t, err)
-		}
-	}
-}
-
-func (b *DeferExecutionClaimBatchResults) Close() error {
-	b.closed = true
-	return b.br.Close()
-}
-
 const enqueueMatchingEventWebhooks = `-- name: EnqueueMatchingEventWebhooks :batchexec
 WITH deliveries AS MATERIALIZED (
     SELECT position, (item->>'agent_id')::uuid AS agent_id, item->>'event_type' AS event_type,
@@ -532,9 +480,14 @@ WITH deliveries AS MATERIALIZED (
 ), matched AS MATERIALIZED (
     SELECT agent.id AS agent_id, webhook.id, webhook.org_id, d.event_type
     FROM (SELECT DISTINCT agent_id, event_type FROM deliveries) d
-    JOIN agents agent ON agent.id = d.agent_id
-    -- Match once per incoming agent and type. Starting with a sparse webhook
-    -- table can otherwise expand every agent in an unrelated project.
+    -- Look up each incoming agent, then match once per agent and type. A plain
+    -- join can otherwise scan every agent or expand unrelated projects.
+    CROSS JOIN LATERAL (
+        SELECT a.id, a.org_id, a.project_id, a.agent_profile_id
+        FROM agents a
+        WHERE a.id = d.agent_id
+        LIMIT 1
+    ) agent
     CROSS JOIN LATERAL (
         SELECT DISTINCT ON (w.url, w.signing_secret_id) w.id, w.org_id, w.project_id
         FROM event_webhooks w
@@ -1641,6 +1594,79 @@ func (b *ResolveExecutionInputBatchResults) QueryRow(f func(int, ResolveExecutio
 }
 
 func (b *ResolveExecutionInputBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const validateExecutionCheckpoint = `-- name: ValidateExecutionCheckpoint :batchone
+WITH covered AS MATERIALIZED (
+ SELECT coalesce((SELECT p.summarized_through_event_sequence FROM context_checkpoints p
+  WHERE p.agent_id=$1 AND p.summarized_through_event_sequence<=$3
+  ORDER BY p.summarized_through_event_sequence DESC LIMIT 1),0)::bigint AS sequence
+)
+SELECT v.sequence AS covered,
+ (SELECT count(*) FROM agent_events e WHERE e.agent_id=$1
+  AND e.sequence BETWEEN v.sequence+1 AND $2)::bigint AS events,
+ EXISTS(SELECT 1 FROM agent_events e JOIN tool_calls c ON c.agent_id=e.agent_id AND c.model_output_id=e.model_output_id
+  LEFT JOIN tool_call_results r ON r.agent_id=c.agent_id AND r.tool_call_id=c.id
+  LEFT JOIN agent_events re ON re.agent_id=r.agent_id AND re.tool_call_result_id=r.id
+  WHERE e.agent_id=$1 AND e.event_kind='model_output'
+  AND e.sequence BETWEEN v.sequence+1 AND $2
+  AND (re.id IS NULL OR re.sequence>$2)) AS open_authorities
+FROM covered v
+`
+
+type ValidateExecutionCheckpointBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type ValidateExecutionCheckpointParams struct {
+	AgentID     uuid.UUID
+	EndSequence int64
+	Watermark   int64
+}
+
+type ValidateExecutionCheckpointRow struct {
+	Covered         int64
+	Events          int64
+	OpenAuthorities bool
+}
+
+func (q *Queries) ValidateExecutionCheckpoint(ctx context.Context, db DBTX, arg []ValidateExecutionCheckpointParams) *ValidateExecutionCheckpointBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.AgentID,
+			a.EndSequence,
+			a.Watermark,
+		}
+		batch.Queue(validateExecutionCheckpoint, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &ValidateExecutionCheckpointBatchResults{br, len(arg), false}
+}
+
+func (b *ValidateExecutionCheckpointBatchResults) QueryRow(f func(int, ValidateExecutionCheckpointRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var i ValidateExecutionCheckpointRow
+		if b.closed {
+			if f != nil {
+				f(t, i, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		row := b.br.QueryRow()
+		err := row.Scan(&i.Covered, &i.Events, &i.OpenAuthorities)
+		if f != nil {
+			f(t, i, err)
+		}
+	}
+}
+
+func (b *ValidateExecutionCheckpointBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }

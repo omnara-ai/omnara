@@ -104,10 +104,12 @@ func (s *Store) ClaimNextAgentWork(
 		found bool
 	}
 	var selected agentexecution.AgentRoute
+	var selectedToolOutput uuid.UUID
 	result, err := agentexecution.Retry(ctx,
 		"claim_next_agent_work",
 		func(ctx context.Context) (executionResult, error) {
 			selected = agentexecution.AgentRoute{}
+			selectedToolOutput = uuid.Nil
 			if input.WorkerProcessID == uuid.Nil {
 				return executionResult{ClaimedAgentWork{}, false}, errors.New("worker process id is required")
 			}
@@ -141,40 +143,27 @@ func (s *Store) ClaimNextAgentWork(
 			}
 			claim := shapeClaimedWork(route.ProjectID, route.AgentID, work)
 			claim.LocalLeaseBudgetStartedAt = started
+			if claim.Kind == AgentWorkTool {
+				selectedToolOutput = claim.Tool.ModelOutputID
+				claim.Tool.Prepared, err = prepareToolWorkTx(
+					ctx, dbsqlc.New(unit.DB()), route.ProjectID, route.AgentID, claim.Tool,
+				)
+				if err != nil {
+					return executionResult{ClaimedAgentWork{}, false}, err
+				}
+			}
 			if err = unit.Commit(ctx, "claim agent work"); err != nil {
 				return executionResult{ClaimedAgentWork{}, false}, err
 			}
 			return executionResult{claim, true}, nil
 		})
-	if err == nil && result.work.Kind == AgentWorkTool {
-		claim := result.work
-		claim.Tool.Prepared, err = prepareToolWorkTx(ctx, s.q, claim.ProjectID, claim.AgentID, claim.Tool)
-		if err != nil {
-			var deferDelay time.Duration
-			if ctx.Err() == nil && shouldDeferClaim(err) {
-				deferDelay = executionpolicy.ClaimFailureDelay
-			}
-			releaseCtx, cancelRelease := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			deferred, releaseErr := s.releaseFailedToolClaim(
-				releaseCtx, claim.ProjectID, claim.AgentID, claim.RuntimeLock.ID, claim.Tool.ModelOutputID, deferDelay,
-			)
-			cancelRelease()
-			if releaseErr != nil {
-				return ClaimedAgentWork{}, false, errors.Join(err,
-					fmt.Errorf("release runtime lock after failed tool preparation: %w", releaseErr))
-			}
-			if deferred {
-				return ClaimedAgentWork{}, false, &ClaimDeferredError{
-					ProjectID: claim.ProjectID, AgentID: claim.AgentID, Cause: err,
-				}
-			}
-			return ClaimedAgentWork{}, false, err
-		}
-		result.work = claim
-	}
 	if selected.AgentID != uuid.Nil && ctx.Err() == nil && shouldDeferClaim(err) {
-		if deferErr := s.cell.DeferClaim(ctx, selected.AgentID); deferErr != nil {
+		deferred, deferErr := s.deferFailedClaim(ctx, selected, selectedToolOutput)
+		if deferErr != nil {
 			return ClaimedAgentWork{}, false, errors.Join(err, fmt.Errorf("defer failed claim: %w", deferErr))
+		}
+		if !deferred {
+			return ClaimedAgentWork{}, false, err
 		}
 		return ClaimedAgentWork{}, false, &ClaimDeferredError{
 			ProjectID: selected.ProjectID, AgentID: selected.AgentID, Cause: err,
@@ -186,28 +175,31 @@ func (s *Store) ClaimNextAgentWork(
 	return result.work, result.found, nil
 }
 
-func (s *Store) releaseFailedToolClaim(
-	ctx context.Context,
-	projectID, agentID, runtimeID, toolOutputID uuid.UUID,
-	deferDelay time.Duration,
+func (s *Store) deferFailedClaim(
+	ctx context.Context, route agentexecution.AgentRoute, toolOutputID uuid.UUID,
 ) (bool, error) {
-	return agentexecution.Retry(ctx, "release_failed_tool_claim", func(ctx context.Context) (bool, error) {
-		unit, h, err := beginExecution(ctx, s, projectID, agentID, false, runtimeID)
-		if errors.Is(err, storeerr.ErrRuntimeLockInactive) {
+	if toolOutputID == uuid.Nil {
+		return true, s.cell.DeferClaim(ctx, route.AgentID)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return agentexecution.Retry(ctx, "defer_tool_claim", func(ctx context.Context) (bool, error) {
+		unit, h, err := beginExecution(ctx, s, route.ProjectID, route.AgentID, false, uuid.Nil)
+		if errors.Is(err, storeerr.ErrNotFound) {
 			return false, nil
 		}
 		if err != nil {
 			return false, err
 		}
 		defer func() { _ = unit.Rollback(ctx) }()
-		deferred, err := h.ReleaseAndDeferTool(ctx, runtimeID, toolOutputID, deferDelay)
-		if err != nil {
+		deferred, err := h.DeferToolClaim(ctx, toolOutputID)
+		if err != nil || !deferred {
 			return false, err
 		}
-		if err := unit.Commit(ctx, "release failed tool claim"); err != nil {
+		if err := unit.Commit(ctx, "defer tool claim"); err != nil {
 			return false, err
 		}
-		return deferred, nil
+		return true, nil
 	})
 }
 

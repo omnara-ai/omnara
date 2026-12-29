@@ -3,7 +3,6 @@ package agentexecution
 import (
 	"context"
 	"fmt"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -17,7 +16,6 @@ type executionMutation struct {
 	insertHead       bool
 	dirty            bool
 	selectionChanged bool
-	deferWakeup      time.Duration
 	loaded           *ExecutionSnapshot
 }
 
@@ -91,15 +89,8 @@ func (u *Unit) queuePublication(ctx context.Context, writes *pipeline) error {
 		h.mutation.head = snapshot.Head
 	}
 	params := make([]executiondb.PublishExecutionParams, len(handles))
-	var deferrals []executiondb.DeferExecutionClaimParams
 	for i, h := range handles {
 		params[i] = h.mutation.publicationParams(h.route)
-		if h.mutation.deferWakeup > 0 {
-			deferrals = append(deferrals, executiondb.DeferExecutionClaimParams{
-				AgentID:      h.route.AgentID,
-				DelaySeconds: int64(h.mutation.deferWakeup / time.Second),
-			})
-		}
 	}
 	queueRows(writes, executiondb.New().PublishExecution(ctx, writes, params), func(i int, agentID uuid.UUID) error {
 		if agentID != handles[i].route.AgentID {
@@ -107,9 +98,6 @@ func (u *Unit) queuePublication(ctx context.Context, writes *pipeline) error {
 		}
 		return nil
 	})
-	if len(deferrals) > 0 {
-		queueExec(writes, executiondb.New().DeferExecutionClaim(ctx, writes, deferrals), "defer execution claim")
-	}
 	return nil
 }
 

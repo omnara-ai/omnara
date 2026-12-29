@@ -425,14 +425,17 @@ func TestDBRecorderBatchTracer(t *testing.T) {
 	assertJSONNumber(t, record, "db.queries.count", 3)
 	assertJSONNumber(t, record, "db.queries.error_count", 2)
 	assertJSONNumber(t, record, "db.queries.duration_ms_sum", 25)
+	assertJSONNumber(t, record, "db.queries.duration_ms_max", 20)
+	require.Equal(t, "batch(AppendExecutionEvent,ResolveExecutionInput)", record["db.queries.slowest.name"])
 	queries := decodeTraceDetails(t, record, "db.queries.details", 3)
 	require.Equal(t, "AppendExecutionEvent", queries[0]["name"])
-	assertJSONNumber(t, queries[0], "duration_ms", 12)
+	assertJSONNumber(t, queries[0], "batch_duration_ms", 20)
+	require.NotContains(t, queries[0], "duration_ms")
 	require.Equal(t, "ResolveExecutionInput", queries[1]["name"])
-	assertJSONNumber(t, queries[1], "duration_ms", 8)
+	assertJSONNumber(t, queries[1], "batch_duration_ms", 20)
 	require.Equal(t, "23514", queries[1]["sqlstate"])
 	require.Equal(t, "PublishExecution", queries[2]["name"])
-	assertJSONNumber(t, queries[2], "duration_ms", 5)
+	assertJSONNumber(t, queries[2], "batch_duration_ms", 5)
 	require.Equal(t, "context_canceled", queries[2]["error_kind"])
 
 	req := httptest.NewRequest(http.MethodGet, ScrapePath, nil)
@@ -444,7 +447,10 @@ func TestDBRecorderBatchTracer(t *testing.T) {
 		`omnara_db_queries_total{error_kind="none",error_severity="none",query_name="AppendExecutionEvent",result="success"} 1`,
 		`omnara_db_queries_total{error_kind="postgres",error_severity="error",query_name="ResolveExecutionInput",result="error"} 1`,
 		`omnara_db_queries_total{error_kind="context_canceled",error_severity="none",query_name="PublishExecution",result="error"} 1`,
+		`omnara_db_batch_duration_seconds_count{error_kind="postgres",error_severity="error",result="error"} 1`,
+		`omnara_db_batch_duration_seconds_count{error_kind="context_canceled",error_severity="none",result="error"} 1`,
 	} {
 		requireSample(t, body, want)
 	}
+	require.NotContains(t, body, "omnara_db_query_duration_seconds_count")
 }

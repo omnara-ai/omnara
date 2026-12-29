@@ -172,34 +172,17 @@ func (h *Handle) Release(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
-func (h *Handle) ReleaseAndDeferTool(
-	ctx context.Context, id, toolOutputID uuid.UUID, delay time.Duration,
-) (bool, error) {
-	return executeCommand(ctx, h, func(m *executionMutation) (bool, error) {
-		runtime, err := h.lockRuntime(ctx, id, false)
-		if errors.Is(err, storeerr.ErrRuntimeLockInactive) {
-			return false, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		if err := h.releaseRuntime(ctx, m, runtime, false); err != nil {
-			return false, err
-		}
-		if delay <= 0 || toolOutputID == uuid.Nil {
-			return false, nil
-		}
-		snapshot, err := h.LoadExecution(ctx)
-		if err != nil {
-			return false, err
-		}
-		if snapshot.Selection.Work == WorkTool && snapshot.Selection.Tool != nil &&
-			snapshot.Selection.Tool.OutputID == toolOutputID {
-			m.deferWakeup = delay
-			return true, nil
-		}
+// DeferToolClaim delays the wakeup only while the failed tool batch is still
+// the selected work, so work that arrived after the claim rolled back stays due.
+func (h *Handle) DeferToolClaim(ctx context.Context, toolOutputID uuid.UUID) (bool, error) {
+	snapshot, err := h.LoadExecution(ctx)
+	if err != nil {
+		return false, err
+	}
+	if snapshot.Selection.Tool == nil || snapshot.Selection.Tool.OutputID != toolOutputID {
 		return false, nil
-	})
+	}
+	return deferExecutionClaim(ctx, h.unit.DB(), h.route.AgentID)
 }
 
 func (h *Handle) Reap(ctx context.Context, id uuid.UUID) (bool, error) {

@@ -33,25 +33,32 @@ type ActivatedConfig struct {
 
 func (h *Handle) captureOpening(ctx context.Context, turn uuid.UUID, watermark, stop int64) (Opening, error) {
 	p := newPipeline(h.unit.DB())
-	var rows []executiondb.CaptureExecutionOpeningRow
-	queueLists(p, executiondb.New().CaptureExecutionOpening(ctx, p, []executiondb.CaptureExecutionOpeningParams{{
-		ProjectID: h.route.ProjectID, AgentID: h.route.AgentID, TurnID: turn,
-		Watermark: &watermark, StopSequence: stop}}),
-		func(_ int, got []executiondb.CaptureExecutionOpeningRow) error {
-			rows = got
-			return nil
-		})
+	opening := h.queueOpening(ctx, p, turn, &watermark, stop)
 	if err := p.send(ctx); err != nil {
 		return Opening{}, err
 	}
-	opening := Opening{InputIDs: make([]uuid.UUID, 0, len(rows))}
-	for i, row := range rows {
-		opening.InputIDs = append(opening.InputIDs, row.ID)
-		if i == 0 {
-			opening.EventSequence = row.Sequence
-		}
-	}
-	return opening, nil
+	return *opening, nil
+}
+
+// queueOpening reads the opening at watermark, or at the latest event when watermark is nil.
+func (h *Handle) queueOpening(
+	ctx context.Context, p *pipeline, turn uuid.UUID, watermark *int64, stop int64,
+) *Opening {
+	opening := &Opening{}
+	queueLists(p, executiondb.New().CaptureExecutionOpening(ctx, p, []executiondb.CaptureExecutionOpeningParams{{
+		ProjectID: h.route.ProjectID, AgentID: h.route.AgentID, TurnID: turn,
+		Watermark: watermark, StopSequence: stop}}),
+		func(_ int, rows []executiondb.CaptureExecutionOpeningRow) error {
+			opening.InputIDs = make([]uuid.UUID, 0, len(rows))
+			for i, row := range rows {
+				opening.InputIDs = append(opening.InputIDs, row.ID)
+				if i == 0 {
+					opening.EventSequence = row.Sequence
+				}
+			}
+			return nil
+		})
+	return opening
 }
 
 func (h *Handle) ActivateConfig(ctx context.Context, input ActivateConfigInput) (ActivatedConfig, error) {

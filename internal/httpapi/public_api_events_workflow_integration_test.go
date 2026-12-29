@@ -845,7 +845,7 @@ func TestPublicTurnsEventsAndSSEUseCanonicalEvents(t *testing.T) {
 	responseToolCall := responseToolCalls[0]
 	_, toolCalls, err := store.Execution().RecordToolCallSourceAndCompleteContext(
 		ctx,
-		executionstore.RecordToolCallSourceAndCompleteContextInput{
+		executionstore.RecordModelOutputAndCompleteContextInput{
 			ProjectID:          project.ProjectUUID,
 			AgentID:            agentID,
 			RuntimeLockID:      runtime.ID,

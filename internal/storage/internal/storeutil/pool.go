@@ -185,6 +185,11 @@ func wrapQueryError(ctxErr func() error, sql string, err error) error {
 	if err == nil {
 		return nil
 	}
+	// pgx fails a whole batch when it cannot prepare or encode one statement.
+	var preprocessing pgx.ErrPreprocessingBatch
+	if errors.As(err, &preprocessing) && preprocessing.SQL() != "" {
+		sql = preprocessing.SQL()
+	}
 	err = storeerr.WrapQuery(log.DBQueryName(sql), err)
 	var timeout net.Error
 	var connectErr *pgconn.ConnectError

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,10 +28,11 @@ type dbQueryTrace struct {
 }
 
 type dbBatchTrace struct {
-	firstName string
-	lastAt    time.Time
-	recorded  int
-	failed    bool
+	names   []string
+	start   time.Time
+	queries []log.DBQueryTraceRecord
+	err     error
+	ended   bool
 }
 
 var (
@@ -41,6 +43,7 @@ var (
 type DBRecorder struct {
 	queriesTotal  *prometheus.CounterVec
 	queryDuration *prometheus.HistogramVec
+	batchDuration *prometheus.HistogramVec
 	now           func() time.Time
 }
 
@@ -56,12 +59,19 @@ func NewDBRecorder(set *Set, subsystem string) *DBRecorder {
 			Namespace: set.namespace,
 			Subsystem: subsystem,
 			Name:      "query_duration_seconds",
-			Help:      "Database query duration in seconds.",
+			Help:      "Duration in seconds of database queries sent on their own.",
 			Buckets:   prometheus.DefBuckets,
 		}, []string{"query_name", "result", "error_kind", "error_severity"}),
+		batchDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Namespace: set.namespace,
+			Subsystem: subsystem,
+			Name:      "batch_duration_seconds",
+			Help:      "Duration in seconds of database query batches.",
+			Buckets:   prometheus.DefBuckets,
+		}, []string{"result", "error_kind", "error_severity"}),
 		now: time.Now,
 	}
-	set.MustRegister(m.queriesTotal, m.queryDuration)
+	set.MustRegister(m.queriesTotal, m.queryDuration, m.batchDuration)
 	return m
 }
 
@@ -78,45 +88,55 @@ func (m *DBRecorder) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.Tr
 	if !ok || trace.start.IsZero() {
 		return
 	}
-	m.recordQuery(ctx, trace.queryName, trace.start, m.now().Sub(trace.start), data.CommandTag.RowsAffected(), data.Err)
+	record := m.countQuery(ctx, trace.queryName, trace.start, data.CommandTag.RowsAffected(), data.Err)
+	record.Duration = m.now().Sub(trace.start)
+	log.AttachDBQuery(ctx, record)
+	labels := append([]string{trace.queryName}, dbQueryLabels(data.Err)...)
+	m.queryDuration.WithLabelValues(labels...).Observe(record.Duration.Seconds())
 }
 
 func (m *DBRecorder) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	firstName := "batch"
-	if data.Batch != nil && len(data.Batch.QueuedQueries) > 0 {
-		firstName = log.DBQueryName(data.Batch.QueuedQueries[0].SQL)
+	trace := &dbBatchTrace{start: m.now()}
+	if data.Batch != nil {
+		for _, query := range data.Batch.QueuedQueries {
+			trace.names = append(trace.names, log.DBQueryName(query.SQL))
+		}
 	}
-	return context.WithValue(ctx, dbBatchContextKey{}, &dbBatchTrace{
-		firstName: firstName,
-		lastAt:    m.now(),
-	})
+	return context.WithValue(ctx, dbBatchContextKey{}, trace)
 }
 
 func (m *DBRecorder) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
 	trace, ok := ctx.Value(dbBatchContextKey{}).(*dbBatchTrace)
-	if !ok || trace.lastAt.IsZero() {
+	if !ok {
 		return
 	}
-	now := m.now()
-	m.recordQuery(
-		ctx, log.DBQueryName(data.SQL), trace.lastAt, now.Sub(trace.lastAt), data.CommandTag.RowsAffected(), data.Err,
-	)
-	trace.lastAt = now
-	trace.recorded++
-	if data.Err != nil {
-		trace.failed = true
-	}
+	m.countBatchQuery(ctx, trace, log.DBQueryName(data.SQL), data.CommandTag.RowsAffected(), data.Err)
 }
 
+// TraceBatchEnd times the batch as a whole. Postgres can hold back every result
+// until the batch finishes, so the gaps between results do not time statements.
+// pgx can call it twice for a batch that fails before its first result.
 func (m *DBRecorder) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
 	trace, ok := ctx.Value(dbBatchContextKey{}).(*dbBatchTrace)
-	if !ok || trace.lastAt.IsZero() || data.Err == nil || trace.failed {
+	if !ok || trace.ended {
 		return
 	}
-	trace.failed = true
-	name := batchEndQueryName(trace, data.Err)
-	now := m.now()
-	m.recordQuery(ctx, name, trace.lastAt, now.Sub(trace.lastAt), 0, data.Err)
+	trace.ended = true
+	duration := m.now().Sub(trace.start)
+	if data.Err != nil && trace.err == nil {
+		m.countBatchQuery(ctx, trace, batchEndQueryName(trace, data.Err), 0, data.Err)
+	}
+	log.AttachDBBatch(ctx, log.DBBatchTraceRecord{
+		Name: batchName(trace.names), Duration: duration, Queries: trace.queries,
+	})
+	m.batchDuration.WithLabelValues(dbQueryLabels(trace.err)...).Observe(duration.Seconds())
+}
+
+func (m *DBRecorder) countBatchQuery(ctx context.Context, trace *dbBatchTrace, name string, rows int64, err error) {
+	trace.queries = append(trace.queries, m.countQuery(ctx, name, trace.start, rows, err))
+	if trace.err == nil {
+		trace.err = err
+	}
 }
 
 func batchEndQueryName(trace *dbBatchTrace, err error) string {
@@ -124,16 +144,28 @@ func batchEndQueryName(trace *dbBatchTrace, err error) string {
 	if errors.As(err, &preErr) && preErr.SQL() != "" {
 		return log.DBQueryName(preErr.SQL())
 	}
-	if trace.recorded == 0 {
-		return trace.firstName
+	if len(trace.queries) == 0 && len(trace.names) > 0 {
+		return trace.names[0]
 	}
 	return "batch"
 }
 
-func (m *DBRecorder) recordQuery(
-	ctx context.Context, queryName string, start time.Time, duration time.Duration, rows int64, err error,
-) {
-	result, errorKind, errorSeverity := dbQueryResult(err)
+// batchName lists the distinct statements, so repeats do not multiply names.
+func batchName(names []string) string {
+	var distinct []string
+	for _, name := range names {
+		if !slices.Contains(distinct, name) {
+			distinct = append(distinct, name)
+		}
+	}
+	return "batch(" + strings.Join(distinct, ",") + ")"
+}
+
+func (m *DBRecorder) countQuery(
+	ctx context.Context, queryName string, start time.Time, rows int64, err error,
+) log.DBQueryTraceRecord {
+	labels := dbQueryLabels(err)
+	errorKind, errorSeverity := labels[1], labels[2]
 	var sqlState, cancelSource string
 	if err != nil {
 		var pgErr *pgconn.PgError
@@ -148,20 +180,22 @@ func (m *DBRecorder) recordQuery(
 			}
 		}
 	}
-	log.AttachDBQuery(ctx, log.DBQueryTraceRecord{
+	m.queriesTotal.WithLabelValues(append([]string{queryName}, labels...)...).Inc()
+	return log.DBQueryTraceRecord{
 		Name:          queryName,
 		Start:         start,
-		Duration:      duration,
 		Rows:          rows,
 		ErrorKind:     errorKind,
 		ErrorSeverity: errorSeverity,
 		SQLState:      sqlState,
 		CancelSource:  cancelSource,
 		Failed:        err != nil,
-	})
-	labels := []string{queryName, result, errorKind, errorSeverity}
-	m.queriesTotal.WithLabelValues(labels...).Inc()
-	m.queryDuration.WithLabelValues(labels...).Observe(duration.Seconds())
+	}
+}
+
+func dbQueryLabels(err error) []string {
+	result, errorKind, errorSeverity := dbQueryResult(err)
+	return []string{result, errorKind, errorSeverity}
 }
 
 func dbQueryResult(err error) (result string, errorKind string, errorSeverity string) {

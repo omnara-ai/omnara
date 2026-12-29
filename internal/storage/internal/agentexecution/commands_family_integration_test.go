@@ -253,7 +253,7 @@ func TestSiblingPreparationDoesNotLockParent(t *testing.T) {
 				ToolName: "tool", ToolInput: json.RawMessage(`{}`)}}
 			bindings := []executionstore.ToolCallBindingInput{{ProviderCallID: "call", Type: "built_in"}}
 			_, _, err = store.Execution().RecordToolCallSourceAndCompleteContext(ctx,
-				executionstore.RecordToolCallSourceAndCompleteContextInput{
+				executionstore.RecordModelOutputAndCompleteContextInput{
 					ProjectID: f.project, AgentID: input.AgentID, RuntimeLockID: input.RuntimeLockID,
 					ModelCallContextID: prepared.Claim.Context.ID, ProviderResponse: response, ToolCallBindings: bindings,
 				})

@@ -556,4 +556,27 @@ FROM generate_series(1, 100) n`, testOrgID, testProjectID)
 			}
 		})
 	}
+
+	_, err = tx.Exec(ctx, `
+INSERT INTO agents
+SELECT (jsonb_populate_record(agent, jsonb_build_object(
+    'id', copy.id, 'root_agent_id', copy.id, 'idempotency_key', NULL
+))).*
+FROM agents agent
+CROSS JOIN LATERAL (SELECT uuidv7() AS id FROM generate_series(1, 1000) WHERE agent.id IS NOT NULL) copy
+WHERE agent.id = $1`, f.AgentID)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, "ANALYZE agents")
+	require.NoError(t, err)
+	for mode, raw := range integrationdb.PreparedPlans(t, tx, query, payload) {
+		var scanned bool
+		integrationdb.ReadPlan(t, raw).Walk(func(node integrationdb.PlanNode) {
+			if node.Relation == "agents" {
+				scanned = true
+				require.NotEqual(t, "Seq Scan", node.Type, "%s: %s", mode, raw)
+				require.LessOrEqual(t, (node.Rows+node.Removed)*node.Loops, 1.0, "%s: %s", mode, raw)
+			}
+		})
+		require.True(t, scanned, "%s: %s", mode, raw)
+	}
 }
