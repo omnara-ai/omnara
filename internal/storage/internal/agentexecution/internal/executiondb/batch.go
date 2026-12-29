@@ -382,20 +382,23 @@ func (b *EnqueueMatchingEventWebhooksBatchResults) Close() error {
 }
 
 const enqueueOtelExportDeliveries = `-- name: EnqueueOtelExportDeliveries :batchexec
-INSERT INTO otel_export_deliveries (org_id, exporter_id, agent_id, turn_id)
-SELECT exporter.org_id, exporter.id, turn.agent_id, turn.id
-FROM agent_turns turn
-JOIN agents agent ON agent.id = turn.agent_id
-JOIN projects project ON project.id = agent.project_id
-JOIN orgs org ON org.id = project.org_id
-JOIN otel_exporters exporter ON exporter.org_id = agent.org_id
+WITH destinations AS MATERIALIZED (
+  SELECT exporter.org_id, exporter.id, agent.id AS agent_id, exporter.sample_percent
+  FROM agents agent
+  JOIN otel_exporters exporter ON exporter.org_id = agent.org_id
     AND exporter.project_id = agent.project_id
-WHERE turn.agent_id = $1
-  AND turn.id = ANY($2::uuid[])
-  AND exporter.deleted_at IS NULL
-  AND project.deleted_at IS NULL
-  AND org.deleted_at IS NULL
-  AND otel_trace_sampled(turn.id, exporter.sample_percent)
+  JOIN projects project ON project.id = exporter.project_id
+  JOIN orgs org ON org.id = exporter.org_id
+  WHERE agent.id = $2
+    AND exporter.deleted_at IS NULL
+    AND project.deleted_at IS NULL
+    AND org.deleted_at IS NULL
+)
+INSERT INTO otel_export_deliveries (org_id, exporter_id, agent_id, turn_id)
+SELECT d.org_id, d.id, d.agent_id, turn.id
+FROM destinations d
+CROSS JOIN unnest($1::uuid[]) AS turn(id)
+WHERE otel_trace_sampled(turn.id, d.sample_percent)
 ON CONFLICT (exporter_id, turn_id) DO NOTHING
 `
 
@@ -406,18 +409,18 @@ type EnqueueOtelExportDeliveriesBatchResults struct {
 }
 
 type EnqueueOtelExportDeliveriesParams struct {
-	AgentID uuid.UUID
 	TurnIds []uuid.UUID
+	AgentID uuid.UUID
 }
 
-// Queues turns the execution commands have finished. Each turn finishes once,
-// so exporter matching and sampling are decided here once per turn.
+// The unit already owns the finished turn IDs. Resolve eligible destinations
+// once per agent. The delivery FK enforces (agent_id, turn_id) on insertion.
 func (q *Queries) EnqueueOtelExportDeliveries(ctx context.Context, db DBTX, arg []EnqueueOtelExportDeliveriesParams) *EnqueueOtelExportDeliveriesBatchResults {
 	batch := &pgx.Batch{}
 	for _, a := range arg {
 		vals := []interface{}{
-			a.AgentID,
 			a.TurnIds,
+			a.AgentID,
 		}
 		batch.Queue(enqueueOtelExportDeliveries, vals...)
 	}

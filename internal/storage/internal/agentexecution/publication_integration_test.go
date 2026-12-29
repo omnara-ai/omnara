@@ -13,6 +13,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/notifications"
 	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution"
+	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution/internal/executiondb"
 	"github.com/omnara-ai/omnara/internal/storage/internal/lifecyclelock"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/stretchr/testify/require"
@@ -361,4 +362,27 @@ func TestCompletedToolBatchFactsMatchReconstruction(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestTraceDeliveryReusesPlanWithoutExporters(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f, agent, _ := commandFixture(t)
+	u, h := f.handle(t, agent)
+	q := executiondb.New()
+	for range 20 {
+		receiveCommand(t, h, "steering", "next")
+		turn, err := h.AdmitInputs(ctx)
+		require.NoError(t, err)
+		batch := q.EnqueueOtelExportDeliveries(ctx, u.DB(), []executiondb.EnqueueOtelExportDeliveriesParams{{
+			AgentID: agent, TurnIds: []uuid.UUID{turn.TurnID},
+		}})
+		require.NoError(t, batch.Close())
+	}
+	var generic, custom int64
+	require.NoError(t, u.DB().QueryRow(ctx,
+		`SELECT generic_plans,custom_plans FROM pg_prepared_statements
+   WHERE statement LIKE '-- name: EnqueueOtelExportDeliveries :%'`).Scan(&generic, &custom))
+	require.GreaterOrEqual(t, generic, int64(15))
+	require.LessOrEqual(t, custom, int64(5))
 }
