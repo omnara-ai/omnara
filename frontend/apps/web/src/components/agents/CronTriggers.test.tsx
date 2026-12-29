@@ -734,3 +734,42 @@ it.each([
     target.type === 'agent' ? { ...expected, target } : expected,
   )
 })
+
+it('edits a schedule whose timezone is an alias the browser does not list', async () => {
+  const saved = trigger({
+      target: { type: 'profile', agent_profile_id: profile.id },
+      timezone: 'Asia/Kolkata',
+      message_template: 'Original prompt',
+    }),
+    onOpenChange = vi.fn()
+  const listed = Intl.supportedValuesOf('timeZone').filter((zone) => zone !== saved.timezone)
+  vi.spyOn(Intl, 'supportedValuesOf').mockReturnValue(listed)
+  const api = fakeApi([
+    {
+      method: 'PATCH',
+      path: cronPath + '/' + saved.id,
+      respond: ({ body }) =>
+        Response.json({ ...saved, ...schemas.zUpdateCronTriggerRequest.parse(body) }),
+    },
+  ])
+  render(
+    api,
+    <EditCronTriggerDialog
+      open
+      onOpenChange={onOpenChange}
+      orgId={orgId}
+      projectId={projectId}
+      trigger={saved}
+    />,
+  )
+  expect(field('Timezone').value).toBe('Asia/Kolkata')
+  await enter('Message', 'Updated prompt')
+  await submit()
+  await waitForUI(() => {
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+  expect(api.requests[0]?.body).toMatchObject({
+    timezone: 'Asia/Kolkata',
+    message_template: 'Updated prompt',
+  })
+})

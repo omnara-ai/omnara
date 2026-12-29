@@ -66,7 +66,7 @@ function timezoneItemLabel(zone: string) {
 
 let timezoneItemsCache: TimezoneItem[] | undefined
 
-function timezoneItems(): TimezoneItem[] {
+function timezoneItems(saved: string): TimezoneItem[] {
   if (!timezoneItemsCache) {
     const pinned = new Set(browserTimezone === 'UTC' ? ['UTC'] : [browserTimezone, 'UTC'])
     const rest = Intl.supportedValuesOf('timeZone').filter((zone) => !pinned.has(zone))
@@ -75,7 +75,10 @@ function timezoneItems(): TimezoneItem[] {
       label: timezoneItemLabel(zone),
     }))
   }
-  return timezoneItemsCache
+  // Browsers list one name per zone, so a saved alias such as Asia/Kolkata can be missing.
+  return timezoneItemsCache.some((item) => item.zone === saved)
+    ? timezoneItemsCache
+    : [{ zone: saved, label: saved }, ...timezoneItemsCache]
 }
 
 function cronDescription(expression: string) {
@@ -138,6 +141,7 @@ function CronTriggerFormDialog({
   projectId: string
 }) {
   const [error, setError] = useState('')
+  const timezones = timezoneItems(defaultValues.timezone)
   const integrationSchedule = useIntegrationScheduleSettings(
     orgId,
     projectId,
@@ -226,8 +230,8 @@ function CronTriggerFormDialog({
                 <Field>
                   <FieldLabel htmlFor="cron-trigger-timezone">Timezone</FieldLabel>
                   <Combobox
-                    items={timezoneItems()}
-                    value={timezoneItems().find((item) => item.zone === field.state.value) ?? null}
+                    items={timezones}
+                    value={timezones.find((item) => item.zone === field.state.value) ?? null}
                     onValueChange={(item: TimezoneItem | null) => {
                       field.handleChange(item?.zone ?? '')
                     }}
