@@ -3,6 +3,7 @@ package agentexecution
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
@@ -44,7 +45,19 @@ func (u *Unit) queueWebhooks(ctx context.Context, writes *pipeline) error {
 	if err != nil {
 		return fmt.Errorf("encode webhook deliveries: %w", err)
 	}
-	queueExec(writes, executiondb.New().EnqueueMatchingEventWebhooks(ctx, writes,
-		[]executiondb.EnqueueMatchingEventWebhooksParams{{Deliveries: data}}), "enqueue event webhook delivery")
+	results := executiondb.New().EnqueueMatchingEventWebhooks(ctx, writes,
+		[]executiondb.EnqueueMatchingEventWebhooksParams{{Deliveries: data}})
+	writes.readers = append(writes.readers, func() error {
+		var inserted int64
+		var err error
+		results.QueryRow(func(_ int, count int64, rowErr error) { inserted, err = count, rowErr })
+		if err = errors.Join(err, results.Close()); err != nil {
+			return fmt.Errorf("enqueue event webhook delivery: %w", err)
+		}
+		if inserted > 0 {
+			pending.AddEventWebhookDeliveries()
+		}
+		return nil
+	})
 	return nil
 }

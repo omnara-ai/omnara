@@ -27,6 +27,8 @@ type Config[D any] struct {
 	// IdleInterval is how long to wait before claiming again when the queue
 	// had nothing due.
 	IdleInterval time.Duration
+	// Wakeup is optional; a receive triggers an immediate claim when idle.
+	Wakeup <-chan struct{}
 	// Claim returns the next due delivery, or storeerr.ErrNotFound when there
 	// is none. It bounds its own store call.
 	Claim func(ctx context.Context) (D, error)
@@ -51,6 +53,7 @@ func Run[D any](ctx context.Context, config Config[D]) {
 	defer deliveries.Wait()
 	for ctx.Err() == nil {
 		if inFlight < config.MaxInFlight {
+			consumeWakeup(config.Wakeup)
 			delivery, err := config.Claim(ctx)
 			if err == nil {
 				inFlight++
@@ -72,14 +75,35 @@ func Run[D any](ctx context.Context, config Config[D]) {
 		// At capacity only a finished delivery frees a slot, so there is
 		// nothing to poll for.
 		var idle <-chan time.Time
+		var wakeup <-chan struct{}
 		if inFlight < config.MaxInFlight {
 			idle = time.After(config.IdleInterval)
+			wakeup = config.Wakeup
 		}
 		select {
 		case <-ctx.Done():
 		case <-completed:
 			inFlight--
+		case <-wakeup:
 		case <-idle:
 		}
+	}
+}
+
+// NewWakeup returns a coalescing wakeup channel and non-blocking notify function.
+func NewWakeup() (<-chan struct{}, func()) {
+	wakeup := make(chan struct{}, 1)
+	return wakeup, func() {
+		select {
+		case wakeup <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func consumeWakeup(wakeup <-chan struct{}) {
+	select {
+	case <-wakeup:
+	default:
 	}
 }

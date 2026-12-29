@@ -33,9 +33,21 @@ retry/complete persistence failures, and cancellation. The
 `attempt` (`first` or `retry`), measures enqueue-to-2xx
 age, including retry waiting. It excludes skipped endpoints and failed attempts;
 a receiver can acknowledge the same delivery again after a lost response or persistence failure.
+The `omnara_event_webhook_queue_wait_seconds` histogram, labeled the same way,
+measures the time from when a delivery became due (`next_attempt_at`) until a
+worker started the attempt, before payload reads and the HTTP request. Recipient
+time is in `omnara_http_client_request_duration_seconds{host="event_webhook"}`,
+so the two separate platform queueing from slow receivers.
 The `event_webhook.delivery_attempt` wide event also includes
 `event_webhook.age_seconds` at attempt start and `event_webhook.wait_seconds`
 since the scheduled attempt time. IDs remain in logs, never metric labels.
+
+PostgreSQL remains the webhook queue. After a transaction that inserted
+deliveries commits, the routed publisher sends one Redis wakeup
+(`omnara_notifications_total{intent="event_webhook"}`), and every worker's
+sender claims at once if it has a free slot. Senders still poll once a second,
+which finds scheduled retries, expired claims, organization-throttled work, and
+deliveries whose wakeup was dropped or published while Redis was unavailable.
 
 Maintenance samples the delivery backlog independently of scrapes; scrapes read
 in-memory gauges and never query PostgreSQL.

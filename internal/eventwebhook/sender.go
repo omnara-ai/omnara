@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -35,6 +36,7 @@ const (
 	attemptTimeout     = 5 * time.Second
 	storeTimeout       = 5 * time.Second
 	idleInterval       = time.Second
+	resubscribeDelay   = 5 * time.Second
 	responseDrainLimit = 4096
 )
 
@@ -60,6 +62,7 @@ type Sender struct {
 	client      *http.Client
 	log         *slog.Logger
 	recorder    *metrics.EventWebhookRecorder
+	wakeups     notifications.EventWebhookWakeupSubscriber
 }
 
 type recipientError struct{ error }
@@ -73,8 +76,10 @@ func (e configurationError) Unwrap() error { return e.error }
 func New(
 	store Store, log *slog.Logger, maxInFlight, perOrgLimit int,
 	recorder *metrics.EventWebhookRecorder, httpRecorder *metrics.HTTPClientRecorder, endpointAllowlist *ssrf.Allowlist,
+	wakeups notifications.EventWebhookWakeupSubscriber,
 ) *Sender {
 	return &Sender{store: store, log: log, recorder: recorder, maxInFlight: maxInFlight, perOrgLimit: perOrgLimit,
+		wakeups: wakeups,
 		client: metrics.NewObservedHTTPClient(
 			outboundhttp.NewPublicClient(
 				outboundhttp.PublicClientOptions{Timeout: attemptTimeout, Allowlist: endpointAllowlist},
@@ -84,8 +89,16 @@ func New(
 
 func (s *Sender) Run(ctx context.Context) {
 	defer s.client.CloseIdleConnections()
+	var wakeup <-chan struct{}
+	if s.wakeups != nil {
+		var notify func()
+		wakeup, notify = deliveryrunner.NewWakeup()
+		var listener sync.WaitGroup
+		defer listener.Wait()
+		listener.Go(func() { s.listenForWakeups(ctx, notify) })
+	}
 	deliveryrunner.Run(ctx, deliveryrunner.Config[executionstore.EventWebhookDelivery]{
-		MaxInFlight: s.maxInFlight, IdleInterval: idleInterval, Recorder: s.recorder,
+		MaxInFlight: s.maxInFlight, IdleInterval: idleInterval, Recorder: s.recorder, Wakeup: wakeup,
 		Claim: func(ctx context.Context) (executionstore.EventWebhookDelivery, error) {
 			claimCtx, cancel := context.WithTimeout(ctx, storeTimeout)
 			defer cancel()
@@ -98,7 +111,29 @@ func (s *Sender) Run(ctx context.Context) {
 	})
 }
 
+func (s *Sender) listenForWakeups(ctx context.Context, notify func()) {
+	ctx = logpkg.WithLogger(ctx, s.log)
+	for {
+		subscription, err := s.wakeups.SubscribeEventWebhookWakeups(ctx, func(context.Context) { notify() })
+		if err == nil {
+			<-ctx.Done()
+			_ = subscription.Unsubscribe()
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		logent.EventWebhookWakeupSubscribeFailed(ctx, err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(resubscribeDelay):
+		}
+	}
+}
+
 func (s *Sender) deliver(ctx context.Context, delivery executionstore.EventWebhookDelivery) {
+	s.recorder.RecordQueueWait(delivery.NextAttemptAt, delivery.AttemptCount)
 	ctx, event := logent.EventWebhookDeliveryAttempt(logpkg.WithLogger(ctx, s.log), delivery)
 	defer event.Done(ctx)
 	attemptCtx, cancel := context.WithTimeout(ctx, attemptTimeout)

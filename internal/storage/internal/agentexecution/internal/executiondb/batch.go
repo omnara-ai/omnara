@@ -471,7 +471,7 @@ func (b *CreateExecutionToolProposalBatchResults) Close() error {
 	return b.br.Close()
 }
 
-const enqueueMatchingEventWebhooks = `-- name: EnqueueMatchingEventWebhooks :batchexec
+const enqueueMatchingEventWebhooks = `-- name: EnqueueMatchingEventWebhooks :batchone
 WITH deliveries AS MATERIALIZED (
     SELECT position, (item->>'agent_id')::uuid AS agent_id, item->>'event_type' AS event_type,
            (item->>'event_sequence')::bigint AS event_sequence, (item->>'tool_call_id')::uuid AS tool_call_id,
@@ -505,13 +505,16 @@ WITH deliveries AS MATERIALIZED (
     JOIN orgs org ON org.id = project.org_id
     WHERE project.deleted_at IS NULL
       AND org.deleted_at IS NULL
+), inserted AS (
+    INSERT INTO event_webhook_deliveries
+        (org_id, webhook_id, agent_id, event_sequence, tool_call_id, tool_state, interaction_update)
+    SELECT m.org_id, m.id, d.agent_id, d.event_sequence, d.tool_call_id, d.tool_state, d.interaction_update
+    FROM deliveries d
+    JOIN matched m ON m.agent_id = d.agent_id AND m.event_type = d.event_type
+    ORDER BY d.position, m.id
+    RETURNING 1
 )
-INSERT INTO event_webhook_deliveries
-    (org_id, webhook_id, agent_id, event_sequence, tool_call_id, tool_state, interaction_update)
-SELECT m.org_id, m.id, d.agent_id, d.event_sequence, d.tool_call_id, d.tool_state, d.interaction_update
-FROM deliveries d
-JOIN matched m ON m.agent_id = d.agent_id AND m.event_type = d.event_type
-ORDER BY d.position, m.id
+SELECT count(*) FROM inserted
 `
 
 type EnqueueMatchingEventWebhooksBatchResults struct {
@@ -536,18 +539,20 @@ func (q *Queries) EnqueueMatchingEventWebhooks(ctx context.Context, db DBTX, arg
 	return &EnqueueMatchingEventWebhooksBatchResults{br, len(arg), false}
 }
 
-func (b *EnqueueMatchingEventWebhooksBatchResults) Exec(f func(int, error)) {
+func (b *EnqueueMatchingEventWebhooksBatchResults) QueryRow(f func(int, int64, error)) {
 	defer b.br.Close()
 	for t := 0; t < b.tot; t++ {
+		var count int64
 		if b.closed {
 			if f != nil {
-				f(t, ErrBatchAlreadyClosed)
+				f(t, count, ErrBatchAlreadyClosed)
 			}
 			continue
 		}
-		_, err := b.br.Exec()
+		row := b.br.QueryRow()
+		err := row.Scan(&count)
 		if f != nil {
-			f(t, err)
+			f(t, count, err)
 		}
 	}
 }
