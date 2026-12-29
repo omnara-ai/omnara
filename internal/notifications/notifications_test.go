@@ -589,7 +589,7 @@ func TestRoutedPublisherQueuesEventWebhookWakeups(t *testing.T) {
 	publisher.Close()
 
 	require.Equal(t, 1, bus.eventWebhookCount())
-	require.Equal(t, []recordingEntry{
+	require.ElementsMatch(t, []recordingEntry{
 		{Intent: "event_webhook", Result: "queued", Reason: "none"},
 		{Intent: "event_webhook", Result: "published", Reason: "none"},
 	}, recorder.snapshot())

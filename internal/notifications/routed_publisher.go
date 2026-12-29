@@ -255,13 +255,13 @@ func (p *RoutedPublisher) flushCoalesced(
 			return
 		}
 	}
-	if eventWebhooks && !p.publishDuringRun(ctx, EventWebhookDeliveriesCommitted{}) {
-		return
-	}
 	for _, intent := range direct {
 		if !p.publishDuringRun(ctx, intent) {
 			return
 		}
+	}
+	if eventWebhooks && !p.publishDuringRun(ctx, EventWebhookDeliveriesCommitted{}) {
+		return
 	}
 }
 
