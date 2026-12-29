@@ -17,14 +17,23 @@ Read https://raw.githubusercontent.com/omnara-ai/omnara/main/skills/migrate-from
 
 ## Concept mapping
 
+For each custom tool, preserve the source permissions and authentication. If the new
+environment can't enforce a restriction, leave the tool disabled until you can restore it.
+
 | Foundry Agent Service | Omnara |
 | --- | --- |
 | Prompt agent and its versions | [Agent config](/agents/configuration) + [profile](/agents/configuration#profiles). Each version becomes a new config |
 | Model deployment | The same deployment as a [custom model provider](/organization/model-providers#connect-a-provider), or any other granted model |
 | `structured_inputs` / `{{placeholders}}` | Trusted values: a config per launch. Untrusted values: in the message, never in `instruction` |
 | Harness `shell` and `filesystem_*`, code interpreter | [`machine_sources`](/agents/configuration#machines) |
+| `shell` without Copilot, including toolbox skills | Run scripts with [`run_command`](/tools/built-in#run_command) on an isolated machine. Attach [skills](/tools/skills), stage files and install dependencies. Verify approvals and network isolation. Keep a restricted local executor behind a custom tool if a machine would grant more access. |
 | Harness `web` (only fetches URLs) | [`web_fetch`](/tools/built-in#web_fetch) |
 | Web search tool | [`web_search`](/tools/built-in#web_search) |
+| Grounding with Bing Search or Bing Custom Search | If a provider change is acceptable, use [`web_search`](/tools/built-in#web_search) and cite result URLs. For mandatory Bing or domain policies, enforce them in a custom tool. A model-selected domain filter alone can't enforce an allowlist. |
+| Computer use | Wrap an isolated desktop driver in a [custom tool](/tools/custom). Return screenshots to a vision model. Preserve safety checks and require approval for sensitive actions. |
+| Browser automation | Run Playwright behind a custom tool. Isolate browser sessions by user and conversation, keep credentials server-side, restrict sites and require approval before submissions. |
+| Image generation | Call the image deployment with scoped credentials from a custom tool. Return base64 image data as `media`. Authorize the viewer before fetching the [artifact](/events/artifacts) from the tool result's `media_ref`. |
+| Azure Functions | Give a [custom tool worker](/tools/custom#typescript-helper) access to the request and reply queues. Match replies by `CorrelationId` to the original agent and tool call. For an HTTP trigger, keep the endpoint's authentication. |
 | Harness `subagents` | [`subagents`](/agents/configuration#subagents). They run in the background and report in a later turn |
 | `mcp` tool with a bearer key or OAuth | [`mcp`](/tools/mcp) + [secrets](/organization/secrets) |
 | `allowed_tools` | `default_enabled: false` + `tools.<name>.enabled: true` |
@@ -36,6 +45,7 @@ Read https://raw.githubusercontent.com/omnara-ai/omnara/main/skills/migrate-from
 | OpenAPI, Azure AI Search, A2A, SharePoint, Fabric | A [custom tool](/tools/custom) or [MCP server](/tools/mcp) that calls the same service |
 | Foundry Memory | No automatic equivalent |
 | `conversations.create`, `responses.create` | One [agent](/agents/overview) per conversation, then one [input](/events/sending-input) per message |
+| `previous_response_id` | Save the agent ID per authenticated user and conversation. Send [follow-ups](/events/sending-input) with `sdk.createAgentInput` after checking ownership. This appends to the current history. Branching from an earlier reply requires a separate conversation. |
 | `mcp_approval_response`, `function_call_output` | [Resolve the interaction](/events/interactions#resolve-it), [submit the tool result](/tools/custom#submit-the-result) |
 | Routines | [Cron triggers](/api-reference/endpoints/configs-and-profiles/create-cron-trigger) for schedules, [scheduled messages](/events/sending-input#schedule-a-message) to an existing agent for timers. For GitHub issue and Teams triggers, start the agent from your own webhook handler |
 | Application Insights traces | [Turn traces](/events/traces) and OpenTelemetry exporters |

@@ -77,9 +77,11 @@ the latest. If they differ, ask which to migrate. Record:
   `allowed_tools`
 - `function` tools and **the client code that answers them**: Foundry stores only the
   schema
-- `file_search` stores, skills, toolboxes, and routines with their enabled state
+- `file_search` stores, skills, toolboxes and routines with their enabled state. Match
+  toolbox MCP URLs to the selected agent version. Resolve shell `skill_id` references
+  against the project skills and check the exported archive versions.
 - Call sites: `agent_reference`, `get_openai_client(agent_name=…)`, `responses.create`,
-  `conversations`, `mcp_approval_response`, `function_call_output`
+  `conversations`, `previous_response_id`, `mcp_approval_response`, `function_call_output`
 
 ## 3. Confirm decisions
 
@@ -112,8 +114,14 @@ message with defaults:
 | `instructions`, `model`, `reasoning.effort` | `instruction:`, `model: { provider_config, name, reasoning: { effort } }` |
 | `{{placeholders}}` | Trusted values: a config per launch (`config_source`, which needs project manage rights, not `operator`). Untrusted: in the message, never in `instruction:` |
 | Harness `shell`, `filesystem_*`; code interpreter | `machine_sources` with a pool. If `shell` was off, ask before widening access |
+| `shell` without Copilot, including toolbox skills | Isolate the machine, attach skills and stage files and dependencies. Test a script, `run_command` approvals and the source network restrictions. Keep a restricted executor if needed. |
 | Harness `web` (only fetches URLs) | `web_fetch: {}`, if it was on |
 | Web search tool | `web_search: {}` |
+| Grounding with Bing Search or Bing Custom Search | Confirm any switch to `web_search`. Use a custom tool to enforce provider or domain policies. Check citations and allowed domains. |
+| Computer use | Wrap an isolated desktop driver as a custom tool. Return screenshots to a vision model. Preserve safety checks. Test an allowed click and a denied sensitive action. |
+| Browser automation | Wrap Playwright in a custom tool. Isolate contexts per user and chat, keep credentials server-side and restrict sites. Test cookie isolation and denied submissions. |
+| Image generation | Call the deployment with scoped access. Return `media` with `media_type` and base64 `data`. Render the `media_ref` artifact and test cross-user denial. |
+| Azure Functions | Give the worker scoped queue access. Map `CorrelationId` to agent and tool call. Preserve HTTP trigger auth where applicable. Test out-of-order replies and denial before dispatch. |
 | Harness `subagents` | `subagents:` + `max_subagents`. Reports arrive in a later turn |
 | `mcp` tool | `mcp.<server>` (`a-z0-9-` only). Tools become `mcp__<server>__<tool>`, max 64 characters |
 | `allowed_tools` | `default_enabled: false` + `tools.<name>.enabled: true`. **Missing or empty means every tool is allowed**: ask before exposing them all |
@@ -132,6 +140,7 @@ message with defaults:
 | Routine: `timer` | An input with `scheduled_for`, on an agent that already exists |
 | Routine: GitHub issue, Teams message | No such trigger. Start the agent from your own webhook handler |
 | `conversations` | One agent per conversation. Save which agent belongs to which conversation |
+| `previous_response_id` | Store the agent ID per authenticated user and chat. Check ownership before `sdk.createAgentInput`. Test recall and deny another user's resume attempt. Flag branches from older replies. |
 
 **Instruction edits.** Don't add, drop or reword rules. In the instruction, skills and
 routine prompts, replace `<server>___<tool>` with `mcp__<server>__<tool>` and fixed paths
