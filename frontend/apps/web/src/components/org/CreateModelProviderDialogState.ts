@@ -40,6 +40,12 @@ export const modelProviderOptions = [
     endpoint: { baseUrl: 'https://api.theopenlake.com/v1', apiFormat: 'openai-chat-completions' },
   },
   {
+    value: 'trustedrouter',
+    label: 'TrustedRouter',
+    keyPlaceholder: 'TrustedRouter API key',
+    endpoint: { baseUrl: 'https://api.trustedrouter.com/v1', apiFormat: 'openai-chat-completions' },
+  },
+  {
     value: 'custom',
     label: 'Custom endpoint',
     keyPlaceholder: 'API key',
@@ -70,6 +76,7 @@ export function modelProviderKind(
   const matches = (domain: string) => host === domain || host.endsWith(`.${domain}`)
   if (matches('openrouter.ai')) return 'openrouter'
   if (matches('theopenlake.com')) return 'openlake'
+  if (matches('trustedrouter.com')) return 'trustedrouter'
   if (matches('anthropic.com')) return 'anthropic'
   if (matches('openai.com')) return 'openai'
   if (bedrockHost(host)) return 'bedrock'

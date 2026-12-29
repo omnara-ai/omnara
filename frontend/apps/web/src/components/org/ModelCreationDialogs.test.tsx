@@ -689,6 +689,7 @@ function providerApi(modelCatalog: JsonValue = { status: 'ok', models: discovere
 it.each([
   ['OpenAI', 'openai'],
   ['OpenLake', 'openlake'],
+  ['TrustedRouter', 'trustedrouter'],
 ])('creates the %s preset and opens the picker', async (label, preset) => {
   const api = providerApi()
   await render(api, <CreateModelProviderDialog open onOpenChange={vi.fn()} orgId={orgId} />)
