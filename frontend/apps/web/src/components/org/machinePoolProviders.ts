@@ -180,7 +180,7 @@ const tenki: MachinePoolProviderDefinition = {
     optional: true,
     description:
       'Leave empty to use the Tenki base image, or enter a Tenki registry image reference.',
-    descriptionHref: 'https://tenki.cloud/docs/sandbox/templates',
+    descriptionHref: 'https://luxor.ai/docs/sandbox/templates',
   },
   resources: { cpu: 'configured', memoryMb: 'configured' },
 }
