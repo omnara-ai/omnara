@@ -91,6 +91,9 @@ func (p *provider) ObserveRuntimeState(
 }
 
 func runtimeState(pod podObject) providers.RuntimeState {
+	if pod.Metadata.DeletionTimestamp != "" {
+		return providers.RuntimeStateTransitional
+	}
 	switch pod.Status.Phase {
 	case "Running":
 		if machineExit(pod) != nil {

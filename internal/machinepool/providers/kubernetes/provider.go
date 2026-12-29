@@ -89,41 +89,119 @@ func (p *provider) ProvisionMachine(
 	env[providers.ManagedBootstrapScriptEnvVar] = providers.ManagedBootScriptPayload()
 	maps.DeleteFunc(env, func(name, _ string) bool { return !envNamePattern.MatchString(name) })
 	result := providers.ProvisionMachineResult{ProviderResourceID: name}
-	secret := secretObject{Metadata: objectMeta{Name: name + secretNameSuffix, Labels: labels}, StringData: env}
-	if err := p.ensureSecret(ctx, secret); err != nil {
-		return result, permanentIfRejected(err)
+	pod, podExists, err := p.inspectOwnedPod(ctx, name, labels)
+	if err != nil {
+		return result, err
 	}
-	pod, err := p.api.CreatePod(ctx, p.podObject(name, labels, options, machineProvisioning))
-	if isConflict(err) {
-		var found bool
-		pod, found, err = p.inspectOwnedPod(ctx, name, labels)
-		if err == nil && !found {
-			err = fmt.Errorf("kubernetes pod %q conflicted but was not found", name)
-		}
+	if podExists && pod.Metadata.DeletionTimestamp != "" {
+		return result, fmt.Errorf("kubernetes pod %q is terminating", name)
 	}
+	secret, err := p.ensureSecret(ctx, secretObject{
+		Metadata: objectMeta{Name: name + secretNameSuffix, Labels: labels}, StringData: env,
+	}, pod, podExists)
 	if err != nil {
 		return result, permanentIfRejected(err)
 	}
-	owner := ownerReference{APIVersion: "v1", Kind: "Pod", Name: name, UID: pod.Metadata.UID}
-	if err := p.api.SetSecretOwner(ctx, secret.Metadata.Name, owner); err != nil {
-		return result, permanentIfRejected(err)
+	if !podExists {
+		pod, err = p.createPod(ctx, p.podObject(name, labels, options, machineProvisioning))
+		if err != nil {
+			return result, permanentIfRejected(err)
+		}
+		if err := pod.Metadata.validateIdentity("pod", name, labels); err != nil {
+			return result, err
+		}
+		if pod.Metadata.DeletionTimestamp != "" {
+			return result, fmt.Errorf("kubernetes pod %q is terminating", name)
+		}
 	}
-	return result, p.waitForPodStart(ctx, name, labels)
+	if secret.UID != "" && len(secret.OwnerReferences) == 0 {
+		owner := ownerReference{APIVersion: "v1", Kind: "Pod", Name: name, UID: pod.Metadata.UID}
+		if err := p.api.SetSecretOwner(ctx, secret, owner); err != nil {
+			return result, permanentIfRejected(err)
+		}
+	}
+	return result, p.waitForPodStart(ctx, name, labels, pod.Metadata.UID, secret.UID)
 }
 
-func (p *provider) ensureSecret(ctx context.Context, secret secretObject) error {
-	err := p.api.CreateSecret(ctx, secret)
-	if !isConflict(err) {
+func (meta objectMeta) validateIdentity(kind, name string, labels map[string]string) error {
+	if !ownedBy(meta.Labels, labels) || meta.Name != name {
+		return fmt.Errorf("%w: %s %s", errNotThisMachine, kind, name)
+	}
+	if meta.UID == "" {
+		return fmt.Errorf("kubernetes %s %q is missing its UID", kind, name)
+	}
+	return nil
+}
+
+func (meta objectMeta) validateSecret(name string, labels map[string]string, pod objectMeta) error {
+	if err := meta.validateIdentity("secret", name, labels); err != nil {
 		return err
 	}
-	found, err := p.inspectOwnedSecret(ctx, secret.Metadata.Name, secret.Metadata.Labels)
-	if err == nil && !found {
-		return fmt.Errorf("kubernetes secret %q conflicted but was not found", secret.Metadata.Name)
+	for _, owner := range meta.OwnerReferences {
+		if owner.APIVersion != "v1" || owner.Kind != "Pod" || pod.Name == "" || owner.Name != pod.Name ||
+			owner.UID == "" || (pod.UID != "" && owner.UID != pod.UID) {
+			return fmt.Errorf("%w: secret %q has unexpected owner %s %q (UID %s); only the machine Pod may own it",
+				errNotThisMachine, name, owner.Kind, owner.Name, owner.UID)
+		}
 	}
-	return err
+	return nil
 }
 
-func (p *provider) waitForPodStart(ctx context.Context, name string, labels map[string]string) error {
+func mayAlreadyExist(err error) bool {
+	return isConflict(err) || isStatus(err, http.StatusForbidden)
+}
+
+func (p *provider) createPod(ctx context.Context, desired podObject) (podObject, error) {
+	pod, err := p.api.CreatePod(ctx, desired)
+	if mayAlreadyExist(err) {
+		existing, found, inspectErr := p.api.InspectPod(ctx, desired.Metadata.Name)
+		if found || inspectErr != nil {
+			return existing, inspectErr
+		}
+	}
+	return pod, err
+}
+
+func (p *provider) ensureSecret(
+	ctx context.Context, desired secretObject, pod podObject, podExists bool,
+) (objectMeta, error) {
+	var secret secretObject
+	var err error
+	if !podExists {
+		secret, err = p.api.CreateSecret(ctx, desired)
+	}
+	if podExists || mayAlreadyExist(err) {
+		existing, found, inspectErr := p.api.InspectSecret(ctx, desired.Metadata.Name)
+		if inspectErr != nil {
+			return objectMeta{}, inspectErr
+		}
+		if !found {
+			if err != nil {
+				return objectMeta{}, err
+			}
+			state := runtimeState(pod)
+			if state == providers.RuntimeStateRunning || state == providers.RuntimeStateTerminated {
+				return objectMeta{}, nil
+			}
+			return objectMeta{}, fmt.Errorf("kubernetes pod %q is missing its environment secret", pod.Metadata.Name)
+		}
+		secret = existing
+	} else if err != nil {
+		return objectMeta{}, err
+	}
+	meta := secret.Metadata
+	if err := meta.validateSecret(desired.Metadata.Name, desired.Metadata.Labels, pod.Metadata); err != nil {
+		return objectMeta{}, err
+	}
+	if meta.DeletionTimestamp != "" {
+		return objectMeta{}, fmt.Errorf("kubernetes secret %q is terminating", meta.Name)
+	}
+	return meta, nil
+}
+
+func (p *provider) waitForPodStart(
+	ctx context.Context, name string, labels map[string]string, podUID, secretUID string,
+) error {
 	ticker := time.NewTicker(podStartPollInterval)
 	defer ticker.Stop()
 	for {
@@ -137,11 +215,17 @@ func (p *provider) waitForPodStart(ctx context.Context, name string, labels map[
 		if !found {
 			return fmt.Errorf("kubernetes pod %q disappeared while starting", name)
 		}
+		if pod.Metadata.UID != podUID {
+			return fmt.Errorf("kubernetes pod %q changed UID while starting", name)
+		}
+		if pod.Metadata.DeletionTimestamp != "" {
+			return fmt.Errorf("kubernetes pod %q is terminating", name)
+		}
 		switch runtimeState(pod) {
 		case providers.RuntimeStateRunning:
 			return nil
 		case providers.RuntimeStateTerminated:
-			if err := p.deleteResources(ctx, name, labels); err != nil {
+			if err := p.deleteResources(ctx, name, labels, podUID, secretUID); err != nil {
 				return err
 			}
 			return fmt.Errorf(
@@ -239,21 +323,27 @@ func (p *provider) inspectOwnedPod(
 	if err != nil {
 		return podObject{}, false, fmt.Errorf("inspect kubernetes pod %q: %w", name, err)
 	}
-	if found && !ownedBy(pod.Metadata.Labels, labels) {
-		return podObject{}, false, fmt.Errorf("%w: pod %s", errNotThisMachine, name)
+	if found {
+		if err := pod.Metadata.validateIdentity("pod", name, labels); err != nil {
+			return podObject{}, false, err
+		}
 	}
 	return pod, found, nil
 }
 
-func (p *provider) inspectOwnedSecret(ctx context.Context, name string, labels map[string]string) (bool, error) {
+func (p *provider) inspectOwnedSecret(
+	ctx context.Context, name string, labels map[string]string, pod objectMeta,
+) (objectMeta, bool, error) {
 	secret, found, err := p.api.InspectSecret(ctx, name)
 	if err != nil {
-		return false, fmt.Errorf("inspect kubernetes secret %q: %w", name, err)
+		return objectMeta{}, false, fmt.Errorf("inspect kubernetes secret %q: %w", name, err)
 	}
-	if found && !ownedBy(secret.Metadata.Labels, labels) {
-		return false, fmt.Errorf("%w: secret %s", errNotThisMachine, name)
+	if found {
+		if err := secret.Metadata.validateSecret(name, labels, pod); err != nil {
+			return objectMeta{}, false, err
+		}
 	}
-	return found, nil
+	return secret.Metadata, found, nil
 }
 
 func (p *provider) InspectMachine(
@@ -270,13 +360,21 @@ func (p *provider) InspectMachine(
 		return "", false, fmt.Errorf("%w: %s", errNotThisMachine, providerResourceID)
 	}
 	_, found, err := p.inspectOwnedPod(ctx, name, labels)
-	if err == nil && !found {
-		found, err = p.inspectOwnedSecret(ctx, name+secretNameSuffix, labels)
+	if found {
+		return name, true, nil
 	}
-	if err != nil || !found {
+	if err != nil && !errors.Is(err, errNotThisMachine) {
 		return "", false, err
 	}
-	return name, true, nil
+	var owner objectMeta
+	if err == nil {
+		owner.Name = name
+	}
+	_, secretFound, secretErr := p.inspectOwnedSecret(ctx, name+secretNameSuffix, labels, owner)
+	if secretFound {
+		return name, true, nil
+	}
+	return "", false, errors.Join(err, secretErr)
 }
 
 func (p *provider) CheckConnection(ctx context.Context, _ executionstore.MachineProvisioningConfig) error {
@@ -303,24 +401,7 @@ func (p *provider) DeleteMachine(
 	if providerResourceID != name {
 		return fmt.Errorf("%w: %s", errNotThisMachine, providerResourceID)
 	}
-	return p.deleteResources(ctx, name, labels)
-}
-
-func (p *provider) deleteResources(ctx context.Context, name string, labels map[string]string) error {
-	_, found, err := p.inspectOwnedPod(ctx, name, labels)
-	if err != nil {
-		return err
-	}
-	if found {
-		if err := p.api.DeletePod(ctx, name); err != nil {
-			return err
-		}
-	}
-	found, err = p.inspectOwnedSecret(ctx, name+secretNameSuffix, labels)
-	if err != nil || !found {
-		return err
-	}
-	return p.api.DeleteSecret(ctx, name+secretNameSuffix)
+	return p.deleteResources(ctx, name, labels, "", "")
 }
 
 func permanentIfRejected(err error) error {

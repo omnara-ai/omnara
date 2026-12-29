@@ -16,9 +16,10 @@ On a self-hosted deployment, a Kubernetes pool runs each machine as a Pod in a [
 Unlike machines from a hosted provider, Kubernetes machines are Pods on your own nodes, so:
 
 - **Machines share their node's disk.** The setup below limits each machine to 10 GiB unless you set `disk_size_gb`. Kubernetes ends a machine that goes over, and its files are lost. To stop one machine from starting too many processes, set [`podPidsLimit`](https://kubernetes.io/docs/concepts/policy/pid-limiting/#pod-pid-limits) on the nodes.
-- **Machines can reach your network unless you block it,** including other Pods and the cloud metadata service. The setup below blocks private addresses with a [NetworkPolicy](https://kubernetes.io/docs/concepts/services-networking/network-policies/), but only if your cluster enforces them. Some clusters ignore them until you turn enforcement on, including [EKS](https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy-configure.html).
+- **Machines can reach your network unless you block it,** including other Pods and the cloud metadata service. The [NetworkPolicy](https://kubernetes.io/docs/concepts/services-networking/network-policies/) below requires a cluster that enforces it. On [EKS with the Amazon VPC CNI](https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy-configure.html), enable network policies. In standard mode, new Pods can send and receive traffic while policies load.
 - **Machines wait about a minute for space.** If no node has room by then, the machine fails. A new node can take longer than that to start, so if your cluster adds nodes on demand, keep some spare capacity.
 - **A machine ends when its node does.** Kubernetes doesn't move it to another node, and `kubectl drain` needs `--force` to remove it. If you use [Karpenter](https://karpenter.sh/docs/concepts/disruption/), it won't remove a node to save money while a machine is on it, so you keep paying for that node until the machine is deleted. Spot interruptions and node repair can still end the machine.
+- **Deletion can take time.** If a node is unreachable or Kubernetes is [waiting for cleanup](https://kubernetes.io/docs/concepts/overview/working-with-objects/finalizers/), the machine still counts against pool capacity while Omnara retries.
 
 ## Set up a Kubernetes pool
 
@@ -111,6 +112,10 @@ Unlike machines from a hosted provider, Kubernetes machines are Pods on your own
     ```
 
     The token doesn't expire. To revoke it, delete the `omnara-token` Secret from the cluster.
+
+    Omnara stores each machine's environment in a separate Kubernetes Secret. Its [1 MiB limit](https://kubernetes.io/docs/concepts/configuration/secret/#size-limit) includes resolved secret values, the daemon token, the bootstrap script, and any startup script. Leave room for the scripts, which Omnara encodes in base64.
+
+    Keep the machine Pod as the only owner of its environment Secret. If another controller adds an owner reference, Omnara refuses to reuse or delete the Secret. It can retain credentials after the Pod is gone.
   </Step>
   <Step title="Choose an image">
     Pick an image with a versioned tag that meets the [custom image requirements](/machines/providers/overview#custom-image-requirements). The nodes pull it the first time a machine needs it.
@@ -154,6 +159,6 @@ When you create a pool through the API, send these fields in the [Create a pool]
 - `api_base_url` is the API server's HTTPS address. Its certificate must include that host name or IP address and be signed by the CA in the credential.
 - `image` is a public registry image, or any image the cluster's nodes can pull.
 - CPU is in vCPU. Kubernetes reserves each machine's CPU and memory on its node, and memory is a hard limit.
-- Optional: `disk_size_gb` in `default_machine_provider_options` is how much disk each machine can use, not counting its image. Kubernetes reserves all of it on the node. Omit it to use the limit from the setup above. To stop project grants and agent configs from going over a maximum, add one to the LimitRange, for example `max: { ephemeral-storage: 100Gi }`.
+- Optional: `disk_size_gb` in `default_machine_provider_options` sets the disk limit in GiB, excluding the image. Kubernetes reserves that amount on the node. Omit it to use the namespace defaults. To cap overrides from project grants and agent configs, add a maximum to the LimitRange, for example `max: { ephemeral-storage: 100Gi }`.
 - Optional: `namespace` in `provider_config` is where machines run, `omnara-machines` by default. If you use another, change it throughout the YAML above. `runtime_class_name` runs machines under a RuntimeClass, such as `gvisor`. `startup_script` in `default_machine_provider_options` runs on each new machine before the daemon starts. `allowed_images` in `provider_config` is an [allowlist](/machines/providers/overview#allowlists).
 - Don't switch a pool to another cluster or namespace while it has machines, because Omnara can't remove the old ones.

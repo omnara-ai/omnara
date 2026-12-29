@@ -129,7 +129,7 @@ func (a liveTestAPI) CreatePod(ctx context.Context, pod podObject) (podObject, e
 	return a.apiClient.CreatePod(ctx, pod)
 }
 
-func (a liveTestAPI) CreateSecret(ctx context.Context, secret secretObject) error {
+func (a liveTestAPI) CreateSecret(ctx context.Context, secret secretObject) (secretObject, error) {
 	secret.Metadata.Labels = liveLabels(secret.Metadata.Labels)
 	return a.apiClient.CreateSecret(ctx, secret)
 }

@@ -120,6 +120,41 @@ func TestKubernetesProvisionReplacesStoppedPod(t *testing.T) {
 	require.Equal(t, "pod-2", secret.Metadata.OwnerReferences[0].UID)
 }
 
+func TestKubernetesProvisionWithMissingSecret(t *testing.T) {
+	for _, phase := range []string{"Failed", "Succeeded", "Running", "Pending"} {
+		t.Run(phase, func(t *testing.T) {
+			api := newFakeAPI()
+			installationID, machineID := uuid.New(), uuid.New()
+			result, err := provision(t, api, installationID, machineID)
+			require.NoError(t, err)
+			name := result.ProviderResourceID
+			pod := api.pods[name]
+			pod.Status.Phase = phase
+			api.pods[name] = pod
+			delete(api.secrets, name+secretNameSuffix)
+			api.writes = nil
+
+			_, err = provision(t, api, installationID, machineID)
+			require.Empty(t, api.writes)
+			switch phase {
+			case "Failed", "Succeeded":
+				require.ErrorIs(t, err, providers.ErrResourceReplaced)
+				require.Empty(t, api.pods)
+				_, err = provision(t, api, installationID, machineID)
+				require.NoError(t, err)
+				require.NotEqual(t, pod.Metadata.UID, api.pods[name].Metadata.UID)
+				require.Contains(t, api.secrets, name+secretNameSuffix)
+			case "Running":
+				require.NoError(t, err)
+				require.Equal(t, pod, api.pods[name])
+			case "Pending":
+				require.ErrorContains(t, err, "missing its environment secret")
+				require.Equal(t, pod, api.pods[name])
+			}
+		})
+	}
+}
+
 func TestKubernetesProvisionReportsWhyPodStopped(t *testing.T) {
 	exited := func(exit containerTerminatedState) containerStatus {
 		return containerStatus{Name: containerName, State: containerState{Terminated: &exit}}
@@ -194,7 +229,8 @@ func TestKubernetesProvisionReportsTimeoutDuringInspect(t *testing.T) {
 	cancel()
 	api := newFakeAPI()
 	api.inspectPodErr = context.Canceled
-	require.ErrorContains(t, newTestProvider(api).waitForPodStart(ctx, "machine", nil), "didn't start in time")
+	err := newTestProvider(api).waitForPodStart(ctx, "machine", nil, "pod-1", "secret-1")
+	require.ErrorContains(t, err, "didn't start in time")
 }
 
 func TestKubernetesProvisionStopsRetryingPodsKubernetesRejects(t *testing.T) {
@@ -232,6 +268,8 @@ func TestKubernetesProvisionRefusesResourcesOwnedByAnotherMachine(t *testing.T) 
 			testMachineProvisioning(t, testImage, 2, 4096), name), errNotThisMachine)
 	}
 	require.Contains(t, withPod.pods, name)
+	require.Empty(t, withPod.secrets)
+	require.Empty(t, withPod.writes)
 	require.Contains(t, withSecret.secrets, name+secretNameSuffix)
 }
 
@@ -257,7 +295,7 @@ func TestKubernetesDeleteFinishesAfterPartialFailure(t *testing.T) {
 	installationID, machineID := uuid.New(), uuid.New()
 	result, err := provision(t, api, installationID, machineID)
 	require.NoError(t, err)
-	api.deleteSecretErr = errors.New("kubernetes unavailable")
+	api.deleteSecret = func(objectMeta) error { return errors.New("kubernetes unavailable") }
 	deleteMachine := func() error {
 		return newTestProvider(api).DeleteMachine(t.Context(), installationID, machineID,
 			testMachineProvisioning(t, testImage, 2, 4096), result.ProviderResourceID)
@@ -265,6 +303,7 @@ func TestKubernetesDeleteFinishesAfterPartialFailure(t *testing.T) {
 
 	require.Error(t, deleteMachine())
 	require.Empty(t, api.pods)
+	api.deleteSecret = nil
 	require.NoError(t, deleteMachine())
 	require.Empty(t, api.secrets)
 	require.NoError(t, deleteMachine())
@@ -287,4 +326,141 @@ func TestKubernetesUnreachableClusterNeverReportsMachineGone(t *testing.T) {
 	})
 	require.ErrorIs(t, err, api.inspectPodErr)
 	require.Equal(t, providers.RuntimeStateUnknown, observation.State)
+}
+
+func TestKubernetesAdoptsOwnedResourcesAtQuota(t *testing.T) {
+	api := newFakeAPI()
+	installationID, machineID := uuid.New(), uuid.New()
+	api.loseSecretCreate = true
+	_, err := provision(t, api, installationID, machineID)
+	require.Error(t, err)
+	api.createSecretErr = apiError{StatusCode: http.StatusForbidden, Message: "secret quota"}
+	api.losePodCreate = true
+	_, err = provision(t, api, installationID, machineID)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	api.createPodErr = apiError{StatusCode: http.StatusForbidden, Message: "pod quota"}
+	result, err := provision(t, api, installationID, machineID)
+	require.NoError(t, err)
+	require.Len(t, api.podCreates, 1)
+	require.Equal(t, "pod-1", api.secrets[result.ProviderResourceID+secretNameSuffix].Metadata.OwnerReferences[0].UID)
+	_, err = provision(t, api, installationID, uuid.New())
+	require.ErrorContains(t, err, "secret quota")
+}
+
+func TestKubernetesRejectsTerminatingResources(t *testing.T) {
+	api := newFakeAPI()
+	installationID, machineID := uuid.New(), uuid.New()
+	result, err := provision(t, api, installationID, machineID)
+	require.NoError(t, err)
+	name := result.ProviderResourceID
+	key := name + secretNameSuffix
+	secret := api.secrets[key]
+	secret.Metadata.DeletionTimestamp = "2026-01-01T00:00:00Z"
+	api.secrets[key] = secret
+	api.writes = nil
+	_, err = provision(t, api, installationID, machineID)
+	require.ErrorContains(t, err, "terminating")
+	delete(api.secrets, key)
+	pod := api.pods[name]
+	pod.Metadata.DeletionTimestamp = secret.Metadata.DeletionTimestamp
+	api.pods[name] = pod
+	_, err = provision(t, api, installationID, machineID)
+	require.ErrorContains(t, err, "terminating")
+	require.Empty(t, api.writes)
+	require.Empty(t, api.secrets)
+	p := newTestProvider(api)
+	target := providers.RuntimeTarget{InstallationID: installationID, MachineID: machineID, ProviderResourceID: name}
+	exact, err := p.ObserveRuntimeState(t.Context(), target)
+	require.NoError(t, err)
+	require.Equal(t, providers.RuntimeStateTransitional, exact.State)
+	bulk, err := p.ObserveRuntimeStates(t.Context(), []providers.RuntimeTarget{target})
+	require.NoError(t, err)
+	require.Equal(t, []providers.RuntimeObservation{exact}, bulk)
+}
+
+func TestKubernetesRejectsSecretBoundToAnotherPod(t *testing.T) {
+	api := newFakeAPI()
+	installationID, machineID := uuid.New(), uuid.New()
+	result, err := provision(t, api, installationID, machineID)
+	require.NoError(t, err)
+	key := result.ProviderResourceID + secretNameSuffix
+	api.secrets[key].Metadata.OwnerReferences[0].UID = "other"
+	api.writes = nil
+	_, err = provision(t, api, installationID, machineID)
+	require.ErrorIs(t, err, errNotThisMachine)
+	require.Empty(t, api.writes)
+	spec := testMachineProvisioning(t, testImage, 2, 4096)
+	err = newTestProvider(api).DeleteMachine(t.Context(), installationID, machineID, spec, result.ProviderResourceID)
+	require.ErrorIs(t, err, errNotThisMachine)
+	require.Contains(t, api.secrets, key)
+}
+
+func TestKubernetesPreservesSecretWithAdditionalOwner(t *testing.T) {
+	api := newFakeAPI()
+	installationID, machineID := uuid.New(), uuid.New()
+	result, err := provision(t, api, installationID, machineID)
+	require.NoError(t, err)
+	name := result.ProviderResourceID
+	key := name + secretNameSuffix
+	secret := api.secrets[key]
+	secret.Metadata.OwnerReferences = append(secret.Metadata.OwnerReferences, ownerReference{
+		APIVersion: "v1", Kind: "ConfigMap", Name: "kube-root-ca.crt", UID: "config-1",
+	})
+	api.secrets[key] = secret
+
+	_, err = provision(t, api, installationID, machineID)
+	require.ErrorIs(t, err, errNotThisMachine)
+	require.ErrorContains(t, err, `ConfigMap "kube-root-ca.crt"`)
+	p := newTestProvider(api)
+	spec := testMachineProvisioning(t, testImage, 2, 4096)
+	require.ErrorIs(t, p.DeleteMachine(t.Context(), installationID, machineID, spec, name), errNotThisMachine)
+	require.Empty(t, api.pods)
+	_, _, err = p.InspectMachine(t.Context(), installationID, machineID, spec, "")
+	require.ErrorIs(t, err, errNotThisMachine)
+	require.Equal(t, secret, api.secrets[key])
+}
+
+func TestKubernetesCleanupFindsOrphanDespiteForeignPod(t *testing.T) {
+	api := newFakeAPI()
+	installationID, machineID := uuid.New(), uuid.New()
+	api.loseSecretCreate = true
+	result, err := provision(t, api, installationID, machineID)
+	require.Error(t, err)
+	name := result.ProviderResourceID
+	api.pods[name] = podObject{Metadata: objectMeta{Name: name, UID: "foreign"}}
+	p := newTestProvider(api)
+	spec := testMachineProvisioning(t, testImage, 2, 4096)
+	id, found, err := p.InspectMachine(t.Context(), installationID, machineID, spec, "")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, name, id)
+	require.ErrorIs(t, p.DeleteMachine(t.Context(), installationID, machineID, spec, id), errNotThisMachine)
+	require.Empty(t, api.secrets)
+	require.Equal(t, "foreign", api.pods[name].Metadata.UID)
+}
+
+type concurrentPodCreate struct {
+	*fakeAPI
+	status int
+}
+
+func (a concurrentPodCreate) CreatePod(ctx context.Context, pod podObject) (podObject, error) {
+	if _, err := a.fakeAPI.CreatePod(ctx, pod); err != nil {
+		return podObject{}, err
+	}
+	return podObject{}, apiError{StatusCode: a.status}
+}
+
+func TestKubernetesAdoptsConcurrentPodCreate(t *testing.T) {
+	for _, status := range []int{http.StatusForbidden, http.StatusConflict} {
+		api := concurrentPodCreate{newFakeAPI(), status}
+		p := newTestProvider(api)
+		spec := testMachineProvisioning(t, testImage, 2, 4096)
+		result, err := p.ProvisionMachine(t.Context(), uuid.New(), uuid.New(), spec, "token", nil, true)
+		require.NoError(t, err)
+		require.Len(t, api.podCreates, 1)
+		secret := api.secrets[result.ProviderResourceID+secretNameSuffix]
+		require.Len(t, secret.Metadata.OwnerReferences, 1)
+		require.Equal(t, "pod-1", secret.Metadata.OwnerReferences[0].UID)
+	}
 }

@@ -19,11 +19,15 @@ type fakeAPI struct {
 	secrets map[string]secretObject
 
 	newPodStatus     podStatus
+	createSecretErr  error
+	secretCreates    int
 	loseSecretCreate bool
 	losePodCreate    bool
 	createPodErr     error
 	inspectPodErr    error
-	deleteSecretErr  error
+	beforeInspectPod func(string)
+	deletePod        func(objectMeta) error
+	deleteSecret     func(objectMeta) error
 
 	writes     []string
 	podCreates []podObject
@@ -37,24 +41,34 @@ func newFakeAPI() *fakeAPI {
 	}
 }
 
-func (f *fakeAPI) CreateSecret(_ context.Context, secret secretObject) error {
+func (f *fakeAPI) CreateSecret(_ context.Context, secret secretObject) (secretObject, error) {
+	if f.createSecretErr != nil {
+		return secretObject{}, f.createSecretErr
+	}
 	name := secret.Metadata.Name
 	if _, exists := f.secrets[name]; exists {
-		return apiError{StatusCode: http.StatusConflict}
+		return secretObject{}, apiError{StatusCode: http.StatusConflict}
 	}
 	f.writes = append(f.writes, "create secret")
+	f.secretCreates++
+	secret.Metadata.UID = fmt.Sprintf("secret-%d", f.secretCreates)
+	secret.Metadata.ResourceVersion = "1"
 	f.secrets[name] = secret
 	if f.loseSecretCreate {
 		f.loseSecretCreate = false
-		return context.DeadlineExceeded
+		return secretObject{}, context.DeadlineExceeded
 	}
-	return nil
+	return secret, nil
 }
 
-func (f *fakeAPI) SetSecretOwner(_ context.Context, name string, owner ownerReference) error {
+func (f *fakeAPI) SetSecretOwner(_ context.Context, meta objectMeta, owner ownerReference) error {
+	name := meta.Name
 	secret, exists := f.secrets[name]
 	if !exists {
 		return apiError{StatusCode: http.StatusNotFound}
+	}
+	if secret.Metadata.UID != meta.UID || secret.Metadata.ResourceVersion != meta.ResourceVersion {
+		return apiError{StatusCode: http.StatusConflict}
 	}
 	f.writes = append(f.writes, "update secret")
 	secret.Metadata.OwnerReferences = []ownerReference{owner}
@@ -67,13 +81,11 @@ func (f *fakeAPI) InspectSecret(_ context.Context, name string) (secretObject, b
 	return secret, found, nil
 }
 
-func (f *fakeAPI) DeleteSecret(_ context.Context, name string) error {
-	if f.deleteSecretErr != nil {
-		err := f.deleteSecretErr
-		f.deleteSecretErr = nil
-		return err
+func (f *fakeAPI) DeleteSecret(_ context.Context, meta objectMeta) error {
+	if f.deleteSecret != nil {
+		return f.deleteSecret(meta)
 	}
-	delete(f.secrets, name)
+	delete(f.secrets, meta.Name)
 	return nil
 }
 
@@ -87,6 +99,7 @@ func (f *fakeAPI) CreatePod(_ context.Context, pod podObject) (podObject, error)
 	}
 	f.writes = append(f.writes, "create pod")
 	f.podCreates = append(f.podCreates, pod)
+	pod.Metadata.ResourceVersion = "1"
 	pod.Metadata.UID = fmt.Sprintf("pod-%d", len(f.podCreates))
 	pod.Status = f.newPodStatus
 	f.pods[name] = pod
@@ -98,12 +111,18 @@ func (f *fakeAPI) CreatePod(_ context.Context, pod podObject) (podObject, error)
 }
 
 func (f *fakeAPI) InspectPod(_ context.Context, name string) (podObject, bool, error) {
+	if f.beforeInspectPod != nil {
+		f.beforeInspectPod(name)
+	}
 	pod, found := f.pods[name]
 	return pod, found, f.inspectPodErr
 }
 
-func (f *fakeAPI) DeletePod(_ context.Context, name string) error {
-	delete(f.pods, name)
+func (f *fakeAPI) DeletePod(_ context.Context, meta objectMeta) error {
+	if f.deletePod != nil {
+		return f.deletePod(meta)
+	}
+	delete(f.pods, meta.Name)
 	return nil
 }
 
