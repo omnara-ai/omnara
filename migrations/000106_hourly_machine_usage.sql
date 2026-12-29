@@ -11,8 +11,8 @@ CREATE TABLE hourly_machine_usage (
     asleep_ms bigint NOT NULL,
     CHECK (hour = date_trunc('hour', hour, 'UTC')),
     CHECK (active_ms >= 0 AND asleep_ms >= 0),
-    CHECK (CASE
-        WHEN agent_id IS NULL THEN agent_profile_id IS NOT NULL AND machine_pool_id IS NULL
+    CONSTRAINT hourly_machine_usage_agent_or_profile CHECK (CASE
+        WHEN agent_id IS NULL THEN machine_pool_id IS NULL
         ELSE agent_profile_id IS NULL AND machine_pool_id IS NOT NULL
     END),
     FOREIGN KEY (org_id, project_id) REFERENCES projects(org_id, id)
@@ -26,3 +26,6 @@ CREATE INDEX hourly_machine_usage_agent_usage_idx ON hourly_machine_usage(org_id
 
 CREATE INDEX hourly_machine_usage_project_hour_idx
     ON hourly_machine_usage(org_id, project_id, hour) WHERE machine_pool_id IS NOT NULL;
+
+CREATE INDEX hourly_machine_usage_profile_hour_idx
+    ON hourly_machine_usage(org_id, project_id, hour) WHERE machine_pool_id IS NULL;

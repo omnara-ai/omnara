@@ -433,7 +433,7 @@ WHERE $5::uuid[] IS NOT NULL
   AND profile.id = ANY($5::uuid[])
   AND ($4::uuid[] IS NULL OR profile.project_id = ANY($4::uuid[]))
 ), usage_rollup AS MATERIALIZED (
-SELECT coalesce(width_bucket(usage.hour, $7::timestamptz[]), 1)::integer AS bucket_number,
+SELECT width_bucket(usage.hour, $7::timestamptz[])::integer AS bucket_number,
        usage.project_id,
        usage.agent_id,
        CASE WHEN $8::text = 'model' THEN usage.configured_model_revision_id END AS configured_model_revision_id,

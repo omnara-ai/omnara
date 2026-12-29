@@ -92,16 +92,12 @@ func TestGetOrgUsageTimeseries(t *testing.T) {
 	}
 	assertUsageTotals(t, "totals", overviewUsageObject(t, byModel, "totals"), all)
 	assertOverviewActiveAgents(t, byModel, 2)
-	checkMachineChartTotals := func() {
-		t.Helper()
-		chart := get(project.AdminToken, window(url.Values{
-			"metric": {"sum_machine_awake_ms"}, "group_by": {"machine_pool"},
-		}), http.StatusOK)
-		require.Empty(t, chart["series"])
-		require.Equal(t, byModel["totals"], chart["totals"])
-		assertOverviewActiveAgents(t, chart, 2)
-	}
-	checkMachineChartTotals()
+	machineChart := requestJSONWithHeaders(t, handler, http.MethodGet,
+		"/api/v1/orgs/"+project.OrgID+"/machine-usage/timeseries?group_by=machine_pool",
+		"", "", http.StatusOK, authHeaders(project.AdminToken))
+	require.Empty(t, machineChart["series"])
+	require.NotContains(t, machineChart, "active_agents")
+	assertMachineUsageTotals(t, "empty chart", machineChart["totals"], expectedUsage{})
 	bucketStarts := testutil.RequireType[[]any](t, byModel["bucket_starts"])
 	require.Equal(t, 30, len(bucketStarts), "bucket_starts")
 	for index, raw := range bucketStarts {
@@ -122,7 +118,6 @@ func TestGetOrgUsageTimeseries(t *testing.T) {
 	merged, err := store.Identity().MergeHourlyModelCosts(ctx, 10_000)
 	require.NoError(t, err)
 	require.Equal(t, int64(3), merged)
-	checkMachineChartTotals()
 
 	byProfile := get(project.AdminToken, window(url.Values{"group_by": {"profile"}}), http.StatusOK)
 	assertUsageSeries(t, byProfile["series"], []usageSeriesExpectation{
@@ -284,7 +279,8 @@ func TestGetOrgUsageTimeseriesMachineMetrics(t *testing.T) {
 	}
 	get := func(query url.Values, status int) map[string]any {
 		t.Helper()
-		return requestJSONWithHeaders(t, handler, http.MethodGet, orgUsageTimeseriesPath(project.OrgID, query), "", "",
+		path := "/api/v1/orgs/" + project.OrgID + "/machine-usage/timeseries?" + query.Encode()
+		return requestJSONWithHeaders(t, handler, http.MethodGet, path, "", "",
 			status, authHeaders(project.AdminToken))
 	}
 	seriesValues := func(series map[string]any) []any {
@@ -293,15 +289,23 @@ func TestGetOrgUsageTimeseriesMachineMetrics(t *testing.T) {
 	}
 
 	awake := get(hourly("sum_machine_awake_ms", "machine_pool"), http.StatusOK)
-	assertUsageTotals(t, "totals", overviewUsageObject(t, awake, "totals"), machines)
-	tokens := get(hourly("sum_tokens", "model"), http.StatusOK)
+	assertMachineUsageTotals(t, "totals", overviewUsageObject(t, awake, "totals"), machines)
+	require.NotContains(t, awake, "active_agents")
+	modelPath := orgUsageTimeseriesPath(project.OrgID, url.Values{
+		"interval": {"hour"}, "group_by": {"model"}, "until": {hourStart.Add(time.Hour).Format(time.RFC3339)},
+	})
+	tokens := requestJSONWithHeaders(t, handler, http.MethodGet, modelPath, "", "", http.StatusOK,
+		authHeaders(project.AdminToken))
 	require.Empty(t, tokens["series"])
-	require.Equal(t, awake["totals"], tokens["totals"])
+	require.Len(t, tokens["bucket_starts"], 1)
+	require.NotContains(t, overviewUsageObject(t, tokens, "totals"), "machines")
 	ungrouped := hourly("sum_machine_awake_ms", "machine_pool")
 	ungrouped.Del("group_by")
 	ungrouped.Del("since")
+	ungrouped.Del("metric")
 	first := get(ungrouped, http.StatusOK)
 	require.Equal(t, awake["totals"], first["totals"])
+	require.Equal(t, "sum_machine_awake_ms", first["metric"])
 	require.Len(t, first["bucket_starts"], 3)
 	require.Len(t, first["series"], 1)
 	pools := testutil.RequireType[[]any](t, awake["series"])
@@ -326,14 +330,14 @@ func TestGetOrgUsageTimeseriesMachineMetrics(t *testing.T) {
 		query.Set("agent_profile_ids", profileID)
 		query.Set("include_subagents", "false")
 		parentOnly := get(query, http.StatusOK)
-		assertUsageTotals(t, "parent only", overviewUsageObject(t, parentOnly, "totals"),
+		assertMachineUsageTotals(t, "parent only", overviewUsageObject(t, parentOnly, "totals"),
 			expectedUsage{cost: "0", awakeMs: 30 * 60_000, asleepMs: 10 * 60_000})
 		query.Set("include_subagents", "true")
 		family := get(query, http.StatusOK)
-		assertUsageTotals(t, "with subagents", overviewUsageObject(t, family, "totals"), machines)
+		assertMachineUsageTotals(t, "with subagents", overviewUsageObject(t, family, "totals"), machines)
 		query.Set("agent_profile_ids", testPublicID(t, publicid.KindAgentProfile, child.AgentProfileID))
 		childOnly := get(query, http.StatusOK)
-		assertUsageTotals(t, "child profile", overviewUsageObject(t, childOnly, "totals"), expectedUsage{cost: "0"})
+		assertMachineUsageTotals(t, "child profile", overviewUsageObject(t, childOnly, "totals"), expectedUsage{cost: "0"})
 		require.Empty(t, childOnly["series"])
 	}
 	checkProfileFilter()
@@ -348,6 +352,10 @@ func TestGetOrgUsageTimeseriesMachineMetrics(t *testing.T) {
 
 	get(hourly("sum_machine_awake_ms", "model"), http.StatusBadRequest)
 	get(hourly("sum_tokens", "machine_pool"), http.StatusBadRequest)
+	for _, query := range []url.Values{hourly("sum_tokens", "machine_pool"), hourly("sum_machine_awake_ms", "profile")} {
+		requestJSONWithHeaders(t, handler, http.MethodGet, orgUsageTimeseriesPath(project.OrgID, query),
+			"", "", http.StatusBadRequest, authHeaders(project.AdminToken))
+	}
 }
 
 func TestUsageWindowsMustFallOnUTCHours(t *testing.T) {

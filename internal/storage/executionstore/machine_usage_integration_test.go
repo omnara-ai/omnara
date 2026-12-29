@@ -54,18 +54,16 @@ func agentMachineUsageForTest(
 	window executionstore.UsageWindow,
 ) executionstore.MachineUsageTotals {
 	t.Helper()
-	report, err := fixture.Store.Execution().SumAgentsUsage(ctx, executionstore.SumAgentsUsageInput{
-		OrgID: fixture.OrgID, ProjectID: testProjectID, AgentIDs: []uuid.UUID{fixture.AgentID}, Window: window,
-	})
+	report, err := fixture.Store.Execution().SumMachineUsage(ctx, executionstore.UsageReportFilter{
+		OrgID: fixture.OrgID, ProjectIDs: []uuid.UUID{testProjectID}, AgentIDs: []uuid.UUID{fixture.AgentID}, Window: window,
+	}, true)
 	require.NoError(t, err)
-	totals, err := report.Totals()
-	require.NoError(t, err)
-	if len(report.MachinePools) > 0 {
-		require.Len(t, report.MachinePools, 1)
-		require.Equal(t, fixture.PoolID, report.MachinePools[0].MachinePoolID)
-		require.Equal(t, totals.Machines, report.MachinePools[0].Totals)
+	if len(report.Pools) > 0 {
+		require.Len(t, report.Pools, 1)
+		require.Equal(t, fixture.PoolID, report.Pools[0].MachinePoolID)
+		require.Equal(t, report.Totals, report.Pools[0].Totals)
 	}
-	return totals.Machines
+	return report.Totals
 }
 
 func machineProfileForTest(t *testing.T, ctx context.Context, fixture idlePoolMachineFixture) uuid.UUID {
@@ -178,16 +176,12 @@ FROM machines WHERE id = $1`, fixture.MachineID).Scan(&activeStartedAt, &activeE
 	require.Equal(t, want, machineUsagePeriodsForTest(t, ctx, store, fixture.MachineID))
 	require.Equal(t, usage, agentMachineUsageForTest(t, ctx, fixture, window), "merging doesn't change usage")
 
-	stats, err := store.Execution().AgentProfileStats(ctx, executionstore.AgentProfileStatsInput{
+	series, err := store.Execution().SumMachineUsageSeries(ctx, executionstore.UsageSeriesFilter{
 		OrgID: fixture.OrgID, ProjectIDs: []uuid.UUID{testProjectID}, AgentProfileIDs: []uuid.UUID{profile},
-	})
+		IncludeProfileSubagents: true, GroupBy: "profile", Since: window.Since, Until: *window.Until,
+	}, []time.Time{start.Truncate(time.Hour)})
 	require.NoError(t, err)
-	require.Equal(t, usage, stats[profile].Usage.Machines, "profile rows match agent rows")
-	totals, err := store.Execution().AgentUsageTotals(ctx, executionstore.AgentUsageTotalsInput{
-		OrgID: fixture.OrgID, ProjectIDs: []uuid.UUID{testProjectID}, AgentIDs: []uuid.UUID{fixture.AgentID},
-	})
-	require.NoError(t, err)
-	require.Equal(t, usage, totals[fixture.AgentID].Machines)
+	require.Equal(t, usage, series.Totals, "profile rows match agent rows")
 }
 
 func TestMachineUsageCountsSharedPoolMachineOnce(t *testing.T) {
@@ -205,12 +199,16 @@ func TestMachineUsageCountsSharedPoolMachineOnce(t *testing.T) {
 
 	familyUsage := func() executionstore.MachineUsageTotals {
 		t.Helper()
-		totals, err := store.Execution().AgentUsageTotals(ctx, executionstore.AgentUsageTotalsInput{
-			OrgID: fixture.OrgID, ProjectIDs: []uuid.UUID{testProjectID}, AgentIDs: []uuid.UUID{parent.ID, child.Agent.ID},
-		})
+		f := executionstore.UsageReportFilter{
+			OrgID: fixture.OrgID, ProjectIDs: []uuid.UUID{testProjectID}, AgentIDs: []uuid.UUID{child.Agent.ID},
+		}
+		childReport, err := store.Execution().SumMachineUsage(ctx, f, false)
 		require.NoError(t, err)
-		require.Zero(t, totals[child.Agent.ID].Machines, "sharing a machine does not transfer ownership")
-		return totals[parent.ID].Machines
+		require.Zero(t, childReport.Totals, "sharing a machine does not transfer ownership")
+		f.AgentIDs = append(f.AgentIDs, parent.ID)
+		family, err := store.Execution().SumMachineUsage(ctx, f, false)
+		require.NoError(t, err)
+		return family.Totals
 	}
 	require.Positive(t, familyUsage().ActiveMs)
 	markMachineDeletingForTest(t, ctx, fixture)
@@ -426,6 +424,65 @@ SELECT org_id, $7, $8, id, 'pool', $5, now() FROM machine`,
 	return id
 }
 
+func TestMachineUsageProfileChartIncludesUnprofiledAgentsOnce(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newIdlePoolMachineFixture(t, ctx, "unprofiled_usage", idlePoolMachinePolicy{})
+	profile := machineProfileForTest(t, ctx, f)
+	until := time.Now().UTC().Truncate(time.Hour).Add(-time.Hour)
+	since := until.Add(-time.Hour)
+	addUsageMachine(t, ctx, f, since, nil)
+	unprofiled := uuid.New()
+	_, err := f.Store.pool.Exec(ctx, `
+INSERT INTO agents(id,root_agent_id,org_id,project_id,state,current_config_id,created_at,updated_at)
+SELECT $1,$1,org_id,project_id,'active',current_config_id,now(),now() FROM agents WHERE id=$2`, unprofiled, f.AgentID)
+	require.NoError(t, err)
+	f.AgentID = unprofiled
+	f.MachineID = addUsageMachine(t, ctx, f, since.Add(15*time.Minute), nil)
+	_, err = f.Store.pool.Exec(ctx, `UPDATE machines SET asleep_since = $2 WHERE id = $1`,
+		f.MachineID, since.Add(45*time.Minute))
+	require.NoError(t, err)
+	check := func() {
+		t.Helper()
+		got, err := f.Store.Execution().SumMachineUsageSeries(ctx, executionstore.UsageSeriesFilter{
+			OrgID: f.OrgID, ProjectIDs: []uuid.UUID{testProjectID}, GroupBy: "profile", Since: &since, Until: until,
+		}, []time.Time{since})
+		require.NoError(t, err)
+		require.Len(t, got.Rows, 2)
+		byProfile := map[uuid.UUID]int64{}
+		for _, row := range got.Rows {
+			byProfile[row.ProfileID] = row.Totals.ActiveMs
+		}
+		require.Equal(t, time.Hour.Milliseconds(), byProfile[profile])
+		require.Equal(t, (45 * time.Minute).Milliseconds(), byProfile[uuid.Nil])
+		require.Equal(t, (15 * time.Minute).Milliseconds(), got.Totals.AsleepMs)
+		totals, err := f.Store.Execution().SumMachineUsage(ctx, executionstore.UsageReportFilter{
+			OrgID: f.OrgID, ProjectIDs: []uuid.UUID{testProjectID},
+			Window: executionstore.UsageWindow{Since: &since, Until: &until},
+		}, false)
+		require.NoError(t, err)
+		require.Equal(t, got.Totals, totals.Totals)
+	}
+	check()
+	markMachineDeletingForTest(t, ctx, f)
+	check()
+	merged, err := f.Store.Execution().MergeHourlyMachineUsage(ctx, 1)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), merged)
+	check()
+	_, err = f.Store.Execution().MergeHourlyMachineUsage(ctx, 1000)
+	require.NoError(t, err)
+	check()
+	var active, asleep int64
+	require.NoError(t, f.Store.pool.QueryRow(ctx, `
+SELECT active_ms, asleep_ms FROM hourly_machine_usage
+WHERE org_id = $1 AND project_id = $2 AND hour = $3
+  AND agent_id IS NULL AND agent_profile_id IS NULL AND machine_pool_id IS NULL`,
+		f.OrgID, testProjectID, since).Scan(&active, &asleep))
+	require.Equal(t, (45 * time.Minute).Milliseconds(), active)
+	require.Equal(t, (15 * time.Minute).Milliseconds(), asleep)
+}
+
 func TestFirstMachineUsageAt(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -451,7 +508,7 @@ func TestFirstMachineUsageAt(t *testing.T) {
 	other := uuid.New()
 	first := func(projects, profiles []uuid.UUID, subagents bool, end, want time.Time) {
 		t.Helper()
-		got, found, err := store.Execution().FirstUsageAt(ctx, executionstore.UsageSeriesFilter{
+		got, found, err := store.Execution().FirstMachineUsageAt(ctx, executionstore.UsageSeriesFilter{
 			OrgID: fixture.OrgID, AllProjects: projects == nil, ProjectIDs: projects, AgentProfileIDs: profiles,
 			IncludeProfileSubagents: subagents, Until: end,
 		})
@@ -498,13 +555,13 @@ func TestMachineUsageMergesSleepWhileActive(t *testing.T) {
 	check := func(stage string) {
 		t.Helper()
 		require.Equal(t, want, agentMachineUsageForTest(t, ctx, fixture, window), stage)
-		series, err := store.Execution().SumUsageSeries(ctx, executionstore.UsageSeriesFilter{
+		series, err := store.Execution().SumMachineUsageSeries(ctx, executionstore.UsageSeriesFilter{
 			OrgID: fixture.OrgID, ProjectIDs: []uuid.UUID{testProjectID},
-			Since: &since, Until: until, IncludeMachineRows: true,
+			Since: &since, Until: until,
 		}, []time.Time{since})
 		require.NoError(t, err)
-		require.Len(t, series.MachineRows, 1, stage)
-		require.Equal(t, want, series.MachineRows[0].Totals, stage)
+		require.Len(t, series.Rows, 1, stage)
+		require.Equal(t, want, series.Rows[0].Totals, stage)
 	}
 	merge := func() {
 		t.Helper()
@@ -550,10 +607,10 @@ SELECT * FROM machine_usage_rows($1, $2, $3, $4, $5, $6, $5)`,
 	sharedHour := executionstore.MachineUsageTotals{
 		ActiveMs: 2 * time.Hour.Milliseconds(), AsleepMs: 30 * time.Minute.Milliseconds(),
 	}
-	series := func(bucketStarts []time.Time, until time.Time, machineRows bool) executionstore.UsageSeries {
+	series := func(bucketStarts []time.Time, until time.Time) executionstore.MachineUsageSeries {
 		t.Helper()
-		series, err := store.Execution().SumUsageSeries(ctx, executionstore.UsageSeriesFilter{
-			OrgID: fixture.OrgID, ProjectIDs: []uuid.UUID{testProjectID}, IncludeMachineRows: machineRows,
+		series, err := store.Execution().SumMachineUsageSeries(ctx, executionstore.UsageSeriesFilter{
+			OrgID: fixture.OrgID, ProjectIDs: []uuid.UUID{testProjectID},
 			GroupBy: "machine_pool", Until: until,
 		}, bucketStarts)
 		require.NoError(t, err)
@@ -565,15 +622,13 @@ SELECT * FROM machine_usage_rows($1, $2, $3, $4, $5, $6, $5)`,
 			1: {hour.Add(-time.Hour), hour, hour.Add(time.Hour)},
 			0: {hour.Truncate(24 * time.Hour)},
 		} {
-			got := series(bucketStarts, hour.Add(2*time.Hour), true)
-			require.Len(t, got.MachineRows, 1, message)
-			row := got.MachineRows[0]
+			got := series(bucketStarts, hour.Add(2*time.Hour))
+			require.Len(t, got.Rows, 1, message)
+			row := got.Rows[0]
 			require.Equal(t, []any{bucket, fixture.PoolID, uuid.Nil, sharedHour},
 				[]any{row.Bucket, row.MachinePoolID, row.ProfileID, row.Totals}, message)
-			require.Equal(t, sharedHour, got.Totals.Machines, message)
-			got = series(bucketStarts, hour.Add(2*time.Hour), false)
-			require.Empty(t, got.MachineRows, "model charts skip machine rows")
-			require.Equal(t, sharedHour, got.Totals.Machines, "model charts keep machine totals: %s", message)
+			require.Equal(t, sharedHour, got.Totals, message)
+
 		}
 	}
 	requireSharedHour("machines sharing an agent hour add up")
@@ -596,7 +651,7 @@ SELECT * FROM machine_usage_rows($1, $2, $3, $4, $5, $6, $5)`,
 		months = append(months, month)
 	}
 	active := make([]int64, len(months))
-	for _, row := range series(months, until, true).MachineRows {
+	for _, row := range series(months, until).Rows {
 		active[row.Bucket] += row.Totals.ActiveMs
 	}
 	for bucket, month := range months[:len(months)-1] {
@@ -649,26 +704,27 @@ func TestMachineUsageReportsPlanPerRequest(t *testing.T) {
 		filter := executionstore.UsageSeriesFilter{
 			OrgID: testOrgID, ProjectIDs: []uuid.UUID{testProjectID}, Until: until,
 		}
-		_, err = store.SumProjectUsage(ctx, executionstore.SumProjectUsageInput{
-			OrgID: testOrgID, ProjectID: testProjectID,
-		})
+		_, err = store.SumMachineUsage(ctx, executionstore.UsageReportFilter{
+			OrgID: testOrgID, ProjectIDs: filter.ProjectIDs,
+		}, true)
 		require.NoError(t, err)
-		_, _, err = store.FirstUsageAt(ctx, filter)
+		_, _, err = store.FirstMachineUsageAt(ctx, filter)
 		require.NoError(t, err)
-		_, err = store.SumUsageSeries(ctx, filter, []time.Time{until.Add(-time.Hour)})
+		buckets := []time.Time{until.Add(-time.Hour)}
+		_, err = store.SumModelUsageSeries(ctx, filter, buckets)
 		require.NoError(t, err)
-
-		filter.IncludeMachineRows = true
-		_, err = store.SumUsageSeries(ctx, filter, []time.Time{until.Add(-time.Hour)})
-		require.NoError(t, err)
-
+		for _, group := range []string{"machine_pool", "profile"} {
+			filter.GroupBy = group
+			_, err = store.SumMachineUsageSeries(ctx, filter, buckets)
+			require.NoError(t, err)
+		}
 		var prepared []string
 		require.NoError(t, pool.QueryRow(ctx, `
 SELECT ARRAY(SELECT split_part(statement, ' ', 3) FROM pg_prepared_statements WHERE statement LIKE '-- name: %')`,
 		).Scan(&prepared))
 		require.Contains(t, prepared, "SumModelCallUsageByBucket")
 		for _, name := range []string{
-			"SumMachineUsageByBucket", "FirstMachineUsageAt", "SumMachineUsageByPool", "SumMachineUsageTotals",
+			"SumMachineUsageByBucket", "FirstMachineUsageAt", "SumMachineUsage", "SumMachineUsageByProfileBucket",
 		} {
 			if capacity == 0 {
 				require.Contains(t, prepared, name)
@@ -709,7 +765,9 @@ INSERT INTO hourly_machine_usage(org_id, project_id, agent_profile_id, agent_id,
 SELECT $1, $2, NULL::uuid, agent, $5, hour, 1000, 0 FROM hours
 CROSS JOIN (SELECT id FROM other UNION ALL SELECT unnest($4::uuid[])) a(agent)
 UNION ALL
-SELECT $1, $2, $6, NULL::uuid, NULL::uuid, hour, 2000, 0 FROM hours`,
+SELECT $1, $2, $6, NULL::uuid, NULL::uuid, hour, 2000, 0 FROM hours
+UNION ALL
+SELECT $1, $2, NULL::uuid, NULL::uuid, NULL::uuid, hour, 2000000, 0 FROM hours`,
 		fixture.OrgID, testProjectID, root, []uuid.UUID{root, child}, fixture.PoolID, profile)
 	require.NoError(t, err)
 	_, err = tx.Exec(ctx, `
@@ -739,8 +797,9 @@ SELECT id, 'active', active_started_at, active_ended_at, org_id, $3, $2, $4, $5,
 	require.Equal(t, int64(4000), merged)
 	_, err = tx.Exec(ctx, "ANALYZE machine_usage_periods")
 	require.NoError(t, err)
-	totals := integrationdb.GeneratedQuery(t, "../internal/dbsqlc/machine_usage.sql.go", "SumMachineUsageTotals")
-	for mode, raw := range integrationdb.PreparedPlans(t, tx, totals, fixture.OrgID, nil, nil, nil, nil, false) {
+	totals := integrationdb.GeneratedQuery(t, "../internal/dbsqlc/machine_usage.sql.go", "SumMachineUsage")
+	plans := integrationdb.PreparedPlans(t, tx, totals, fixture.OrgID, false, nil, nil, nil, nil, false, nil, nil)
+	for mode, raw := range plans {
 		integrationdb.ReadPlan(t, raw).Walk(func(node integrationdb.PlanNode) {
 			if node.Relation == "machine_usage_periods" && node.Loops > 0 {
 				require.Zero(t, node.Rows, "%s: %s", mode, raw)
@@ -806,7 +865,7 @@ SELECT (SELECT count(*) FROM machines WHERE org_id = $1),
 			if node.Loops == 0 {
 				return
 			}
-			if name == "SumMachineUsageByBucket" {
+			if name == "SumMachineUsageByBucket" || name == "SumMachineUsageByProfileBucket" {
 				require.LessOrEqual(t, node.JoinRemoved*node.Loops, float64(100*(want+queued+machines)),
 					"chart joins should not compare every bucket with every agent: %s", raw)
 			}
@@ -824,7 +883,7 @@ SELECT (SELECT count(*) FROM machines WHERE org_id = $1),
 			case "agents":
 				agentRows += int((node.Rows + node.Removed) * node.Loops)
 			case "machine_pools", "agent_profiles":
-				if name == "SumMachineUsageByBucket" {
+				if name == "SumMachineUsageByBucket" || name == "SumMachineUsageByProfileBucket" {
 					require.Equal(t, float64(1), node.Loops, "%s looks up %s once: %s", name, node.Relation, raw)
 				}
 			}
@@ -846,16 +905,16 @@ SELECT (SELECT count(*) FROM machines WHERE org_id = $1),
 	for _, mode := range modes {
 		_, err = tx.Exec(ctx, "SET LOCAL plan_cache_mode="+mode)
 		require.NoError(t, err)
-		plan("SumMachineUsageByPool", fmt.Sprintf("%s,NULL,NULL,%s,ARRAY['%s']::uuid[],true,NULL,NULL",
+		plan("SumMachineUsage", fmt.Sprintf("%s,true,NULL,NULL,%s,ARRAY['%s']::uuid[],true,NULL,NULL",
 			org, projects, profile), 2*24, 2, familyMachines, 1)
-		poolRootReads := plan("SumMachineUsageByPool", fmt.Sprintf("%s,NULL,NULL,%s,ARRAY['%s']::uuid[],false,NULL,NULL",
+		poolRootReads := plan("SumMachineUsage", fmt.Sprintf("%s,true,NULL,NULL,%s,ARRAY['%s']::uuid[],false,NULL,NULL",
 			org, projects, profile), 24, 1, familyMachines, 1)
 		require.LessOrEqual(t, poolRootReads, 1, "%s: root-only pool reports should skip the member join", mode)
-		plan("SumMachineUsageByAgentTree", fmt.Sprintf("%s,%s,ARRAY['%s']::uuid[]", org, projects, root), 2*24, 2,
-			familyMachines, 1)
-		profileReads := plan("SumMachineUsageByAgentProfile", fmt.Sprintf("%s,NULL,%s,ARRAY['%s']::uuid[]",
-			org, projects, profile), 24, 2, familyMachines, 1)
-		require.LessOrEqual(t, profileReads, 3, "%s: one root lookup and two family member lookups", mode)
+		for _, byPool := range []bool{true, false} {
+			plan("SumMachineUsage", fmt.Sprintf(
+				"%s,%t,NULL,NULL,%s,NULL,false,NULL,ARRAY['%s','%s']::uuid[]",
+				org, byPool, projects, root, child), 2*24, 2, familyMachines, 1)
+		}
 		for _, scope := range []string{"NULL", projects} {
 			plan("FirstMachineUsageAt", fmt.Sprintf("%s,%s,%s,NULL,false", org, until, scope),
 				1, queuedMachines, orgMachines, 1)
@@ -865,19 +924,24 @@ SELECT (SELECT count(*) FROM machines WHERE org_id = $1),
 				org, until, scope, profile), 2, 1, familyMachines, 2)
 			require.LessOrEqual(t, rootReads, 2, "%s: one root lookup each for hourly and unmerged usage", mode)
 			poolReads := plan("SumMachineUsageByBucket", fmt.Sprintf(
-				"%s,%s,%s,%s,NULL,false,'machine_pool',ARRAY[%s,date_trunc('hour', now(), 'UTC')]",
+				"%s,%s,%s,%s,NULL,false,ARRAY[%s,date_trunc('hour', now(), 'UTC')],true",
 				org, lastHours, until, scope, lastHours), 2*2002, queuedMachines, orgMachines, 1)
 			require.Zero(t, poolReads, "%s: unfiltered pool charts should skip agents", mode)
 		}
-		plan("SumMachineUsageByBucket", fmt.Sprintf("%s,%s,%s,%s,ARRAY['%s']::uuid[],true,'profile',ARRAY[%s]",
-			org, lastDay, until, projects, profile, lastDay), 2*24, 2, familyMachines, 2)
-		plan("SumMachineUsageTotals", fmt.Sprintf("%s,%s,%s,%s,ARRAY['%s']::uuid[],true",
+		profileReads := plan("SumMachineUsageByProfileBucket", fmt.Sprintf(
+			"%s,%s,%s,%s,ARRAY['%s']::uuid[],true,ARRAY[%s]",
+			org, lastDay, until, projects, profile, lastDay), 24, 2, familyMachines, 1)
+		require.LessOrEqual(t, profileReads, 3, "%s: one root lookup and two family member lookups", mode)
+		plan("SumMachineUsageByProfileBucket", fmt.Sprintf(
+			"%s,%s,%s,%s,ARRAY['%s']::uuid[],false,ARRAY[%s]",
+			org, lastDay, until, projects, profile, lastDay), 24, 1, familyMachines, 1)
+		plan("SumMachineUsage", fmt.Sprintf(
+			"%s,false,%s,%s,%s,ARRAY['%s']::uuid[],true,NULL,NULL",
 			org, lastDay, until, projects, profile), 2*24, 2, familyMachines, 2)
-		emptyReads := plan("SumMachineUsageByAgentProfile", fmt.Sprintf("%s,NULL,%s,ARRAY['%s']::uuid[]",
-			org, projects, uuid.New()), 0, 0, 0, 1)
+		emptyReads := plan("SumMachineUsageByProfileBucket", fmt.Sprintf(
+			"%s,%s,%s,%s,ARRAY['%s']::uuid[],true,ARRAY[%s]",
+			org, lastDay, until, projects, uuid.New(), lastDay), 0, 0, 0, 1)
 		require.Zero(t, emptyReads, "%s: an empty profile should skip unrelated agents", mode)
-		plan("SumMachineUsageByBucket", fmt.Sprintf("%s,%s,%s,%s,ARRAY['%s']::uuid[],true,'profile',ARRAY[%s]",
-			org, lastDay, until, projects, uuid.New(), lastDay), 0, 0, 0, 2)
 	}
 
 	_, err = tx.Exec(ctx, `
@@ -904,7 +968,12 @@ INSERT INTO hourly_machine_usage(org_id, project_id, agent_id, machine_pool_id, 
 SELECT $1, $2, id, $4::uuid, date_trunc('hour', now(), 'UTC') - n * interval '1 hour', 1000, 0
 FROM owners CROSS JOIN generate_series(25, 96) n
 UNION ALL
-SELECT $1, $2, (SELECT id FROM owners LIMIT 1), $4, date_trunc('hour', now(), 'UTC'), 1000, 0`,
+SELECT $1, $2, (SELECT id FROM owners LIMIT 1), $4, date_trunc('hour', now(), 'UTC'), 1000, 0
+UNION ALL
+SELECT $1, $2, NULL, NULL, date_trunc('hour', now(), 'UTC'), 1000, 0
+UNION ALL
+SELECT $1, $2, NULL, NULL, date_trunc('hour', now(), 'UTC') - n * interval '1 hour', 128000, 0
+FROM generate_series(25, 96) n`,
 		fixture.OrgID, sparseProject, sparseConfig, fixture.PoolID)
 	require.NoError(t, err)
 	_, err = tx.Exec(ctx, "ANALYZE agents, hourly_machine_usage, projects")
@@ -923,8 +992,12 @@ SELECT $1, $2, (SELECT id FROM owners LIMIT 1), $4, date_trunc('hour', now(), 'U
 					require.Zero(t, node.Removed, "%s %s filtered hourly rows: %s", mode, name, raw)
 					rows += int(node.Rows * node.Loops)
 					blocks += node.Hit + node.Read
+				case "agents":
+					if name == "SumMachineUsageByProfileBucket" {
+						require.Zero(t, node.Rows+node.Removed, "%s enumerated unrelated agents: %s", mode, raw)
+					}
 				case "machine_usage_periods", "machines", "agent_machine_bindings":
-					if mode == "force_custom_plan" {
+					if mode == "force_custom_plan" || name == "SumMachineUsageByProfileBucket" {
 						require.Zero(t, node.Rows+node.Removed, "%s read unrelated %s: %s", name, node.Relation, raw)
 					}
 				}
@@ -944,10 +1017,13 @@ SELECT $1, $2, (SELECT id FROM owners LIMIT 1), $4, date_trunc('hour', now(), 'U
 		{fmt.Sprintf("{%s}", sparseProject), 1},
 		{fmt.Sprintf("{%s,%s}", sparseProject, emptyProject), 1},
 	} {
-		checkProjectPlan("SumMachineUsageTotals", tc.want, fixture.OrgID, since, end, tc.ids, nil, false)
+		for _, byPool := range []bool{false, true} {
+			checkProjectPlan("SumMachineUsage", tc.want, fixture.OrgID, byPool, since, end, tc.ids, nil, false, nil, nil)
+		}
 		checkProjectPlan("SumMachineUsageByBucket", tc.want, fixture.OrgID, since, end, tc.ids, nil, false,
-			"machine_pool", []time.Time{since})
-		checkProjectPlan("SumMachineUsageByPool", tc.want, fixture.OrgID, since, end, tc.ids, nil, false, nil, nil)
+			[]time.Time{since}, true)
+		checkProjectPlan("SumMachineUsageByProfileBucket", tc.want, fixture.OrgID, since, end, tc.ids, nil, false,
+			[]time.Time{since})
 		checkProjectPlan("FirstMachineUsageAt", tc.want, fixture.OrgID, end, tc.ids, nil, false)
 	}
 }

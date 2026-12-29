@@ -19,26 +19,26 @@ func TestUsageTimeseriesRanksPoolsAcrossBuckets(t *testing.T) {
 			Totals: executionstore.MachineUsageTotals{ActiveMs: active, AsleepMs: asleep},
 		}
 	}
-	series := executionstore.UsageSeries{
+	series := executionstore.MachineUsageSeries{
 		BucketStarts: make([]time.Time, 3),
-		MachineRows: []executionstore.MachineUsageSeriesRow{
+		Rows: []executionstore.MachineUsageSeriesRow{
 			row(0, a, 5, 0), row(0, b, 3, 0), row(0, c, 2, 0),
 			row(1, uuid.New(), 100, 100),
 			row(2, b, 4, 0), row(2, c, 1, 0),
 		},
 	}
-	groupBy := openapi.UsageTimeseriesGroupByMachinePool
-	metric := openapi.UsageTimeseriesMetricSumMachineAwakeMs
-	result, err := usageTimeseriesResponse(series, metric, &groupBy, 1)
+	groupBy := openapi.MachineUsageTimeseriesGroupByMachinePool
+	metric := openapi.MachineUsageTimeseriesMetricSumMachineAwakeMs
+	result, err := machineTimeseriesResponse(series, metric, &groupBy, 1)
 	require.NoError(t, err)
 	require.Len(t, result.Series, 2)
 	require.Equal(t, []float64{3, 0, 4}, result.Series[0].Values)
 	require.Equal(t, 7.0, result.Series[0].Total)
-	require.Equal(t, openapi.UsageTimeseriesSeriesKindOther, result.Series[1].Kind)
+	require.Equal(t, openapi.MachineUsageTimeseriesSeriesKindOther, result.Series[1].Kind)
 	require.Equal(t, []float64{7, 0, 1}, result.Series[1].Values)
 	require.Equal(t, 8.0, result.Series[1].Total)
 
-	result, err = usageTimeseriesResponse(series, metric, &groupBy, 3)
+	result, err = machineTimeseriesResponse(series, metric, &groupBy, 3)
 	require.NoError(t, err)
 	require.Len(t, result.Series, 3, "a pool with no awake time does not create an Other series")
 }

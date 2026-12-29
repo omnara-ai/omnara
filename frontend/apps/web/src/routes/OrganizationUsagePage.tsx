@@ -1,4 +1,4 @@
-import { useOrgUsage } from '@omnara/react'
+import { useOrgMachineUsage, useOrgUsage } from '@omnara/react'
 import { Link } from '@tanstack/react-router'
 
 import { Button } from '@/components/ui/button'
@@ -16,6 +16,7 @@ export function OrganizationUsagePage() {
   const view = useUsageViewState()
   const range = view.range
   const query = useOrgUsage(activeOrg.id, range.window)
+  const machines = useOrgMachineUsage(activeOrg.id, { ...range.window, groupBy: 'machine_pool' })
   const filtered = !isDefaultUsageRange(range)
 
   return (
@@ -31,6 +32,7 @@ export function OrganizationUsagePage() {
           />
         </div>
         <UsageReportView
+          machineQuery={machines}
           query={query}
           chart={
             <UsageTimeseriesPanel

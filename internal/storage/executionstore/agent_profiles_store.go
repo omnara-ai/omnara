@@ -328,6 +328,11 @@ func (s *Store) GetAgentProfile(ctx context.Context, projectID, id uuid.UUID) (A
 	return record, nil
 }
 
+func (s *Store) CheckAgentProfile(ctx context.Context, projectID, id uuid.UUID) error {
+	_, err := loadAgentProfileTx(ctx, s.q, projectID, id)
+	return err
+}
+
 func (s *Store) GetAgentProfileName(ctx context.Context, projectID, id uuid.UUID) (string, error) {
 	name, err := s.q.GetAgentProfileName(ctx, dbsqlc.GetAgentProfileNameParams{ProjectID: projectID, ID: id})
 	if err != nil {

@@ -1,16 +1,14 @@
 import { useSyncExternalStore } from 'react'
 
-import type { UsageBreakdown, UsageMeasure } from '@/components/usage/usage-chart-data'
 import {
   defaultUsageRange,
   type UsageDateRange,
   useCurrentUsageRange,
 } from '@/components/usage/usage-date-range'
+import type { UsageChartSelection } from '@/components/usage/UsageTimeseriesPanel'
 
-export interface UsageViewState {
+export interface UsageViewState extends UsageChartSelection {
   range: UsageDateRange
-  measure: UsageMeasure
-  breakdown: UsageBreakdown
 }
 
 /**

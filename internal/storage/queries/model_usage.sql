@@ -135,7 +135,7 @@ WHERE sqlc.narg(agent_profile_ids)::uuid[] IS NOT NULL
   AND profile.id = ANY(sqlc.narg(agent_profile_ids)::uuid[])
   AND (sqlc.narg(project_ids)::uuid[] IS NULL OR profile.project_id = ANY(sqlc.narg(project_ids)::uuid[]))
 ), usage_rollup AS MATERIALIZED (
-SELECT coalesce(width_bucket(usage.hour, sqlc.narg(bucket_starts)::timestamptz[]), 1)::integer AS bucket_number,
+SELECT width_bucket(usage.hour, sqlc.arg(bucket_starts)::timestamptz[])::integer AS bucket_number,
        usage.project_id,
        usage.agent_id,
        CASE WHEN sqlc.arg(group_by)::text = 'model' THEN usage.configured_model_revision_id END AS configured_model_revision_id,

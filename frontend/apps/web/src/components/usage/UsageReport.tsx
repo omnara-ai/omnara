@@ -1,5 +1,6 @@
 import type {
   MachinePoolUsageTotals,
+  MachineUsageReport,
   ModelUsageTotals,
   UsageReport as UsageReportData,
   UsageTotals,
@@ -8,7 +9,6 @@ import type { UseQueryResult } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader } from '@/components/ui/empty'
-import { Skeleton } from '@/components/ui/skeleton'
 import {
   Table,
   TableBody,
@@ -18,24 +18,21 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { CostInfo } from '@/components/usage/CostInfo'
-import {
-  duplicateUsageNames,
-  machineUsageStats,
-  poolIdSuffix,
-} from '@/components/usage/usage-chart-data'
+import { duplicateUsageNames, poolIdSuffix } from '@/components/usage/usage-chart-data'
 import { UsageCost } from '@/components/usage/UsageCost'
-import { type UsageStat, UsageStats, UsageStatsSkeleton } from '@/components/usage/UsageStats'
+import { UsageError, type UsageStat, UsageStats } from '@/components/usage/UsageStats'
 import { formatCount, formatDurationMs } from '@/lib/format'
-import { errorMessage } from '@/lib/submit-status'
 
 export function UsageReportView({
   query,
+  machineQuery,
   emptyMessage,
   emptyAction,
   chart,
   budget,
 }: {
   query: UseQueryResult<UsageReportData, unknown>
+  machineQuery: UseQueryResult<MachineUsageReport, unknown>
   /** Says which window is empty; usage pages default to the last 30 days, not all time. */
   emptyMessage: string
   /** Call to action shown under the empty message when no usage is recorded. */
@@ -44,28 +41,17 @@ export function UsageReportView({
   chart?: ReactNode
   budget?: ReactNode
 }) {
-  if (query.isPending) {
-    return (
-      <div className="flex flex-col gap-4">
-        <Skeleton className="h-56 sm:h-72" />
-        <UsageStatsSkeleton />
-        <Skeleton className="h-40" />
-      </div>
-    )
-  }
-  if (query.isError) {
-    return (
-      <div className="flex flex-col gap-6">
-        <p className="text-destructive text-sm" role="alert">
-          {errorMessage(query.error, 'Could not load usage.')}
-        </p>
-        {budget}
-      </div>
-    )
-  }
   const report = query.data
-  const machines = report.by_machine_pool.length > 0
-  if (report.totals.model_calls === 0 && !machines) {
+  const machines = machineQuery.data
+  const pendingEmpty = report?.totals.model_calls === 0 && machineQuery.isPending
+  const pools = machines?.by_machine_pool ?? []
+  const models = report?.by_model ?? []
+  if (
+    query.isSuccess &&
+    machineQuery.isSuccess &&
+    query.data.totals.model_calls === 0 &&
+    pools.length === 0
+  ) {
     return (
       <div className="flex flex-col gap-6">
         <Empty className="rounded-xl border">
@@ -81,25 +67,37 @@ export function UsageReportView({
   return (
     <div className="flex flex-col gap-6">
       {chart}
-      <UsageStats stats={usageSummaryStats(report.totals)} />
+      <UsageError source="model" error={query.error} />
+      <UsageError source="machine" error={machineQuery.error} />
+      <UsageStats
+        stats={
+          query.isError && !report
+            ? []
+            : usageSummaryStats(pendingEmpty ? undefined : report?.totals)
+        }
+        machines={machines?.totals}
+        machineLoading={machineQuery.isPending}
+      />
       {budget}
-      {report.by_model.length > 0 && <UsageByModelTable rows={report.by_model} />}
-      {machines && <UsageByMachinePoolTable rows={report.by_machine_pool} />}
+      {models.length > 0 && <UsageByModelTable rows={models} />}
+      {pools.length > 0 && <UsageByMachinePoolTable rows={pools} />}
     </div>
   )
 }
 
-function usageSummaryStats(totals: UsageTotals): UsageStat[] {
+function usageSummaryStats(totals?: UsageTotals): UsageStat[] {
   return [
     {
       label: 'Model cost',
-      info: <CostInfo />,
-      value: <UsageCost modelCalls={totals.model_calls} cost={totals.cost} />,
+      info: totals && <CostInfo />,
+      value: totals ? <UsageCost modelCalls={totals.model_calls} cost={totals.cost} /> : null,
     },
-    { label: 'Input tokens', value: formatCount(totals.tokens.input_tokens_total) },
-    { label: 'Output tokens', value: formatCount(totals.tokens.output_tokens_total) },
-    { label: 'Model calls', value: formatCount(totals.model_calls) },
-    ...machineUsageStats(totals.machines),
+    { label: 'Input tokens', value: totals ? formatCount(totals.tokens.input_tokens_total) : null },
+    {
+      label: 'Output tokens',
+      value: totals ? formatCount(totals.tokens.output_tokens_total) : null,
+    },
+    { label: 'Model calls', value: totals ? formatCount(totals.model_calls) : null },
   ]
 }
 
@@ -132,10 +130,10 @@ function UsageByMachinePoolTable({ rows }: { rows: MachinePoolUsageTotals[] }) {
                 </div>
               </TableCell>
               <TableCell className="text-right tabular-nums">
-                {formatDurationMs(row.machines.awake_ms)}
+                {formatDurationMs(row.totals.awake_ms)}
               </TableCell>
               <TableCell className="pr-4 text-right tabular-nums">
-                {formatDurationMs(row.machines.asleep_ms)}
+                {formatDurationMs(row.totals.asleep_ms)}
               </TableCell>
             </TableRow>
           ))}

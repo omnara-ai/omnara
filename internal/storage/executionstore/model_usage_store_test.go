@@ -10,18 +10,20 @@ import (
 
 func TestOrgUsageRequiresExplicitProjectScope(t *testing.T) {
 	store := &Store{}
-	input := SumOrgUsageInput{OrgID: uuid.New()}
-	report, err := store.SumOrgUsage(t.Context(), input)
+	input := UsageReportFilter{OrgID: uuid.New()}
+	records, err := store.SumModelUsage(t.Context(), input)
 	require.NoError(t, err)
-	require.Empty(t, report.Models)
-	require.Empty(t, report.MachinePools)
+	require.Empty(t, records)
+	report, err := store.SumMachineUsage(t.Context(), input, true)
+	require.NoError(t, err)
+	require.Empty(t, report)
 
 	input.ExcludeProjectIDs = []uuid.UUID{uuid.New()}
-	_, err = store.SumOrgUsage(t.Context(), input)
+	_, err = store.SumModelUsage(t.Context(), input)
 	require.Error(t, err)
 
-	input = SumOrgUsageInput{OrgID: input.OrgID, AllProjects: true, IncludeProjectIDs: []uuid.UUID{uuid.New()}}
-	_, err = store.SumOrgUsage(t.Context(), input)
+	input = UsageReportFilter{OrgID: input.OrgID, AllProjects: true, ProjectIDs: []uuid.UUID{uuid.New()}}
+	_, err = store.SumModelUsage(t.Context(), input)
 	require.Error(t, err)
 }
 
@@ -52,7 +54,7 @@ func TestUsageTotalsExceedOneCallsRange(t *testing.T) {
 		ProviderReportedCostUSD: modelenvelope.ProviderReportedCostUSD(largeTotal),
 		EffectiveCostUSD:        modelenvelope.ProviderReportedCostUSD(largeTotal),
 	}
-	totals, err := UsageReport{Models: []ModelUsageRecord{{Totals: item}, {Totals: item}}}.Totals()
+	totals, err := SumModelUsageTotals([]ModelUsageRecord{{Totals: item}, {Totals: item}})
 	require.NoError(t, err)
 	const want = "3999999999999999.999999999999996"
 	require.Equal(t, modelenvelope.ProviderReportedCostUSD(want), totals.ProviderReportedCostUSD, "totals")

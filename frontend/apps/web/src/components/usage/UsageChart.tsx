@@ -30,6 +30,7 @@ const axisTitles = {
   cost: 'Model cost (USD)',
   calls: 'Model calls',
   awake: 'Awake hours',
+  asleep: 'Asleep hours',
 } satisfies Record<UsageMeasure, string>
 
 export function UsageChart({ data, label }: { data: UsageChartData; label: string }) {

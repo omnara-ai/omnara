@@ -182,15 +182,20 @@ const (
 	operationGetOrgAPIKey                  operationID = "GetOrgAPIKey"
 	operationGetOrgOverview                operationID = "GetOrgOverview"
 	operationGetOrgUsage                   operationID = "GetOrgUsage"
+	operationGetOrgMachineUsage            operationID = "GetOrgMachineUsage"
 	operationListBudgets                   operationID = "ListBudgets"
 	operationCreateBudget                  operationID = "CreateBudget"
 	operationGetBudget                     operationID = "GetBudget"
 	operationUpdateBudget                  operationID = "UpdateBudget"
 	operationDeleteBudget                  operationID = "DeleteBudget"
 	operationGetProjectUsage               operationID = "GetProjectUsage"
+	operationGetProjectMachineUsage        operationID = "GetProjectMachineUsage"
 	operationGetAgentProfileUsage          operationID = "GetAgentProfileUsage"
+	operationGetAgentProfileMachineUsage   operationID = "GetAgentProfileMachineUsage"
 	operationGetAgentUsage                 operationID = "GetAgentUsage"
+	operationGetAgentMachineUsage          operationID = "GetAgentMachineUsage"
 	operationGetOrgUsageTimeseries         operationID = "GetOrgUsageTimeseries"
+	operationGetOrgMachineUsageTimeseries  operationID = "GetOrgMachineUsageTimeseries"
 	operationGetMachinePool                operationID = "GetMachinePool"
 	operationGetModelCatalog               operationID = "GetModelCatalog"
 	operationGetModelProviderConfig        operationID = "GetModelProviderConfig"
@@ -390,11 +395,18 @@ var openAPIOperationPolicies = map[operationID]operationPolicy{
 	operationListOrgIntegrations:        accountPolicy(orgScope(identitystore.OrgActionRead)),
 	operationListOrgAgentProfiles:       accountPolicy(orgScope(identitystore.OrgActionRead)),
 	operationListOrgMemoryStores:        accountPolicy(orgScope(identitystore.OrgActionRead)),
-	operationGetOrgUsage:                accountPolicy(orgScope(identitystore.OrgActionRead)),
-	operationGetProjectUsage:            accountPolicy(projectScope(identitystore.ProjectActionRead)),
-	operationGetAgentProfileUsage:       accountPolicy(projectScope(identitystore.ProjectActionRead)),
-	operationGetAgentUsage:              accountPolicy(agentScope(identitystore.AgentActionRead)),
-	operationGetOrgUsageTimeseries:      accountPolicy(orgScope(identitystore.OrgActionRead)),
+
+	operationGetOrgUsage:                  accountPolicy(orgScope(identitystore.OrgActionRead)),
+	operationGetOrgMachineUsage:           accountPolicy(orgScope(identitystore.OrgActionRead)),
+	operationGetProjectUsage:              accountPolicy(projectScope(identitystore.ProjectActionRead)),
+	operationGetProjectMachineUsage:       accountPolicy(projectScope(identitystore.ProjectActionRead)),
+	operationGetAgentProfileUsage:         accountPolicy(projectScope(identitystore.ProjectActionRead)),
+	operationGetAgentProfileMachineUsage:  accountPolicy(projectScope(identitystore.ProjectActionRead)),
+	operationGetAgentUsage:                accountPolicy(agentScope(identitystore.AgentActionRead)),
+	operationGetAgentMachineUsage:         accountPolicy(agentScope(identitystore.AgentActionRead)),
+	operationGetOrgUsageTimeseries:        accountPolicy(orgScope(identitystore.OrgActionRead)),
+	operationGetOrgMachineUsageTimeseries: accountPolicy(orgScope(identitystore.OrgActionRead)),
+
 	operationListVisibleProjects:        accountPolicy(orgScope(identitystore.OrgActionRead)),
 	operationListVisibleMachines:        accountPolicy(orgScope(identitystore.OrgActionRead)),
 	operationCreateSecret:               accountPolicy(orgScope(identitystore.OrgActionRead)),

@@ -3545,29 +3545,22 @@ export const zUsageTimeseriesInterval = z.enum([
 ]);
 
 /**
- * `sum_tokens` is input plus output tokens. `sum_cost` is cost in USD: the model's own pricing when set, otherwise the provider-reported cost, otherwise a list-price estimate; calls that could not be priced contribute nothing. `count_model_calls` counts model calls that recorded usage. `sum_machine_awake_ms` and `sum_machine_asleep_ms` are pool machine time in milliseconds; they can't be grouped by `model`, and model metrics can't be grouped by `machine_pool`.
+ * `sum_tokens` is input plus output tokens. `sum_cost` is cost in USD: the model's own pricing when set, otherwise the provider-reported cost, otherwise a list-price estimate; calls that could not be priced contribute nothing. `count_model_calls` counts model calls that recorded usage.
  */
 export const zUsageTimeseriesMetric = z.enum([
     'sum_tokens',
     'sum_input_tokens',
     'sum_output_tokens',
     'sum_cost',
-    'count_model_calls',
-    'sum_machine_awake_ms',
-    'sum_machine_asleep_ms'
+    'count_model_calls'
 ]);
 
-export const zUsageTimeseriesGroupBy = z.enum([
-    'model',
-    'machine_pool',
-    'profile'
-]);
+export const zUsageTimeseriesGroupBy = z.enum(['model', 'profile']);
 
 export const zUsageTimeseriesSeries = z.object({
     kind: z.enum([
         'all',
         'model',
-        'machine_pool',
         'profile',
         'no_profile',
         'other'
@@ -3578,6 +3571,64 @@ export const zUsageTimeseriesSeries = z.object({
     project_name: zResourceName.optional(),
     total: z.number().gte(0),
     values: z.array(z.number().gte(0))
+});
+
+/**
+ * Time pool machines spent `active`, split into awake and asleep. Asleep is while the machine's `connection_state` was `asleep`; awake is the rest, whether or not its daemon was connected. Counted up to now for machines still `active`.
+ */
+export const zMachineUsageTotals = z.object({
+    awake_ms: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    asleep_ms: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' })
+});
+
+export const zUsageMachinePool = z.object({
+    machine_pool_id: zMachinePoolId,
+    name: zResourceName
+});
+
+export const zMachinePoolUsageTotals = z.object({
+    machine_pool: zUsageMachinePool,
+    totals: zMachineUsageTotals
+});
+
+export const zMachineUsageReportGroupBy = z.enum(['machine_pool']);
+
+export const zMachineUsageReport = z.object({
+    totals: zMachineUsageTotals,
+    by_machine_pool: z.array(zMachinePoolUsageTotals).optional()
+});
+
+/**
+ * Total awake or asleep time in milliseconds across pool machines.
+ */
+export const zMachineUsageTimeseriesMetric = z.enum(['sum_machine_awake_ms', 'sum_machine_asleep_ms']);
+
+export const zMachineUsageTimeseriesGroupBy = z.enum(['machine_pool', 'profile']);
+
+export const zMachineUsageTimeseriesSeries = z.object({
+    kind: z.enum([
+        'all',
+        'machine_pool',
+        'profile',
+        'no_profile',
+        'other'
+    ]),
+    id: z.string().optional(),
+    name: zResourceName.optional(),
+    project_name: zResourceName.optional(),
+    total: z.number().gte(0),
+    values: z.array(z.number().gte(0))
+});
+
+export const zMachineUsageTimeseries = z.object({
+    metric: zMachineUsageTimeseriesMetric,
+    interval: zUsageTimeseriesInterval,
+    group_by: zMachineUsageTimeseriesGroupBy.optional(),
+    timezone: z.string(),
+    bucket_starts: z.array(zTimestamp),
+    until: zTimestamp,
+    totals: zMachineUsageTotals,
+    series: z.array(zMachineUsageTimeseriesSeries)
 });
 
 /**
@@ -3599,19 +3650,10 @@ export const zUsageCostTotals = z.object({
     model_calls_with_effective_cost: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' })
 });
 
-/**
- * Time pool machines spent `active`, split into awake and asleep. Asleep is while the machine's `connection_state` was `asleep`; awake is the rest, whether or not its daemon was connected. Counted up to now for machines still `active`.
- */
-export const zMachineUsageTotals = z.object({
-    awake_ms: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
-    asleep_ms: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' })
-});
-
 export const zUsageTotals = z.object({
     model_calls: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
     tokens: zUsageTokenTotals,
-    cost: zUsageCostTotals,
-    machines: zMachineUsageTotals
+    cost: zUsageCostTotals
 });
 
 /**
@@ -3667,20 +3709,9 @@ export const zModelUsageTotals = z.object({
     cost: zUsageCostTotals
 });
 
-export const zUsageMachinePool = z.object({
-    machine_pool_id: zMachinePoolId,
-    name: zResourceName
-});
-
-export const zMachinePoolUsageTotals = z.object({
-    machine_pool: zUsageMachinePool,
-    machines: zMachineUsageTotals
-});
-
 export const zUsageReport = z.object({
     totals: zUsageTotals,
-    by_model: z.array(zModelUsageTotals),
-    by_machine_pool: z.array(zMachinePoolUsageTotals)
+    by_model: z.array(zModelUsageTotals)
 });
 
 export const zCurrentUserIdentity = z.object({
@@ -4230,9 +4261,44 @@ export const zAgentIncludeUsage = z.boolean();
 export const zAgentProfileIncludeStats = z.boolean();
 
 /**
- * Start of the window `stats.usage` tallies, with `include_stats`. Must be a whole UTC hour. Omit to tally from the earliest recorded usage.
+ * Start of the window `stats.usage` tallies, with `include_stats`. Must be a whole UTC hour. Omit to tally from the earliest recorded call.
  */
 export const zAgentProfileStatsSince = z.iso.datetime({ offset: true });
+
+/**
+ * IANA time zone that decides where each bucket starts. Its offset from UTC must be a whole number of hours at each bucket start.
+ */
+export const zUsageChartTimezone = z.string().max(64).default('UTC');
+
+/**
+ * Bucket width. Omit to pick one from the window length: days up to 92 days, weeks up to 730 days, months beyond. Hourly buckets are used only when requested. The window may span at most 400 buckets.
+ */
+export const zUsageChartInterval = zUsageTimeseriesInterval;
+
+/**
+ * With `group_by`, how many groups get their own series, ranked by the metric. The rest are folded into one `other` series.
+ */
+export const zUsageChartGroupLimit = z.int().gte(1).lte(20).default(8);
+
+/**
+ * Only count usage from these projects.
+ */
+export const zUsageChartProjectIds = z.array(zProjectId).min(1).max(100);
+
+/**
+ * Only count usage from top-level agents launched from these agent profiles.
+ */
+export const zUsageChartAgentProfileIds = z.array(zAgentProfileId).min(1).max(100);
+
+/**
+ * With `agent_profile_ids`, also count usage from subagents spawned by those agents.
+ */
+export const zUsageChartIncludeSubagents = z.boolean().default(false);
+
+/**
+ * Set to `machine_pool` to include the breakdown by pool.
+ */
+export const zMachineUsageGroupBy = zMachineUsageReportGroupBy;
 
 /**
  * Only tally model calls started and machine time spent at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded usage.
@@ -4691,6 +4757,23 @@ export const zGetOrgUsageQuery = z.object({
  */
 export const zGetOrgUsageResponse = zUsageReport;
 
+export const zGetOrgMachineUsagePath = z.object({
+    orgID: zOrganizationId
+});
+
+export const zGetOrgMachineUsageQuery = z.object({
+    since: z.iso.datetime({ offset: true }).optional(),
+    until: z.iso.datetime({ offset: true }).optional(),
+    include_project_ids: z.array(zProjectId).min(1).max(100).optional(),
+    exclude_project_ids: z.array(zProjectId).min(1).max(100).optional(),
+    group_by: zMachineUsageReportGroupBy.optional()
+});
+
+/**
+ * Machine usage totals for the organization.
+ */
+export const zGetOrgMachineUsageResponse = zMachineUsageReport;
+
 export const zGetOrgUsageTimeseriesPath = z.object({
     orgID: zOrganizationId
 });
@@ -4712,6 +4795,28 @@ export const zGetOrgUsageTimeseriesQuery = z.object({
  * Usage timeseries.
  */
 export const zGetOrgUsageTimeseriesResponse = zUsageTimeseries;
+
+export const zGetOrgMachineUsageTimeseriesPath = z.object({
+    orgID: zOrganizationId
+});
+
+export const zGetOrgMachineUsageTimeseriesQuery = z.object({
+    since: z.iso.datetime({ offset: true }).optional(),
+    until: z.iso.datetime({ offset: true }).optional(),
+    timezone: z.string().max(64).optional().default('UTC'),
+    interval: zUsageTimeseriesInterval.optional(),
+    metric: zMachineUsageTimeseriesMetric.optional(),
+    group_by: zMachineUsageTimeseriesGroupBy.optional(),
+    group_limit: z.int().gte(1).lte(20).optional().default(8),
+    project_ids: z.array(zProjectId).min(1).max(100).optional(),
+    agent_profile_ids: z.array(zAgentProfileId).min(1).max(100).optional(),
+    include_subagents: z.boolean().optional().default(false)
+});
+
+/**
+ * Machine usage timeseries.
+ */
+export const zGetOrgMachineUsageTimeseriesResponse = zMachineUsageTimeseries;
 
 export const zListOrgAgentsPath = z.object({
     orgID: zOrganizationId
@@ -4828,6 +4933,22 @@ export const zGetProjectUsageQuery = z.object({
  * Usage totals for the project.
  */
 export const zGetProjectUsageResponse = zUsageReport;
+
+export const zGetProjectMachineUsagePath = z.object({
+    orgID: zOrganizationId,
+    projectID: zProjectId
+});
+
+export const zGetProjectMachineUsageQuery = z.object({
+    since: z.iso.datetime({ offset: true }).optional(),
+    until: z.iso.datetime({ offset: true }).optional(),
+    group_by: zMachineUsageReportGroupBy.optional()
+});
+
+/**
+ * Machine usage totals for the project.
+ */
+export const zGetProjectMachineUsageResponse = zMachineUsageReport;
 
 export const zListOrgMembersPath = z.object({
     orgID: z.string().regex(/^org_[a-z2-7]{26}$/)
@@ -5654,6 +5775,24 @@ export const zGetAgentProfileUsageQuery = z.object({
  */
 export const zGetAgentProfileUsageResponse = zUsageReport;
 
+export const zGetAgentProfileMachineUsagePath = z.object({
+    orgID: zOrganizationId,
+    projectID: zProjectId,
+    agentProfileID: zAgentProfileId
+});
+
+export const zGetAgentProfileMachineUsageQuery = z.object({
+    since: z.iso.datetime({ offset: true }).optional(),
+    until: z.iso.datetime({ offset: true }).optional(),
+    include_subagents: z.boolean().optional(),
+    group_by: zMachineUsageReportGroupBy.optional()
+});
+
+/**
+ * Machine usage totals for the agent profile.
+ */
+export const zGetAgentProfileMachineUsageResponse = zMachineUsageReport;
+
 export const zUpdateAgentProfileBody = zUpdateAgentProfileRequest;
 
 export const zUpdateAgentProfileHeaders = z.object({
@@ -5896,6 +6035,24 @@ export const zGetAgentUsageQuery = z.object({
  * Usage totals for the agent.
  */
 export const zGetAgentUsageResponse = zUsageReport;
+
+export const zGetAgentMachineUsagePath = z.object({
+    orgID: zOrganizationId,
+    projectID: zProjectId,
+    agentID: zAgentId
+});
+
+export const zGetAgentMachineUsageQuery = z.object({
+    since: z.iso.datetime({ offset: true }).optional(),
+    until: z.iso.datetime({ offset: true }).optional(),
+    include_subagents: z.boolean().optional(),
+    group_by: zMachineUsageReportGroupBy.optional()
+});
+
+/**
+ * Machine usage totals for the agent.
+ */
+export const zGetAgentMachineUsageResponse = zMachineUsageReport;
 
 export const zArchiveAgentPath = z.object({
     orgID: z.string().regex(/^org_[a-z2-7]{26}$/),

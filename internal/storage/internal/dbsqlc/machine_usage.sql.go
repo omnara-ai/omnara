@@ -161,7 +161,6 @@ WITH candidates AS (
         (NULL::uuid, pieces.agent_id, pieces.machine_pool_id),
         (pieces.agent_profile_id, NULL::uuid, NULL::uuid)
     ) scope(agent_profile_id, agent_id, machine_pool_id)
-    WHERE scope.agent_id IS NOT NULL OR scope.agent_profile_id IS NOT NULL
     GROUP BY pieces.org_id, pieces.project_id, scope.agent_profile_id, scope.agent_id, scope.machine_pool_id,
              pieces.hour
     ORDER BY scope.agent_id IS NOT NULL, pieces.project_id, scope.agent_profile_id, scope.agent_id
@@ -183,103 +182,79 @@ func (q *Queries) MergeHourlyMachineUsage(ctx context.Context, arg MergeHourlyMa
 	return column_1, err
 }
 
-const sumMachineUsageByAgentProfile = `-- name: SumMachineUsageByAgentProfile :many
-SELECT usage.agent_profile_id::uuid AS agent_profile_id,
-       sum(usage.active_ms)::bigint AS active_ms,
-       sum(usage.asleep_ms)::bigint AS asleep_ms
-FROM machine_usage_with_pending($1::uuid, $2::timestamptz, NULL::timestamptz) usage
-WHERE usage.project_id = ANY($3::uuid[])
-  AND usage.agent_profile_id = ANY($4::uuid[])
-  AND usage.agent_id IS NULL
-GROUP BY usage.agent_profile_id
+const sumMachineUsage = `-- name: SumMachineUsage :many
+WITH scoped AS (
+    SELECT usage.machine_pool_id, usage.active_ms, usage.asleep_ms
+    FROM machine_usage_for_series(
+        $1::uuid, $3::timestamptz, $4::timestamptz,
+        $5::uuid[], $6::uuid[], $7::boolean
+    ) usage
+    WHERE ($8::uuid[] IS NULL OR usage.project_id <> ALL($8::uuid[]))
+      AND $9::uuid[] IS NULL
+    UNION ALL
+    SELECT usage.machine_pool_id, usage.active_ms, usage.asleep_ms
+    FROM machine_usage_with_pending($1, $3, $4) usage
+    WHERE $9::uuid[] IS NOT NULL
+      AND usage.project_id = ($5::uuid[])[1]
+      AND usage.agent_profile_id IS NULL AND usage.agent_id IS NOT NULL
+      AND usage.agent_id = ANY(ARRAY(SELECT unnest($9::uuid[])))
+), totals AS (
+    SELECT CASE WHEN $2::boolean THEN machine_pool_id END AS pool_id,
+           sum(active_ms)::bigint AS active_ms, sum(asleep_ms)::bigint AS asleep_ms
+    FROM scoped
+    GROUP BY 1
+)
+SELECT pool.id AS machine_pool_id, coalesce(pool.name, '')::text AS machine_pool_name, t.active_ms, t.asleep_ms
+FROM totals t
+LEFT JOIN machine_pools pool ON pool.org_id = $1 AND pool.id = t.pool_id AND $2::boolean
+ORDER BY pool.name, pool.id
 `
 
-type SumMachineUsageByAgentProfileParams struct {
-	OrgID           uuid.UUID
-	Since           *time.Time
-	ProjectIds      []uuid.UUID
-	AgentProfileIds []uuid.UUID
+type SumMachineUsageParams struct {
+	OrgID                   uuid.UUID
+	ByPool                  bool
+	Since                   *time.Time
+	Until                   *time.Time
+	ProjectIds              []uuid.UUID
+	AgentProfileIds         []uuid.UUID
+	IncludeProfileSubagents bool
+	ExcludeProjectIds       []uuid.UUID
+	AgentIds                []uuid.UUID
 }
 
-type SumMachineUsageByAgentProfileRow struct {
-	AgentProfileID uuid.UUID
-	ActiveMs       int64
-	AsleepMs       int64
+type SumMachineUsageRow struct {
+	MachinePoolID   *uuid.UUID
+	MachinePoolName string
+	ActiveMs        int64
+	AsleepMs        int64
 }
 
-// Each profile's machine usage by its top-level agents and their subagents, for a page of profiles at once.
-func (q *Queries) SumMachineUsageByAgentProfile(ctx context.Context, arg SumMachineUsageByAgentProfileParams) ([]SumMachineUsageByAgentProfileRow, error) {
-	rows, err := q.db.Query(ctx, sumMachineUsageByAgentProfile,
+// @sqlc-vet-disable machine-pools-deleted-at
+func (q *Queries) SumMachineUsage(ctx context.Context, arg SumMachineUsageParams) ([]SumMachineUsageRow, error) {
+	rows, err := q.db.Query(ctx, sumMachineUsage,
 		arg.OrgID,
+		arg.ByPool,
 		arg.Since,
+		arg.Until,
 		arg.ProjectIds,
 		arg.AgentProfileIds,
+		arg.IncludeProfileSubagents,
+		arg.ExcludeProjectIds,
+		arg.AgentIds,
 	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []SumMachineUsageByAgentProfileRow{}
+	items := []SumMachineUsageRow{}
 	for rows.Next() {
-		var i SumMachineUsageByAgentProfileRow
-		if err := rows.Scan(&i.AgentProfileID, &i.ActiveMs, &i.AsleepMs); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const sumMachineUsageByAgentTree = `-- name: SumMachineUsageByAgentTree :many
-WITH RECURSIVE agent_trees AS (
-  SELECT agent.id, agent.id AS root_agent_id, 1 AS depth
-  FROM agents agent
-  WHERE agent.project_id = ANY($2::uuid[])
-    AND agent.id = ANY($3::uuid[])
-  UNION ALL
-  SELECT child.id, agent_trees.root_agent_id, agent_trees.depth + 1
-  FROM agents child
-  JOIN agent_trees ON child.parent_agent_id = agent_trees.id
-  WHERE child.project_id = ANY($2::uuid[])
-    AND agent_trees.depth < 64
-)
-SELECT agent_trees.root_agent_id::uuid AS agent_id,
-       sum(usage.active_ms)::bigint AS active_ms,
-       sum(usage.asleep_ms)::bigint AS asleep_ms
-FROM machine_usage_with_pending($1::uuid, NULL::timestamptz, NULL::timestamptz) usage
-JOIN agent_trees ON agent_trees.id = usage.agent_id
-WHERE usage.agent_profile_id IS NULL
-  AND usage.project_id = ANY($2::uuid[])
-  AND usage.agent_id = ANY(ARRAY(SELECT agent_trees.id FROM agent_trees))
-GROUP BY agent_trees.root_agent_id
-`
-
-type SumMachineUsageByAgentTreeParams struct {
-	OrgID      uuid.UUID
-	ProjectIds []uuid.UUID
-	AgentIds   []uuid.UUID
-}
-
-type SumMachineUsageByAgentTreeRow struct {
-	AgentID  uuid.UUID
-	ActiveMs int64
-	AsleepMs int64
-}
-
-// Each agent's machine usage by itself and its subagents, for a page of agents at once.
-func (q *Queries) SumMachineUsageByAgentTree(ctx context.Context, arg SumMachineUsageByAgentTreeParams) ([]SumMachineUsageByAgentTreeRow, error) {
-	rows, err := q.db.Query(ctx, sumMachineUsageByAgentTree, arg.OrgID, arg.ProjectIds, arg.AgentIds)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []SumMachineUsageByAgentTreeRow{}
-	for rows.Next() {
-		var i SumMachineUsageByAgentTreeRow
-		if err := rows.Scan(&i.AgentID, &i.ActiveMs, &i.AsleepMs); err != nil {
+		var i SumMachineUsageRow
+		if err := rows.Scan(
+			&i.MachinePoolID,
+			&i.MachinePoolName,
+			&i.ActiveMs,
+			&i.AsleepMs,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -291,66 +266,23 @@ func (q *Queries) SumMachineUsageByAgentTree(ctx context.Context, arg SumMachine
 }
 
 const sumMachineUsageByBucket = `-- name: SumMachineUsageByBucket :many
-WITH scoped AS (
-SELECT agent_id, machine_pool_id, started_at, ended_at, active_ms, asleep_ms
-FROM machine_usage_for_series(
-  $1::uuid, $2::timestamptz, $3::timestamptz,
-  $4::uuid[], $5::uuid[], $6::boolean
-) usage
-), usage_rollup AS MATERIALIZED (
-SELECT bucket.number AS bucket_number,
-       CASE WHEN $7::text = 'machine_pool' THEN usage.machine_pool_id END AS machine_pool_id,
-       CASE WHEN $7::text = 'profile' THEN usage.agent_id END AS agent_id,
-       sum(usage.active_ms * bucket.seconds / bucket.span_seconds)::bigint AS active_ms,
-       sum(usage.asleep_ms * bucket.seconds / bucket.span_seconds)::bigint AS asleep_ms
-FROM scoped usage
-CROSS JOIN LATERAL (
-    SELECT number,
-           extract(epoch FROM least(
-               usage.ended_at, coalesce(($8::timestamptz[])[number + 1], $3::timestamptz)
-           ) - greatest(usage.started_at, ($8::timestamptz[])[number])) AS seconds,
-           extract(epoch FROM usage.ended_at - usage.started_at) AS span_seconds
-    FROM unnest((ARRAY(SELECT generate_subscripts($8::timestamptz[], 1)))[
-        width_bucket(usage.started_at, $8::timestamptz[]) :
-        width_bucket(usage.ended_at - interval '1 microsecond', $8::timestamptz[])
-    ]) AS buckets(number)
-) bucket
-GROUP BY 1, 2, 3
-), agent_scope AS MATERIALIZED (
-SELECT agent.id AS agent_id, root.agent_profile_id
-FROM agents agent
-JOIN agents root ON root.project_id = agent.project_id AND root.id = agent.root_agent_id
-WHERE $7::text = 'profile'
-  AND agent.id IN (SELECT rollup.agent_id FROM usage_rollup rollup)
-), grouped AS MATERIALIZED (
-SELECT rollup.bucket_number, rollup.machine_pool_id, scope.agent_profile_id,
-       sum(rollup.active_ms)::bigint AS active_ms, sum(rollup.asleep_ms)::bigint AS asleep_ms
-FROM usage_rollup rollup
-LEFT JOIN agent_scope scope ON scope.agent_id = rollup.agent_id
-GROUP BY 1, 2, 3
-), profile_names AS MATERIALIZED (
-SELECT profile.id AS agent_profile_id, profile.name AS agent_profile_name, project.name AS project_name
-FROM agent_profiles profile
-JOIN projects project ON project.id = profile.project_id
-WHERE $7::text = 'profile'
-  AND profile.id = ANY(ARRAY(SELECT DISTINCT g.agent_profile_id FROM grouped g))
-), pool_names AS MATERIALIZED (
-SELECT pool.id AS machine_pool_id, pool.name AS machine_pool_name
-FROM machine_pools pool
-WHERE $7::text = 'machine_pool' AND pool.org_id = $1::uuid
-  AND pool.id = ANY(ARRAY(SELECT DISTINCT g.machine_pool_id FROM grouped g))
+WITH grouped AS MATERIALIZED (
+    SELECT b.bucket_number::integer AS bucket_number, b.group_id::uuid AS group_id,
+           b.active_ms::bigint AS active_ms, b.asleep_ms::bigint AS asleep_ms
+    FROM machine_usage_buckets(
+        $1::uuid, $2::timestamptz, $3::timestamptz,
+        $4::uuid[], $5::uuid[], $6::boolean,
+        $7::timestamptz[], false, $8::boolean
+    ) b
+), names AS MATERIALIZED (
+    SELECT pool.id, pool.name FROM machine_pools pool
+    WHERE $8::boolean AND pool.org_id = $1
+      AND pool.id = ANY(ARRAY(SELECT DISTINCT group_id FROM grouped))
 )
-SELECT g.bucket_number::integer AS bucket_number,
-       pool.machine_pool_id,
-       coalesce(pool.machine_pool_name, '')::text AS machine_pool_name,
-       g.agent_profile_id,
-       coalesce(profile.agent_profile_name, '')::text AS agent_profile_name,
-       coalesce(profile.project_name, '')::text AS project_name,
+SELECT g.bucket_number, names.id AS machine_pool_id, coalesce(names.name, '')::text AS machine_pool_name,
        g.active_ms, g.asleep_ms
-FROM grouped g
-LEFT JOIN pool_names pool ON pool.machine_pool_id = g.machine_pool_id
-LEFT JOIN profile_names profile ON profile.agent_profile_id = g.agent_profile_id
-ORDER BY g.bucket_number, pool.machine_pool_id, g.agent_profile_id
+FROM grouped g LEFT JOIN names ON names.id = g.group_id
+ORDER BY g.bucket_number, names.id
 `
 
 type SumMachineUsageByBucketParams struct {
@@ -360,24 +292,19 @@ type SumMachineUsageByBucketParams struct {
 	ProjectIds              []uuid.UUID
 	AgentProfileIds         []uuid.UUID
 	IncludeProfileSubagents bool
-	GroupBy                 string
 	BucketStarts            []time.Time
+	ByPool                  bool
 }
 
 type SumMachineUsageByBucketRow struct {
-	BucketNumber     int32
-	MachinePoolID    *uuid.UUID
-	MachinePoolName  string
-	AgentProfileID   *uuid.UUID
-	AgentProfileName string
-	ProjectName      string
-	ActiveMs         int64
-	AsleepMs         int64
+	BucketNumber    int32
+	MachinePoolID   *uuid.UUID
+	MachinePoolName string
+	ActiveMs        int64
+	AsleepMs        int64
 }
 
-// @sqlc-vet-disable machine-pools-deleted-at agent-profiles-deleted-at projects-deleted-at
-// Usage must still resolve when its machine pool, profile, or project is soft deleted.
-// Project names tell apart same-named profiles.
+// @sqlc-vet-disable machine-pools-deleted-at
 func (q *Queries) SumMachineUsageByBucket(ctx context.Context, arg SumMachineUsageByBucketParams) ([]SumMachineUsageByBucketRow, error) {
 	rows, err := q.db.Query(ctx, sumMachineUsageByBucket,
 		arg.OrgID,
@@ -386,8 +313,8 @@ func (q *Queries) SumMachineUsageByBucket(ctx context.Context, arg SumMachineUsa
 		arg.ProjectIds,
 		arg.AgentProfileIds,
 		arg.IncludeProfileSubagents,
-		arg.GroupBy,
 		arg.BucketStarts,
+		arg.ByPool,
 	)
 	if err != nil {
 		return nil, err
@@ -400,6 +327,78 @@ func (q *Queries) SumMachineUsageByBucket(ctx context.Context, arg SumMachineUsa
 			&i.BucketNumber,
 			&i.MachinePoolID,
 			&i.MachinePoolName,
+			&i.ActiveMs,
+			&i.AsleepMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const sumMachineUsageByProfileBucket = `-- name: SumMachineUsageByProfileBucket :many
+WITH grouped AS MATERIALIZED (
+    SELECT b.bucket_number::integer AS bucket_number, b.group_id::uuid AS group_id,
+           b.active_ms::bigint AS active_ms, b.asleep_ms::bigint AS asleep_ms
+    FROM machine_usage_buckets(
+        $1::uuid, $2::timestamptz, $3::timestamptz,
+        $4::uuid[], $5::uuid[], $6::boolean,
+        $7::timestamptz[], true, false
+    ) b
+), names AS MATERIALIZED (
+    SELECT profile.id, profile.name, project.name AS project_name FROM agent_profiles profile
+    JOIN projects project ON project.id = profile.project_id
+    WHERE profile.id = ANY(ARRAY(SELECT DISTINCT group_id FROM grouped))
+)
+SELECT g.bucket_number, names.id AS agent_profile_id, coalesce(names.name, '')::text AS agent_profile_name,
+       coalesce(names.project_name, '')::text AS project_name, g.active_ms, g.asleep_ms
+FROM grouped g LEFT JOIN names ON names.id = g.group_id
+ORDER BY g.bucket_number, names.id
+`
+
+type SumMachineUsageByProfileBucketParams struct {
+	OrgID                   uuid.UUID
+	Since                   time.Time
+	Until                   time.Time
+	ProjectIds              []uuid.UUID
+	AgentProfileIds         []uuid.UUID
+	IncludeProfileSubagents bool
+	BucketStarts            []time.Time
+}
+
+type SumMachineUsageByProfileBucketRow struct {
+	BucketNumber     int32
+	AgentProfileID   *uuid.UUID
+	AgentProfileName string
+	ProjectName      string
+	ActiveMs         int64
+	AsleepMs         int64
+}
+
+// @sqlc-vet-disable agent-profiles-deleted-at projects-deleted-at
+func (q *Queries) SumMachineUsageByProfileBucket(ctx context.Context, arg SumMachineUsageByProfileBucketParams) ([]SumMachineUsageByProfileBucketRow, error) {
+	rows, err := q.db.Query(ctx, sumMachineUsageByProfileBucket,
+		arg.OrgID,
+		arg.Since,
+		arg.Until,
+		arg.ProjectIds,
+		arg.AgentProfileIds,
+		arg.IncludeProfileSubagents,
+		arg.BucketStarts,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SumMachineUsageByProfileBucketRow{}
+	for rows.Next() {
+		var i SumMachineUsageByProfileBucketRow
+		if err := rows.Scan(
+			&i.BucketNumber,
 			&i.AgentProfileID,
 			&i.AgentProfileName,
 			&i.ProjectName,
@@ -414,110 +413,4 @@ func (q *Queries) SumMachineUsageByBucket(ctx context.Context, arg SumMachineUsa
 		return nil, err
 	}
 	return items, nil
-}
-
-const sumMachineUsageByPool = `-- name: SumMachineUsageByPool :many
-SELECT pool.id AS machine_pool_id,
-       pool.name AS machine_pool_name,
-       sum(usage.active_ms)::bigint AS active_ms,
-       sum(usage.asleep_ms)::bigint AS asleep_ms
-FROM machine_usage_for_series(
-  $1::uuid, $2::timestamptz, $3::timestamptz,
-  $4::uuid[], $5::uuid[], $6::boolean
-) usage
-JOIN machine_pools pool ON pool.org_id = usage.org_id AND pool.id = usage.machine_pool_id
-WHERE ($7::uuid[] IS NULL OR usage.project_id <> ALL($7::uuid[]))
-  AND ($8::uuid[] IS NULL OR usage.agent_id = ANY($8::uuid[]))
-GROUP BY pool.id, pool.name
-ORDER BY pool.name, pool.id
-`
-
-type SumMachineUsageByPoolParams struct {
-	OrgID                   uuid.UUID
-	Since                   *time.Time
-	Until                   *time.Time
-	ProjectIds              []uuid.UUID
-	AgentProfileIds         []uuid.UUID
-	IncludeProfileSubagents bool
-	ExcludeProjectIds       []uuid.UUID
-	AgentIds                []uuid.UUID
-}
-
-type SumMachineUsageByPoolRow struct {
-	MachinePoolID   uuid.UUID
-	MachinePoolName string
-	ActiveMs        int64
-	AsleepMs        int64
-}
-
-// @sqlc-vet-disable machine-pools-deleted-at
-// Usage must still resolve when the machine pool is soft deleted.
-func (q *Queries) SumMachineUsageByPool(ctx context.Context, arg SumMachineUsageByPoolParams) ([]SumMachineUsageByPoolRow, error) {
-	rows, err := q.db.Query(ctx, sumMachineUsageByPool,
-		arg.OrgID,
-		arg.Since,
-		arg.Until,
-		arg.ProjectIds,
-		arg.AgentProfileIds,
-		arg.IncludeProfileSubagents,
-		arg.ExcludeProjectIds,
-		arg.AgentIds,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []SumMachineUsageByPoolRow{}
-	for rows.Next() {
-		var i SumMachineUsageByPoolRow
-		if err := rows.Scan(
-			&i.MachinePoolID,
-			&i.MachinePoolName,
-			&i.ActiveMs,
-			&i.AsleepMs,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const sumMachineUsageTotals = `-- name: SumMachineUsageTotals :one
-SELECT coalesce(sum(active_ms), 0)::bigint AS active_ms, coalesce(sum(asleep_ms), 0)::bigint AS asleep_ms
-FROM machine_usage_for_series(
-  $1::uuid, $2::timestamptz, $3::timestamptz,
-  $4::uuid[], $5::uuid[], $6::boolean
-) usage
-`
-
-type SumMachineUsageTotalsParams struct {
-	OrgID                   uuid.UUID
-	Since                   time.Time
-	Until                   time.Time
-	ProjectIds              []uuid.UUID
-	AgentProfileIds         []uuid.UUID
-	IncludeProfileSubagents bool
-}
-
-type SumMachineUsageTotalsRow struct {
-	ActiveMs int64
-	AsleepMs int64
-}
-
-func (q *Queries) SumMachineUsageTotals(ctx context.Context, arg SumMachineUsageTotalsParams) (SumMachineUsageTotalsRow, error) {
-	row := q.db.QueryRow(ctx, sumMachineUsageTotals,
-		arg.OrgID,
-		arg.Since,
-		arg.Until,
-		arg.ProjectIds,
-		arg.AgentProfileIds,
-		arg.IncludeProfileSubagents,
-	)
-	var i SumMachineUsageTotalsRow
-	err := row.Scan(&i.ActiveMs, &i.AsleepMs)
-	return i, err
 }

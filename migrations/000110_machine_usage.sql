@@ -219,8 +219,7 @@ UNION ALL
 SELECT periods.org_id, periods.project_id, periods.agent_profile_id, NULL::uuid, NULL::uuid, periods.started_at,
        periods.ended_at, CASE WHEN periods.period_kind = 'active' THEN periods.ms ELSE 0 END,
        CASE WHEN periods.period_kind = 'asleep' THEN periods.ms ELSE 0 END
-FROM periods
-WHERE periods.agent_profile_id IS NOT NULL;
+FROM periods;
 
 -- +goose StatementBegin
 CREATE FUNCTION machine_usage_with_pending(
@@ -283,5 +282,85 @@ AS $$
           JOIN agents member ON member.project_id = root.project_id AND member.root_agent_id = root.id
           WHERE p_subagents
       ))
+$$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+CREATE FUNCTION machine_usage_for_profile_chart(
+    p_org_id uuid, p_since timestamptz, p_until timestamptz,
+    p_projects uuid[], p_profiles uuid[], p_subagents boolean
+)
+RETURNS SETOF machine_usage_spans
+LANGUAGE sql STABLE PARALLEL SAFE
+AS $$
+    WITH roots AS MATERIALIZED (
+        SELECT root.id, root.agent_profile_id
+        FROM agents root
+        WHERE p_profiles IS NOT NULL AND NOT p_subagents
+          AND root.org_id = p_org_id AND root.parent_agent_id IS NULL
+          AND root.agent_profile_id = ANY(p_profiles)
+          AND (p_projects IS NULL OR root.project_id = ANY(p_projects))
+    ), scoped AS NOT MATERIALIZED (
+        SELECT u.* FROM machine_usage_with_pending(p_org_id, p_since, p_until) u
+    )
+    SELECT u.* FROM scoped u
+    WHERE p_profiles IS NULL AND p_projects IS NULL AND u.machine_pool_id IS NULL
+    UNION ALL
+    SELECT u.* FROM scoped u
+    WHERE p_profiles IS NULL AND p_projects IS NOT NULL AND u.machine_pool_id IS NULL
+      AND u.project_id = ANY(p_projects)
+      AND u.project_id BETWEEN
+          (SELECT id FROM unnest(p_projects) AS project(id) ORDER BY id LIMIT 1)
+          AND (SELECT id FROM unnest(p_projects) AS project(id) ORDER BY id DESC NULLS LAST LIMIT 1)
+    UNION ALL
+    SELECT u.* FROM scoped u
+    WHERE p_profiles IS NOT NULL AND p_subagents AND u.agent_id IS NULL AND u.agent_profile_id IS NOT NULL
+      AND u.agent_profile_id = ANY(p_profiles)
+      AND (p_projects IS NULL OR u.project_id = ANY(p_projects))
+    UNION ALL
+    SELECT u.org_id, u.project_id, r.agent_profile_id, u.agent_id, u.machine_pool_id,
+           u.started_at, u.ended_at, u.active_ms, u.asleep_ms
+    FROM scoped u JOIN roots r ON r.id = u.agent_id
+    WHERE p_profiles IS NOT NULL AND NOT p_subagents AND u.agent_id IS NOT NULL AND u.agent_profile_id IS NULL
+      AND (p_projects IS NULL OR u.project_id = ANY(p_projects))
+      AND u.agent_id = ANY(ARRAY(SELECT id FROM roots))
+$$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+CREATE FUNCTION machine_usage_buckets(
+    p_org_id uuid, p_since timestamptz, p_until timestamptz, p_projects uuid[], p_profiles uuid[],
+    p_subagents boolean, p_starts timestamptz[], p_by_profile boolean, p_by_pool boolean
+)
+RETURNS TABLE (bucket_number integer, group_id uuid, active_ms bigint, asleep_ms bigint)
+LANGUAGE sql STABLE PARALLEL SAFE
+AS $$
+    WITH scoped AS (
+        SELECT CASE WHEN p_by_pool THEN u.machine_pool_id END AS group_id,
+               u.started_at, u.ended_at, u.active_ms, u.asleep_ms
+        FROM machine_usage_for_series(p_org_id, p_since, p_until, p_projects, p_profiles, p_subagents) u
+        WHERE NOT p_by_profile
+        UNION ALL
+        SELECT u.agent_profile_id, u.started_at, u.ended_at, u.active_ms, u.asleep_ms
+        FROM machine_usage_for_profile_chart(p_org_id, p_since, p_until, p_projects, p_profiles, p_subagents) u
+        WHERE p_by_profile
+    ), segments AS (
+        SELECT scoped.*, unnest((ARRAY(SELECT generate_subscripts(p_starts, 1)))[
+            width_bucket(started_at, p_starts) :
+            width_bucket(ended_at - interval '1 microsecond', p_starts)
+        ]) AS n
+        FROM scoped
+    ), clipped AS (
+        SELECT segments.*, greatest(started_at, p_starts[n]) AS lo,
+               least(ended_at, coalesce(p_starts[n + 1], p_until)) AS hi
+        FROM segments
+    )
+    SELECT n, c.group_id,
+           sum(CASE WHEN c.active_ms = 0 THEN 0 WHEN lo = started_at AND hi = ended_at THEN c.active_ms
+                    ELSE (extract(epoch FROM hi - lo) * 1000)::bigint END)::bigint,
+           sum(CASE WHEN c.asleep_ms = 0 THEN 0 WHEN lo = started_at AND hi = ended_at THEN c.asleep_ms
+                    ELSE (extract(epoch FROM hi - lo) * 1000)::bigint END)::bigint
+    FROM clipped c
+    GROUP BY 1, 2
 $$;
 -- +goose StatementEnd

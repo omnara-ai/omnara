@@ -677,7 +677,7 @@ SELECT $1,$3,2,'model_output',id,now() FROM output`, agent, call, turn)
 	}
 	first := func(projects, profiles []uuid.UUID, children bool, end, want time.Time) {
 		t.Helper()
-		got, ok, err := store.FirstUsageAt(ctx, executionstore.UsageSeriesFilter{
+		got, ok, err := store.FirstModelUsageAt(ctx, executionstore.UsageSeriesFilter{
 			OrgID: f.org, AllProjects: projects == nil, ProjectIDs: projects, AgentProfileIDs: profiles,
 			IncludeProfileSubagents: children, Until: end,
 		})

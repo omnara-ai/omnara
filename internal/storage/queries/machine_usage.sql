@@ -45,7 +45,6 @@ WITH candidates AS (
         (NULL::uuid, pieces.agent_id, pieces.machine_pool_id),
         (pieces.agent_profile_id, NULL::uuid, NULL::uuid)
     ) scope(agent_profile_id, agent_id, machine_pool_id)
-    WHERE scope.agent_id IS NOT NULL OR scope.agent_profile_id IS NOT NULL
     GROUP BY pieces.org_id, pieces.project_id, scope.agent_profile_id, scope.agent_id, scope.machine_pool_id,
              pieces.hour
     ORDER BY scope.agent_id IS NOT NULL, pieces.project_id, scope.agent_profile_id, scope.agent_id
@@ -60,94 +59,73 @@ SELECT count(*)::bigint FROM (
     SELECT 1 FROM machine_usage_periods WHERE (merged_until < ended_at) IS TRUE LIMIT sqlc.arg(row_limit)
 ) pending;
 
--- name: SumMachineUsageByPool :many
+-- name: SumMachineUsage :many
 -- @sqlc-vet-disable machine-pools-deleted-at
--- Usage must still resolve when the machine pool is soft deleted.
-SELECT pool.id AS machine_pool_id,
-       pool.name AS machine_pool_name,
-       sum(usage.active_ms)::bigint AS active_ms,
-       sum(usage.asleep_ms)::bigint AS asleep_ms
-FROM machine_usage_for_series(
-  sqlc.arg(org_id)::uuid, sqlc.narg(since)::timestamptz, sqlc.narg(until)::timestamptz,
-  sqlc.narg(project_ids)::uuid[], sqlc.narg(agent_profile_ids)::uuid[], sqlc.arg(include_profile_subagents)::boolean
-) usage
-JOIN machine_pools pool ON pool.org_id = usage.org_id AND pool.id = usage.machine_pool_id
-WHERE (sqlc.narg(exclude_project_ids)::uuid[] IS NULL OR usage.project_id <> ALL(sqlc.narg(exclude_project_ids)::uuid[]))
-  AND (sqlc.narg(agent_ids)::uuid[] IS NULL OR usage.agent_id = ANY(sqlc.narg(agent_ids)::uuid[]))
-GROUP BY pool.id, pool.name
+WITH scoped AS (
+    SELECT usage.machine_pool_id, usage.active_ms, usage.asleep_ms
+    FROM machine_usage_for_series(
+        sqlc.arg(org_id)::uuid, sqlc.narg(since)::timestamptz, sqlc.narg(until)::timestamptz,
+        sqlc.narg(project_ids)::uuid[], sqlc.narg(agent_profile_ids)::uuid[], sqlc.arg(include_profile_subagents)::boolean
+    ) usage
+    WHERE (sqlc.narg(exclude_project_ids)::uuid[] IS NULL OR usage.project_id <> ALL(sqlc.narg(exclude_project_ids)::uuid[]))
+      AND sqlc.narg(agent_ids)::uuid[] IS NULL
+    UNION ALL
+    SELECT usage.machine_pool_id, usage.active_ms, usage.asleep_ms
+    FROM machine_usage_with_pending(sqlc.arg(org_id), sqlc.narg(since), sqlc.narg(until)) usage
+    WHERE sqlc.narg(agent_ids)::uuid[] IS NOT NULL
+      AND usage.project_id = (sqlc.narg(project_ids)::uuid[])[1]
+      AND usage.agent_profile_id IS NULL AND usage.agent_id IS NOT NULL
+      AND usage.agent_id = ANY(ARRAY(SELECT unnest(sqlc.narg(agent_ids)::uuid[])))
+), totals AS (
+    SELECT CASE WHEN sqlc.arg(by_pool)::boolean THEN machine_pool_id END AS pool_id,
+           sum(active_ms)::bigint AS active_ms, sum(asleep_ms)::bigint AS asleep_ms
+    FROM scoped
+    GROUP BY 1
+)
+SELECT pool.id AS machine_pool_id, coalesce(pool.name, '')::text AS machine_pool_name, t.active_ms, t.asleep_ms
+FROM totals t
+LEFT JOIN machine_pools pool ON pool.org_id = sqlc.arg(org_id) AND pool.id = t.pool_id AND sqlc.arg(by_pool)::boolean
 ORDER BY pool.name, pool.id;
 
--- name: SumMachineUsageTotals :one
-SELECT coalesce(sum(active_ms), 0)::bigint AS active_ms, coalesce(sum(asleep_ms), 0)::bigint AS asleep_ms
-FROM machine_usage_for_series(
-  sqlc.arg(org_id)::uuid, sqlc.arg(since)::timestamptz, sqlc.arg(until)::timestamptz,
-  sqlc.narg(project_ids)::uuid[], sqlc.narg(agent_profile_ids)::uuid[], sqlc.arg(include_profile_subagents)::boolean
-) usage;
-
 -- name: SumMachineUsageByBucket :many
--- @sqlc-vet-disable machine-pools-deleted-at agent-profiles-deleted-at projects-deleted-at
--- Usage must still resolve when its machine pool, profile, or project is soft deleted.
--- Project names tell apart same-named profiles.
-WITH scoped AS (
-SELECT agent_id, machine_pool_id, started_at, ended_at, active_ms, asleep_ms
-FROM machine_usage_for_series(
-  sqlc.arg(org_id)::uuid, sqlc.arg(since)::timestamptz, sqlc.arg(until)::timestamptz,
-  sqlc.narg(project_ids)::uuid[], sqlc.narg(agent_profile_ids)::uuid[], sqlc.arg(include_profile_subagents)::boolean
-) usage
-), usage_rollup AS MATERIALIZED (
-SELECT bucket.number AS bucket_number,
-       CASE WHEN sqlc.arg(group_by)::text = 'machine_pool' THEN usage.machine_pool_id END AS machine_pool_id,
-       CASE WHEN sqlc.arg(group_by)::text = 'profile' THEN usage.agent_id END AS agent_id,
-       sum(usage.active_ms * bucket.seconds / bucket.span_seconds)::bigint AS active_ms,
-       sum(usage.asleep_ms * bucket.seconds / bucket.span_seconds)::bigint AS asleep_ms
-FROM scoped usage
-CROSS JOIN LATERAL (
-    SELECT number,
-           extract(epoch FROM least(
-               usage.ended_at, coalesce((sqlc.arg(bucket_starts)::timestamptz[])[number + 1], sqlc.arg(until)::timestamptz)
-           ) - greatest(usage.started_at, (sqlc.arg(bucket_starts)::timestamptz[])[number])) AS seconds,
-           extract(epoch FROM usage.ended_at - usage.started_at) AS span_seconds
-    FROM unnest((ARRAY(SELECT generate_subscripts(sqlc.arg(bucket_starts)::timestamptz[], 1)))[
-        width_bucket(usage.started_at, sqlc.arg(bucket_starts)::timestamptz[]) :
-        width_bucket(usage.ended_at - interval '1 microsecond', sqlc.arg(bucket_starts)::timestamptz[])
-    ]) AS buckets(number)
-) bucket
-GROUP BY 1, 2, 3
-), agent_scope AS MATERIALIZED (
-SELECT agent.id AS agent_id, root.agent_profile_id
-FROM agents agent
-JOIN agents root ON root.project_id = agent.project_id AND root.id = agent.root_agent_id
-WHERE sqlc.arg(group_by)::text = 'profile'
-  AND agent.id IN (SELECT rollup.agent_id FROM usage_rollup rollup)
-), grouped AS MATERIALIZED (
-SELECT rollup.bucket_number, rollup.machine_pool_id, scope.agent_profile_id,
-       sum(rollup.active_ms)::bigint AS active_ms, sum(rollup.asleep_ms)::bigint AS asleep_ms
-FROM usage_rollup rollup
-LEFT JOIN agent_scope scope ON scope.agent_id = rollup.agent_id
-GROUP BY 1, 2, 3
-), profile_names AS MATERIALIZED (
-SELECT profile.id AS agent_profile_id, profile.name AS agent_profile_name, project.name AS project_name
-FROM agent_profiles profile
-JOIN projects project ON project.id = profile.project_id
-WHERE sqlc.arg(group_by)::text = 'profile'
-  AND profile.id = ANY(ARRAY(SELECT DISTINCT g.agent_profile_id FROM grouped g))
-), pool_names AS MATERIALIZED (
-SELECT pool.id AS machine_pool_id, pool.name AS machine_pool_name
-FROM machine_pools pool
-WHERE sqlc.arg(group_by)::text = 'machine_pool' AND pool.org_id = sqlc.arg(org_id)::uuid
-  AND pool.id = ANY(ARRAY(SELECT DISTINCT g.machine_pool_id FROM grouped g))
+-- @sqlc-vet-disable machine-pools-deleted-at
+WITH grouped AS MATERIALIZED (
+    SELECT b.bucket_number::integer AS bucket_number, b.group_id::uuid AS group_id,
+           b.active_ms::bigint AS active_ms, b.asleep_ms::bigint AS asleep_ms
+    FROM machine_usage_buckets(
+        sqlc.arg(org_id)::uuid, sqlc.arg(since)::timestamptz, sqlc.arg(until)::timestamptz,
+        sqlc.narg(project_ids)::uuid[], sqlc.narg(agent_profile_ids)::uuid[], sqlc.arg(include_profile_subagents)::boolean,
+        sqlc.arg(bucket_starts)::timestamptz[], false, sqlc.arg(by_pool)::boolean
+    ) b
+), names AS MATERIALIZED (
+    SELECT pool.id, pool.name FROM machine_pools pool
+    WHERE sqlc.arg(by_pool)::boolean AND pool.org_id = sqlc.arg(org_id)
+      AND pool.id = ANY(ARRAY(SELECT DISTINCT group_id FROM grouped))
 )
-SELECT g.bucket_number::integer AS bucket_number,
-       pool.machine_pool_id,
-       coalesce(pool.machine_pool_name, '')::text AS machine_pool_name,
-       g.agent_profile_id,
-       coalesce(profile.agent_profile_name, '')::text AS agent_profile_name,
-       coalesce(profile.project_name, '')::text AS project_name,
+SELECT g.bucket_number, names.id AS machine_pool_id, coalesce(names.name, '')::text AS machine_pool_name,
        g.active_ms, g.asleep_ms
-FROM grouped g
-LEFT JOIN pool_names pool ON pool.machine_pool_id = g.machine_pool_id
-LEFT JOIN profile_names profile ON profile.agent_profile_id = g.agent_profile_id
-ORDER BY g.bucket_number, pool.machine_pool_id, g.agent_profile_id;
+FROM grouped g LEFT JOIN names ON names.id = g.group_id
+ORDER BY g.bucket_number, names.id;
+
+-- name: SumMachineUsageByProfileBucket :many
+-- @sqlc-vet-disable agent-profiles-deleted-at projects-deleted-at
+WITH grouped AS MATERIALIZED (
+    SELECT b.bucket_number::integer AS bucket_number, b.group_id::uuid AS group_id,
+           b.active_ms::bigint AS active_ms, b.asleep_ms::bigint AS asleep_ms
+    FROM machine_usage_buckets(
+        sqlc.arg(org_id)::uuid, sqlc.arg(since)::timestamptz, sqlc.arg(until)::timestamptz,
+        sqlc.narg(project_ids)::uuid[], sqlc.narg(agent_profile_ids)::uuid[], sqlc.arg(include_profile_subagents)::boolean,
+        sqlc.arg(bucket_starts)::timestamptz[], true, false
+    ) b
+), names AS MATERIALIZED (
+    SELECT profile.id, profile.name, project.name AS project_name FROM agent_profiles profile
+    JOIN projects project ON project.id = profile.project_id
+    WHERE profile.id = ANY(ARRAY(SELECT DISTINCT group_id FROM grouped))
+)
+SELECT g.bucket_number, names.id AS agent_profile_id, coalesce(names.name, '')::text AS agent_profile_name,
+       coalesce(names.project_name, '')::text AS project_name, g.active_ms, g.asleep_ms
+FROM grouped g LEFT JOIN names ON names.id = g.group_id
+ORDER BY g.bucket_number, names.id;
 
 -- name: FirstMachineUsageAt :one
 -- @sqlc-vet-disable agent-profiles-deleted-at
@@ -211,38 +189,3 @@ FROM (
     LIMIT 1
 ) first_use
 WHERE first_use.started_at IS NOT NULL;
-
--- name: SumMachineUsageByAgentProfile :many
--- Each profile's machine usage by its top-level agents and their subagents, for a page of profiles at once.
-SELECT usage.agent_profile_id::uuid AS agent_profile_id,
-       sum(usage.active_ms)::bigint AS active_ms,
-       sum(usage.asleep_ms)::bigint AS asleep_ms
-FROM machine_usage_with_pending(sqlc.arg(org_id)::uuid, sqlc.narg(since)::timestamptz, NULL::timestamptz) usage
-WHERE usage.project_id = ANY(sqlc.arg(project_ids)::uuid[])
-  AND usage.agent_profile_id = ANY(sqlc.arg(agent_profile_ids)::uuid[])
-  AND usage.agent_id IS NULL
-GROUP BY usage.agent_profile_id;
-
--- name: SumMachineUsageByAgentTree :many
--- Each agent's machine usage by itself and its subagents, for a page of agents at once.
-WITH RECURSIVE agent_trees AS (
-  SELECT agent.id, agent.id AS root_agent_id, 1 AS depth
-  FROM agents agent
-  WHERE agent.project_id = ANY(sqlc.arg(project_ids)::uuid[])
-    AND agent.id = ANY(sqlc.arg(agent_ids)::uuid[])
-  UNION ALL
-  SELECT child.id, agent_trees.root_agent_id, agent_trees.depth + 1
-  FROM agents child
-  JOIN agent_trees ON child.parent_agent_id = agent_trees.id
-  WHERE child.project_id = ANY(sqlc.arg(project_ids)::uuid[])
-    AND agent_trees.depth < 64
-)
-SELECT agent_trees.root_agent_id::uuid AS agent_id,
-       sum(usage.active_ms)::bigint AS active_ms,
-       sum(usage.asleep_ms)::bigint AS asleep_ms
-FROM machine_usage_with_pending(sqlc.arg(org_id)::uuid, NULL::timestamptz, NULL::timestamptz) usage
-JOIN agent_trees ON agent_trees.id = usage.agent_id
-WHERE usage.agent_profile_id IS NULL
-  AND usage.project_id = ANY(sqlc.arg(project_ids)::uuid[])
-  AND usage.agent_id = ANY(ARRAY(SELECT agent_trees.id FROM agent_trees))
-GROUP BY agent_trees.root_agent_id;

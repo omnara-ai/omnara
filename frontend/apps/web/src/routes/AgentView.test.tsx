@@ -99,10 +99,8 @@ const emptyUsage: UsageReport = {
       effective_usd: '0',
       model_calls_with_effective_cost: 0,
     },
-    machines: { awake_ms: 0, asleep_ms: 0 },
   },
   by_model: [],
-  by_machine_pool: [],
 }
 
 const dom = setupTestRoot()
@@ -123,7 +121,7 @@ const idleActivity: AgentActivity = {
   working_subagents: { count: 0, agent_ids: [] },
 }
 
-function buildApi(agents: Map<string, Agent>) {
+function buildApi(agents: Map<string, Agent>, usage: UsageReport = emptyUsage) {
   const emptyEvents = jsonResponse({
     data: [],
     has_more: false,
@@ -248,7 +246,12 @@ function buildApi(agents: Map<string, Agent>) {
       {
         method: 'GET',
         path: `/api/v1/orgs/${orgId}/projects/${projectId}/agents/${agentId}/usage`,
-        respond: () => Response.json(emptyUsage),
+        respond: () => Response.json(usage),
+      },
+      {
+        method: 'GET',
+        path: `/api/v1/orgs/${orgId}/projects/${projectId}/agents/${agentId}/machine-usage`,
+        respond: () => jsonResponse({ totals: { awake_ms: 3600000, asleep_ms: 0 } }),
       },
       {
         method: 'GET',
@@ -262,14 +265,14 @@ function buildApi(agents: Map<string, Agent>) {
 function mountAgentView(
   initialEntry: string,
   extraAgents: Agent[] = [],
-  options: { staleTime?: number } = {},
+  options: { staleTime?: number; usage?: UsageReport } = {},
 ) {
   const agents = new Map<string, Agent>([
     [parentId, parentAgent],
     [childId, childAgent],
     ...extraAgents.map((agent): [string, Agent] => [agent.id, agent]),
   ])
-  const api = buildApi(agents)
+  const api = buildApi(agents, options.usage)
   const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', fetch: api.fetch })
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: options.staleTime ?? 0 } },
@@ -597,5 +600,33 @@ it('revalidates a cached active agent when its parent list reports it archived a
   await waitForUI(() => {
     expect(router.state.location.pathname).toBe(`/projects/${projectId}/agents/${childId}/chat`)
     expect(dom.container.textContent).toContain('This agent is archived')
+  })
+})
+
+it('loads machine totals only when expanded if the agent has model calls', async () => {
+  const path = `/projects/${projectId}/agents/${parentId}`
+  const { api } = mountAgentView(path, [], {
+    usage: { ...emptyUsage, totals: { ...emptyUsage.totals, model_calls: 1 } },
+  })
+  const machinesPath = `/api/v1/orgs/${orgId}${path}/machine-usage`
+  const details = () =>
+    dom.container.querySelector<HTMLButtonElement>('button[aria-label="Show usage details"]')
+  await waitForUI(() => {
+    expect(details()).toBeTruthy()
+  })
+  expect(api.requestsTo('GET', machinesPath)).toHaveLength(0)
+  act(() => details()?.click())
+  await waitForUI(() => {
+    expect(dom.container.textContent).toContain('Machines awake')
+  })
+  expect(api.requestsTo('GET', machinesPath)[0]?.url.searchParams.get('include_subagents')).toBe(
+    'true',
+  )
+})
+
+it('shows machine time in the collapsed sidebar when there are no model calls', async () => {
+  mountAgentView(`/projects/${projectId}/agents/${parentId}`)
+  await waitForUI(() => {
+    expect(dom.container.textContent).toContain('1 hr awake')
   })
 })

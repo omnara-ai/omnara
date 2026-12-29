@@ -1,5 +1,5 @@
 import { TZDate } from '@date-fns/tz'
-import type { UsageTimeseries, UsageTotals } from '@omnara/sdk'
+import type { MachineUsageTimeseries, UsageTimeseries, UsageTotals } from '@omnara/sdk'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -39,7 +39,6 @@ function totals(input: number, output: number, cost: string, calls: number): Usa
       effective_usd: cost,
       model_calls_with_effective_cost: calls,
     },
-    machines: { awake_ms: 0, asleep_ms: 0 },
   }
 }
 
@@ -61,15 +60,26 @@ function timeseries(series: UsageTimeseries['series']): UsageTimeseries {
   }
 }
 
+function machines(series: MachineUsageTimeseries['series']): MachineUsageTimeseries {
+  const { interval, timezone, bucket_starts, until } = timeseries([])
+  return {
+    metric: 'sum_machine_awake_ms',
+    group_by: 'machine_pool',
+    interval,
+    timezone,
+    bucket_starts,
+    until,
+    totals: { awake_ms: series.reduce((sum, row) => sum + row.total, 0), asleep_ms: 0 },
+    series,
+  }
+}
+
 describe('usageMeasureValue', () => {
   it('reads tokens as input plus output, cost as a number, and calls as counted', () => {
     const value = totals(120, 30, '0.0125', 3)
     expect(usageMeasureValue(value, 'tokens')).toBe(150)
     expect(usageMeasureValue(value, 'cost')).toBe(0.0125)
     expect(usageMeasureValue(value, 'calls')).toBe(3)
-    expect(
-      usageMeasureValue({ ...value, machines: { awake_ms: 5_400_000, asleep_ms: 1 } }, 'awake'),
-    ).toBe(5_400_000)
   })
 })
 
@@ -85,7 +95,7 @@ describe('machineUsageStats', () => {
 
 describe('usageMeasureForMetric', () => {
   it('recovers the measure a timeseries was fetched for', () => {
-    for (const measure of ['tokens', 'cost', 'calls', 'awake'] as const) {
+    for (const measure of ['tokens', 'cost', 'calls', 'awake', 'asleep'] as const) {
       expect(usageMeasureForMetric(usageMeasureMetrics[measure])).toBe(measure)
     }
     expect(usageMeasureForMetric('sum_input_tokens')).toBe('tokens')
@@ -93,9 +103,19 @@ describe('usageMeasureForMetric', () => {
 })
 
 describe('usageChartData', () => {
+  it('formats asleep metrics as machine time', () => {
+    const hour = 3600000
+    const asleep = { ...machines([]), metric: 'sum_machine_asleep_ms' as const }
+    const measure = usageMeasureForMetric(asleep.metric)
+    expect(usageChartData(asleep, measure).emptyMessage).toBe('No asleep time')
+    expect(formatUsageAxisValue(measure, hour)).toBe('1 hr')
+    expect(formatUsageValue(measure, hour)).toBe('1 hr')
+    expect(usageTicks(4 * hour, measure)).toEqual([0, hour, 2 * hour, 3 * hour, 4 * hour])
+  })
+
   it('distinguishes reused pool names without labeling unique names', () => {
     const data = usageChartData(
-      timeseries([
+      machines([
         {
           kind: 'machine_pool',
           id: 'mpo_aaaaaaaaaaaaaaaaaaaaaaaaaa',
@@ -126,7 +146,7 @@ describe('usageChartData', () => {
   it('keeps awake values in milliseconds through stacking and formatting', () => {
     const pool = 'mpo_aaaaaaaaaaaaaaaaaaaaaaaaaa'
     const data = usageChartData(
-      timeseries([
+      machines([
         {
           kind: 'machine_pool',
           id: pool,
@@ -265,7 +285,7 @@ describe('usageChartData', () => {
     expect(usageChartData(free, 'cost').emptyMessage).toBe('10 calls cost $0')
     const idle = { ...unreported, totals: totals(0, 0, '0', 0) }
     expect(usageChartData(idle, 'cost').emptyMessage).toBe('No model calls')
-    expect(usageChartData(idle, 'awake').emptyMessage).toBe('No awake time')
+    expect(usageChartData(machines([]), 'awake').emptyMessage).toBe('No awake time')
   })
 
   it('distinguishes calls with zero tokens to plot from no calls', () => {

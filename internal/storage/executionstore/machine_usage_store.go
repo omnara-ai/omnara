@@ -2,6 +2,7 @@ package executionstore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
@@ -30,32 +31,46 @@ type MachineUsageRecord struct {
 	Totals          MachineUsageTotals
 }
 
-type UsageReport struct {
-	Models       []ModelUsageRecord
-	MachinePools []MachineUsageRecord
+type MachineUsageReport struct {
+	Totals MachineUsageTotals
+	Pools  []MachineUsageRecord
 }
 
-type UsageTotals struct {
-	ModelUsageTotals
-	Machines MachineUsageTotals
-}
-
-// Totals adds up every model and machine pool in the report.
-func (report UsageReport) Totals() (UsageTotals, error) {
-	models, err := sumModelUsageTotals(report.Models,
-		func(record ModelUsageRecord) ModelUsageTotals { return record.Totals })
+func (s *Store) SumMachineUsage(ctx context.Context, f UsageReportFilter, byPool bool) (MachineUsageReport, error) {
+	if err := f.validate(); err != nil {
+		return MachineUsageReport{}, err
+	}
+	if f.empty() {
+		return MachineUsageReport{}, nil
+	}
+	params := dbsqlc.SumMachineUsageParams{
+		OrgID: f.OrgID, Since: f.Window.Since, Until: f.Window.Until, ByPool: byPool,
+		ExcludeProjectIds: f.ExcludeProjectIDs, AgentIds: f.AgentIDs, IncludeProfileSubagents: f.IncludeProfileSubagents,
+	}
+	if !f.AllProjects {
+		params.ProjectIds = f.ProjectIDs
+	}
+	if f.AgentProfileID != nil {
+		params.AgentProfileIds = []uuid.UUID{*f.AgentProfileID}
+	}
+	rows, err := s.machineReports.SumMachineUsage(ctx, params)
 	if err != nil {
-		return UsageTotals{}, err
+		return MachineUsageReport{}, fmt.Errorf("sum machine usage: %w", err)
 	}
-	totals := UsageTotals{ModelUsageTotals: models}
-	for _, pool := range report.MachinePools {
-		totals.Machines = totals.Machines.add(pool.Totals)
+	var report MachineUsageReport
+	for _, row := range rows {
+		totals := MachineUsageTotals{ActiveMs: row.ActiveMs, AsleepMs: row.AsleepMs}
+		report.Totals = report.Totals.add(totals)
+		if byPool {
+			if row.MachinePoolID == nil {
+				return MachineUsageReport{}, errors.New("machine usage missing pool")
+			}
+			report.Pools = append(report.Pools, MachineUsageRecord{
+				MachinePoolID: *row.MachinePoolID, MachinePoolName: row.MachinePoolName, Totals: totals,
+			})
+		}
 	}
-	return totals, nil
-}
-
-func noUsageTotals() (UsageTotals, error) {
-	return UsageReport{}.Totals()
+	return report, nil
 }
 
 func (s *Store) MergeHourlyMachineUsage(ctx context.Context, hourLimit int32) (int64, error) {

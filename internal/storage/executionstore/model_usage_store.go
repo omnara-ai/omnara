@@ -51,126 +51,73 @@ func (w UsageWindow) Validate() error {
 	return nil
 }
 
-type SumOrgUsageInput struct {
-	OrgID             uuid.UUID
-	Window            UsageWindow
-	AllProjects       bool
-	IncludeProjectIDs []uuid.UUID
-	ExcludeProjectIDs []uuid.UUID
+type UsageReportFilter struct {
+	OrgID                   uuid.UUID
+	Window                  UsageWindow
+	AllProjects             bool
+	ProjectIDs              []uuid.UUID
+	ExcludeProjectIDs       []uuid.UUID
+	AgentProfileID          *uuid.UUID
+	IncludeProfileSubagents bool
+	AgentIDs                []uuid.UUID
 }
 
-type SumProjectUsageInput struct {
-	OrgID     uuid.UUID
-	ProjectID uuid.UUID
-	Window    UsageWindow
-}
-
-type SumAgentProfileUsageInput struct {
-	OrgID            uuid.UUID
-	ProjectID        uuid.UUID
-	AgentProfileID   uuid.UUID
-	IncludeSubagents bool
-	Window           UsageWindow
-}
-
-type SumAgentsUsageInput struct {
-	OrgID     uuid.UUID
-	ProjectID uuid.UUID
-	AgentIDs  []uuid.UUID
-	Window    UsageWindow
-}
-
-func (s *Store) SumOrgUsage(ctx context.Context, input SumOrgUsageInput) (UsageReport, error) {
-	if input.OrgID == uuid.Nil {
-		return UsageReport{}, errors.New("org is required")
+func (f UsageReportFilter) validate() error {
+	if f.OrgID == uuid.Nil {
+		return errors.New("org is required")
 	}
-	if err := input.Window.Validate(); err != nil {
-		return UsageReport{}, err
+	if f.AllProjects && len(f.ProjectIDs) > 0 {
+		return errors.New("cannot combine all projects with included project ids")
+	}
+	if !f.AllProjects && len(f.ExcludeProjectIDs) > 0 {
+		return errors.New("excluding projects requires all projects")
+	}
+	if f.AgentProfileID != nil || f.AgentIDs != nil {
+		if len(f.ProjectIDs) != 1 || f.ProjectIDs[0] == uuid.Nil {
+			return errors.New("agent usage requires one project")
+		}
+		if f.AgentProfileID != nil && (f.AgentIDs != nil || *f.AgentProfileID == uuid.Nil) {
+			return errors.New("expected a single profile or a list of agents")
+		}
+	}
+	if f.IncludeProfileSubagents && f.AgentProfileID == nil {
+		return errors.New("including profile subagents requires a profile")
+	}
+	return f.Window.Validate()
+}
+
+func (f UsageReportFilter) empty() bool {
+	return (!f.AllProjects && len(f.ProjectIDs) == 0) || (f.AgentIDs != nil && len(f.AgentIDs) == 0)
+}
+
+func (s *Store) SumModelUsage(ctx context.Context, f UsageReportFilter) ([]ModelUsageRecord, error) {
+	if err := f.validate(); err != nil {
+		return nil, err
+	}
+	if f.empty() {
+		return nil, nil
 	}
 	params := dbsqlc.SumModelCallUsageByModelParams{
-		OrgID: input.OrgID, Since: input.Window.Since, Until: input.Window.Until,
+		OrgID: f.OrgID, Since: f.Window.Since, Until: f.Window.Until, ExcludeProjectIds: f.ExcludeProjectIDs,
+		AgentProfileID: f.AgentProfileID, IncludeProfileSubagents: f.IncludeProfileSubagents, AgentIds: f.AgentIDs,
 	}
-	if input.AllProjects {
-		if len(input.IncludeProjectIDs) > 0 {
-			return UsageReport{}, errors.New("cannot combine all projects with included project ids")
-		}
-		params.ExcludeProjectIds = input.ExcludeProjectIDs
-	} else {
-		if len(input.ExcludeProjectIDs) > 0 {
-			return UsageReport{}, errors.New("excluding projects requires all projects")
-		}
-		if len(input.IncludeProjectIDs) == 0 {
-			return UsageReport{Models: []ModelUsageRecord{}, MachinePools: []MachineUsageRecord{}}, nil
-		}
-		params.IncludeProjectIds = input.IncludeProjectIDs
+	if len(f.ProjectIDs) == 1 {
+		params.ProjectID = &f.ProjectIDs[0]
+	} else if !f.AllProjects {
+		params.IncludeProjectIds = f.ProjectIDs
 	}
-	return s.sumUsage(ctx, params)
-}
-
-func (s *Store) SumProjectUsage(ctx context.Context, input SumProjectUsageInput) (UsageReport, error) {
-	if input.OrgID == uuid.Nil || input.ProjectID == uuid.Nil {
-		return UsageReport{}, errors.New("org and project are required")
-	}
-	if err := input.Window.Validate(); err != nil {
-		return UsageReport{}, err
-	}
-	return s.sumUsage(ctx, dbsqlc.SumModelCallUsageByModelParams{
-		OrgID:     input.OrgID,
-		ProjectID: &input.ProjectID,
-		Since:     input.Window.Since,
-		Until:     input.Window.Until,
-	})
-}
-
-func (s *Store) SumAgentProfileUsage(ctx context.Context, input SumAgentProfileUsageInput) (UsageReport, error) {
-	if input.OrgID == uuid.Nil || input.ProjectID == uuid.Nil || input.AgentProfileID == uuid.Nil {
-		return UsageReport{}, errors.New("org, project, and agent profile are required")
-	}
-	if err := input.Window.Validate(); err != nil {
-		return UsageReport{}, err
-	}
-	return s.sumUsage(ctx, dbsqlc.SumModelCallUsageByModelParams{
-		OrgID:                   input.OrgID,
-		ProjectID:               &input.ProjectID,
-		AgentProfileID:          &input.AgentProfileID,
-		IncludeProfileSubagents: input.IncludeSubagents,
-		Since:                   input.Window.Since,
-		Until:                   input.Window.Until,
-	})
-}
-
-func (s *Store) SumAgentsUsage(ctx context.Context, input SumAgentsUsageInput) (UsageReport, error) {
-	if input.OrgID == uuid.Nil || input.ProjectID == uuid.Nil {
-		return UsageReport{}, errors.New("org and project are required")
-	}
-	if len(input.AgentIDs) == 0 {
-		return UsageReport{}, errors.New("at least one agent is required")
-	}
-	if err := input.Window.Validate(); err != nil {
-		return UsageReport{}, err
-	}
-	return s.sumUsage(ctx, dbsqlc.SumModelCallUsageByModelParams{
-		OrgID:     input.OrgID,
-		ProjectID: &input.ProjectID,
-		AgentIds:  input.AgentIDs,
-		Since:     input.Window.Since,
-		Until:     input.Window.Until,
-	})
-}
-
-func (s *Store) sumUsage(ctx context.Context, params dbsqlc.SumModelCallUsageByModelParams) (UsageReport, error) {
 	rows, err := s.q.SumModelCallUsageByModel(ctx, params)
 	if err != nil {
-		return UsageReport{}, fmt.Errorf("sum model usage: %w", err)
+		return nil, fmt.Errorf("sum model usage: %w", err)
 	}
-	report := UsageReport{Models: make([]ModelUsageRecord, 0, len(rows))}
+	records := make([]ModelUsageRecord, 0, len(rows))
 	for _, row := range rows {
 		cost, effective, ok := usageCosts(row.ProviderReportedCostUsd, row.EffectiveCostUsd)
 		if !ok {
-			return UsageReport{}, fmt.Errorf("sum model usage: invalid cost totals %q, %q",
+			return nil, fmt.Errorf("sum model usage: invalid cost totals %q, %q",
 				row.ProviderReportedCostUsd, row.EffectiveCostUsd)
 		}
-		report.Models = append(report.Models, ModelUsageRecord{
+		records = append(records, ModelUsageRecord{
 			ConfiguredModelID:       row.ConfiguredModelID,
 			ConfiguredModelName:     row.ConfiguredModelName,
 			ProviderModelSlug:       row.ProviderModelSlug,
@@ -191,30 +138,11 @@ func (s *Store) sumUsage(ctx context.Context, params dbsqlc.SumModelCallUsageByM
 			},
 		})
 	}
-	poolParams := dbsqlc.SumMachineUsageByPoolParams{
-		OrgID: params.OrgID, Since: params.Since, Until: params.Until,
-		ProjectIds: params.IncludeProjectIds, ExcludeProjectIds: params.ExcludeProjectIds,
-		AgentIds: params.AgentIds, IncludeProfileSubagents: params.IncludeProfileSubagents,
-	}
-	if params.ProjectID != nil {
-		poolParams.ProjectIds = []uuid.UUID{*params.ProjectID}
-	}
-	if params.AgentProfileID != nil {
-		poolParams.AgentProfileIds = []uuid.UUID{*params.AgentProfileID}
-	}
-	pools, err := s.machineReports.SumMachineUsageByPool(ctx, poolParams)
-	if err != nil {
-		return UsageReport{}, fmt.Errorf("sum machine usage: %w", err)
-	}
-	report.MachinePools = make([]MachineUsageRecord, 0, len(pools))
-	for _, row := range pools {
-		report.MachinePools = append(report.MachinePools, MachineUsageRecord{
-			MachinePoolID:   row.MachinePoolID,
-			MachinePoolName: row.MachinePoolName,
-			Totals:          MachineUsageTotals{ActiveMs: row.ActiveMs, AsleepMs: row.AsleepMs},
-		})
-	}
-	return report, nil
+	return records, nil
+}
+
+func SumModelUsageTotals(records []ModelUsageRecord) (ModelUsageTotals, error) {
+	return sumModelUsageTotals(records, func(record ModelUsageRecord) ModelUsageTotals { return record.Totals })
 }
 
 func sumModelUsageTotals[T any](items []T, totalsOf func(T) ModelUsageTotals) (ModelUsageTotals, error) {
@@ -276,16 +204,16 @@ type AgentProfileStats struct {
 	// AgentCount is the profile's unarchived top-level agents.
 	AgentCount int64
 	// Usage is by those agents and their subagents since the window start.
-	Usage UsageTotals
+	Usage ModelUsageTotals
 }
 
 // AgentProfileStats returns each profile's agent count and usage for a page of
-// profiles in three queries. Every requested profile gets an entry.
+// profiles in two queries. Every requested profile gets an entry.
 func (s *Store) AgentProfileStats(
 	ctx context.Context,
 	input AgentProfileStatsInput,
 ) (map[uuid.UUID]AgentProfileStats, error) {
-	noUsage, err := noUsageTotals()
+	noUsage, err := SumModelUsageTotals(nil)
 	if err != nil {
 		return nil, err
 	}
@@ -327,7 +255,7 @@ func (s *Store) AgentProfileStats(
 				row.ProviderReportedCostUsd, row.EffectiveCostUsd)
 		}
 		entry := stats[row.AgentProfileID]
-		entry.Usage.ModelUsageTotals = ModelUsageTotals{
+		entry.Usage = ModelUsageTotals{
 			ModelCalls:                  row.ModelCalls,
 			ModelCallsWithReportedCost:  row.ModelCallsWithReportedCost,
 			ModelCallsWithEffectiveCost: row.ModelCallsWithEffectiveCost,
@@ -342,18 +270,6 @@ func (s *Store) AgentProfileStats(
 		}
 		stats[row.AgentProfileID] = entry
 	}
-	machines, err := s.q.SumMachineUsageByAgentProfile(ctx, dbsqlc.SumMachineUsageByAgentProfileParams{
-		OrgID: input.OrgID, ProjectIds: input.ProjectIDs, AgentProfileIds: input.AgentProfileIDs,
-		Since: input.Window.Since,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("sum machine usage by profile: %w", err)
-	}
-	for _, row := range machines {
-		entry := stats[row.AgentProfileID]
-		entry.Usage.Machines = MachineUsageTotals{ActiveMs: row.ActiveMs, AsleepMs: row.AsleepMs}
-		stats[row.AgentProfileID] = entry
-	}
 	return stats, nil
 }
 
@@ -364,17 +280,17 @@ type AgentUsageTotalsInput struct {
 }
 
 // AgentUsageTotals returns each agent's all-time usage by itself and its
-// subagents for a page of agents in two queries. Every requested agent gets an
+// subagents for a page of agents in one query. Every requested agent gets an
 // entry.
 func (s *Store) AgentUsageTotals(
 	ctx context.Context,
 	input AgentUsageTotalsInput,
-) (map[uuid.UUID]UsageTotals, error) {
-	noUsage, err := noUsageTotals()
+) (map[uuid.UUID]ModelUsageTotals, error) {
+	noUsage, err := SumModelUsageTotals(nil)
 	if err != nil {
 		return nil, err
 	}
-	totals := make(map[uuid.UUID]UsageTotals, len(input.AgentIDs))
+	totals := make(map[uuid.UUID]ModelUsageTotals, len(input.AgentIDs))
 	for _, id := range input.AgentIDs {
 		totals[id] = noUsage
 	}
@@ -396,8 +312,7 @@ func (s *Store) AgentUsageTotals(
 			return nil, fmt.Errorf("sum model usage by agent: invalid cost totals %q, %q",
 				row.ProviderReportedCostUsd, row.EffectiveCostUsd)
 		}
-		entry := totals[row.AgentID]
-		entry.ModelUsageTotals = ModelUsageTotals{
+		totals[row.AgentID] = ModelUsageTotals{
 			ModelCalls:                  row.ModelCalls,
 			ModelCallsWithReportedCost:  row.ModelCallsWithReportedCost,
 			ModelCallsWithEffectiveCost: row.ModelCallsWithEffectiveCost,
@@ -410,18 +325,6 @@ func (s *Store) AgentUsageTotals(
 			ProviderReportedCostUSD:     cost,
 			EffectiveCostUSD:            effective,
 		}
-		totals[row.AgentID] = entry
-	}
-	machines, err := s.q.SumMachineUsageByAgentTree(ctx, dbsqlc.SumMachineUsageByAgentTreeParams{
-		OrgID: input.OrgID, ProjectIds: input.ProjectIDs, AgentIds: input.AgentIDs,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("sum machine usage by agent: %w", err)
-	}
-	for _, row := range machines {
-		entry := totals[row.AgentID]
-		entry.Machines = MachineUsageTotals{ActiveMs: row.ActiveMs, AsleepMs: row.AsleepMs}
-		totals[row.AgentID] = entry
 	}
 	return totals, nil
 }

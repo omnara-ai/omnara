@@ -316,12 +316,18 @@ export {
 export { useToolCatalog } from './domains/tool-catalog'
 export {
   type AgentProfileUsageFilters,
+  type MachineUsageTimeseriesFilters,
   type OrgUsageFilters,
   type UsageTimeseriesFilters,
   type UsageWindow,
+  useAgentMachineUsage,
+  useAgentProfileMachineUsage,
   useAgentProfileUsage,
   useAgentUsage,
+  useMachineUsageTimeseries,
+  useOrgMachineUsage,
   useOrgUsage,
+  useProjectMachineUsage,
   useProjectUsage,
   useUsageTimeseries,
 } from './domains/usage'

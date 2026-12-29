@@ -283,19 +283,49 @@ const usage: UsageReport = {
       effective_usd: '1',
       model_calls_with_effective_cost: 1,
     },
-    machines: { awake_ms: 0, asleep_ms: 0 },
   },
   by_model: [],
-  by_machine_pool: [],
+}
+
+const tokenChart = {
+  metric: 'sum_tokens',
+  group_by: 'model',
+  interval: 'day',
+  timezone: 'UTC',
+  bucket_starts: ['2026-12-01T00:00:00Z'],
+  until: '2026-12-02T00:00:00Z',
+  totals: usage.totals,
+  active_agents: 1,
+  series: [],
 }
 
 async function renderUsagePage(
   role: 'owner' | 'member',
   usageResponse: () => Response = () => jsonResponse(usage),
+  machineResponse: FakeRoute['respond'] = () =>
+    jsonResponse({ totals: { awake_ms: 0, asleep_ms: 0 }, by_machine_pool: [] }),
+  modelChartResponse: FakeRoute['respond'] = () => jsonResponse(tokenChart),
 ) {
   const api = budgetApi(
     [budget('month', '10')],
-    [{ method: 'GET', path: `/api/v1/orgs/${orgId}/usage`, respond: usageResponse }],
+    [
+      { method: 'GET', path: `/api/v1/orgs/${orgId}/usage`, respond: usageResponse },
+      {
+        method: 'GET',
+        path: `/api/v1/orgs/${orgId}/machine-usage`,
+        respond: machineResponse,
+      },
+      {
+        method: 'GET',
+        path: `/api/v1/orgs/${orgId}/machine-usage/timeseries`,
+        respond: () => jsonResponse({ code: 'invalid_request', error: 'chart unavailable' }, 400),
+      },
+      {
+        method: 'GET',
+        path: `/api/v1/orgs/${orgId}/usage/timeseries`,
+        respond: modelChartResponse,
+      },
+    ],
   )
   const client = clientFor(api)
   const org = currentUserOrg({ id: orgId, role })
@@ -357,5 +387,101 @@ it('keeps budgets available when the usage report fails', async () => {
   await waitForUI(() => {
     expect(dom.container.querySelector('[role="alert"]')?.textContent).toBeTruthy()
     expect(dom.container.textContent).toContain('of $10.00')
+  })
+})
+
+it('keeps machine usage and chart controls available through independent failures', async () => {
+  const totals = { awake_ms: 3600000, asleep_ms: 0 }
+  const api = await renderUsagePage(
+    'owner',
+    () => jsonResponse({ code: 'invalid_request', error: 'model unavailable' }, 400),
+    () =>
+      jsonResponse({
+        totals,
+        by_machine_pool: [
+          { machine_pool: { machine_pool_id: fakeId('mpo'), name: 'Build pool' }, totals },
+        ],
+      }),
+  )
+  const path = `/api/v1/orgs/${orgId}/machine-usage`
+  await waitForUI(() => {
+    expect(dom.container.textContent).toContain('Build pool')
+  })
+  expect(api.requestsTo('GET', path)[0]?.url.searchParams.get('group_by')).toBe('machine_pool')
+  expect(api.requestsTo('GET', path + '/timeseries')).toHaveLength(0)
+  act(() => {
+    button('Awake hours').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
+  })
+  await waitForUI(() => {
+    expect(api.requestsTo('GET', path + '/timeseries')).toHaveLength(1)
+  })
+  await waitForUI(() => {
+    expect(dom.container.querySelectorAll('[role="alert"]').length).toBeGreaterThanOrEqual(2)
+  })
+  expect(dom.container.textContent).toContain('Machines asleep')
+  expect(api.requestsTo('GET', path + '/timeseries')[0]?.url.searchParams.get('metric')).toBe(
+    'sum_machine_awake_ms',
+  )
+  act(() => {
+    button('Tokens').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
+  })
+  await waitForUI(() => {
+    expect(api.requestsTo('GET', `/api/v1/orgs/${orgId}/usage/timeseries`)).toHaveLength(2)
+  })
+})
+
+it('holds chart labels during a measure change and reserves space for machine time', async () => {
+  let showMachines!: (response: Response) => void
+  let showCost!: (response: Response) => void
+  const machine = new Promise<Response>((resolve) => {
+    showMachines = resolve
+  })
+  const cost = new Promise<Response>((resolve) => {
+    showCost = resolve
+  })
+  await renderUsagePage(
+    'member',
+    undefined,
+    () => machine,
+    ({ url }) => (url.searchParams.get('metric') === 'sum_cost' ? cost : jsonResponse(tokenChart)),
+  )
+  const tiles = () => dom.container.querySelectorAll('dl[aria-busy] > div')
+  const plotted = (name: string) =>
+    dom.container.querySelector(`[aria-label="${name} per day by model"]`)
+  await waitForUI(() => {
+    expect(plotted('Tokens')).toBeTruthy()
+    expect(dom.container.textContent).toContain('Model calls')
+    expect(tiles()).toHaveLength(6)
+  })
+  const totals = { awake_ms: 3600000, asleep_ms: 0 }
+  act(() => {
+    showMachines(
+      jsonResponse({
+        totals,
+        by_machine_pool: [
+          { machine_pool: { machine_pool_id: fakeId('mpo'), name: 'Build pool' }, totals },
+        ],
+      }),
+    )
+  })
+  await waitForUI(() => {
+    expect(dom.container.textContent).toContain('Machines awake')
+    expect(tiles()).toHaveLength(6)
+  })
+  act(() => {
+    button('Model cost').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
+  })
+  await waitForUI(() => {
+    expect(plotted('Tokens')?.closest('[aria-busy="true"]')).toBeTruthy()
+    expect(plotted('Model cost')).toBeNull()
+  })
+  act(() => {
+    showCost(jsonResponse({ ...tokenChart, metric: 'sum_cost' }))
+  })
+  await waitForUI(() => {
+    expect(plotted('Model cost')).toBeTruthy()
+  })
+  act(() => {
+    button('Tokens').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
   })
 })
