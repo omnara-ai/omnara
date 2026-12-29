@@ -437,7 +437,7 @@ func (h *Handle) completeTool(
 		Projection: dbsqlc.GetToolCallRow{
 			ID: row.ID, ProjectID: h.route.ProjectID, AgentID: h.route.AgentID, TurnID: row.TurnID,
 			SourceEventID: row.SourceEventID, ModelCallContextID: row.ContextID, ProviderCallID: row.ProviderCallID,
-			Name:  row.Name,
+			Name: row.Name, Caller: "model", TimeoutSeconds: row.TimeoutSeconds,
 			Input: row.Input, Type: row.Type, CreatedAt: row.CreatedAt, State: "completed", Outcome: outcome,
 			CompletedAt: &admitted.Time},
 	}, nil

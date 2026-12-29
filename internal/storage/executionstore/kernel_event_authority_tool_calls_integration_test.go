@@ -75,6 +75,7 @@ func TestToolCallSourceRecordsRejectedCallsAndReplaysSettledBatch(t *testing.T) 
 
 			require.Equal(t, 2, len(calls), "tool calls")
 			accepted, rejected := calls[0], calls[1]
+			require.Equal(t, "model", accepted.Caller)
 			if accepted.ProviderCallID != "accepted-call" ||
 				accepted.State != executionstore.ToolCallStateAwaitingAuthorization {
 				t.Fatalf("accepted call = %+v, want awaiting authorization", accepted)
@@ -570,6 +571,7 @@ func TestKernelAppendCompletedToolResultWritesTypedAuthority(t *testing.T) {
 		ResultContentParts: json.RawMessage(`[{"type":"structured_data","value":{"ok":true}}]`),
 	})
 	require.NoError(t, err, "complete tool call")
+	require.Equal(t, "model", completed.Caller)
 	appended := listTypedToolResultEventsForToolCall(t, ctx, fixture.Store, fixture.AgentID, toolCallID)
 	require.Len(t, appended, 1, "events")
 	require.Equal(t, events.KindToolResult, appended[0].Kind, "events")

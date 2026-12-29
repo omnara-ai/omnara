@@ -201,7 +201,8 @@ func (h *Handle) AcceptOutput(ctx context.Context, input AcceptOutputInput) (Acc
 				OperationKind: source.OperationKind, AttemptNumber: source.AttemptNumber,
 				InputEventSequence:     source.InputEventSequence,
 				SourceEventSequenceEnd: source.SourceEventSequenceEnd, State: source.State, RecoveryKind: source.RecoveryKind,
-				RetryAt: source.RetryAt, OpeningInputIds: source.OpeningInputIds, OpeningEventSequence: source.OpeningEventSequence}}
+				RetryAt:         source.RetryAt,
+				OpeningInputIds: source.OpeningInputIds, OpeningEventSequence: source.OpeningEventSequence}}
 			snapshot, err = h.LoadExecution(ctx)
 			if err != nil {
 				return AcceptedOutput{}, err
@@ -236,8 +237,8 @@ func (h *Handle) AcceptOutput(ctx context.Context, input AcceptOutputInput) (Acc
 						result.Projections[call.ID] = dbsqlc.GetToolCallRow{ID: proposal.ID,
 							ProjectID: h.route.ProjectID, AgentID: h.route.AgentID,
 							TurnID: source.TurnID, SourceEventID: result.Event.ID, ModelCallContextID: source.ID,
-							ProviderCallID: call.ProviderCallID,
-							Name:           call.Name, Input: call.Input, Type: call.Type,
+							ProviderCallID: call.ProviderCallID, Caller: "model", TimeoutSeconds: call.TimeoutSeconds,
+							Name: call.Name, Input: call.Input, Type: call.Type,
 							CreatedAt: proposal.CreatedAt, State: proposal.State, ResultContentParts: []byte(`[]`)}
 					}
 					h.unit.Notifications().AddToolCallUpdate(h.route.AgentID, call.ID, "awaiting_authorization", nil)
