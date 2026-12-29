@@ -4,13 +4,16 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"mime"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/JohannesKaufmann/html-to-markdown/v2/converter"
@@ -23,6 +26,7 @@ import (
 	"golang.org/x/net/html/charset"
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/charmap"
+	"golang.org/x/text/encoding/htmlindex"
 )
 
 type extractedContent struct {
@@ -33,112 +37,230 @@ type extractedContent struct {
 	Truncated      bool
 }
 
-func parseContentType(header string) (string, string, error) {
-	if strings.TrimSpace(header) == "" {
-		return "", "", nil
-	}
-	mt, params, err := mime.ParseMediaType(header)
-	if err == nil {
-		return mt, params["charset"], nil
-	}
-	var common string
-	for part := range strings.SplitSeq(header, ",") {
-		base, _, _ := strings.Cut(part, ";")
-		kind, _, err := mime.ParseMediaType(base)
-		if err != nil || !strings.Contains(kind, "/") || common != "" && common != kind {
-			return "", "", unsupportedContent("")
+func cutUnquoted(header string, sep byte) (string, string) {
+	quoted := false
+	for i := 0; i < len(header); i++ {
+		switch header[i] {
+		case '\\':
+			if quoted {
+				i++
+			}
+		case '"':
+			quoted = !quoted
+		case sep:
+			if !quoted {
+				return header[:i], header[i+1:]
+			}
 		}
-		common = kind
 	}
-	return common, "", nil
+	return header, ""
+}
+
+func parseContentType(headers []string) (string, string, error) {
+	var common, label string
+	var conflictingCharset bool
+	addCharset := func(cs string) {
+		cs = strings.ToLower(strings.TrimSpace(cs))
+		if cs == "" {
+			return
+		}
+		_, canonical := charset.Lookup(cs)
+		current := cmp.Or(canonical, cs)
+		conflictingCharset = conflictingCharset || label != "" && label != current
+		label = current
+	}
+	for _, header := range headers {
+		for header != "" {
+			var part string
+			part, header = cutUnquoted(header, ',')
+			if strings.TrimSpace(part) == "" {
+				continue
+			}
+			kind, params, err := mime.ParseMediaType(part)
+			if err == nil {
+				addCharset(params["charset"])
+			} else {
+				base, rest, _ := strings.Cut(part, ";")
+				kind, _, err = mime.ParseMediaType(base)
+				for rest != "" {
+					var param string
+					param, rest = cutUnquoted(rest, ';')
+					if _, attrs, parseErr := mime.ParseMediaType("text/plain;" + param); parseErr == nil {
+						addCharset(attrs["charset"])
+					}
+				}
+			}
+			if err != nil || !strings.Contains(kind, "/") || common != "" && common != kind {
+				return "", "", unsupportedContent("")
+			}
+			common = kind
+		}
+	}
+	if conflictingCharset {
+		label = ""
+	}
+	return common, label, nil
+}
+
+const sniffBytes = 512
+
+var (
+	xmlDeclaration = regexp.MustCompile(`^<\?xml\s+version\s*=\s*['"]1\.[0-9]+['"]` +
+		`(?:\s+encoding\s*=\s*['"]([A-Za-z][a-zA-Z0-9._-]*)['"])?[^?<>]*\?>`)
+	nulRun = regexp.MustCompile(`\x00+`)
+)
+
+func genericType(mt string) bool {
+	return mt == "" || mt == "application/octet-stream" || mt == "binary/octet-stream"
+}
+
+func isXML(mt string) bool {
+	return mt == "text/xml" || mt == "application/xml" || strings.HasSuffix(mt, "+xml")
+}
+
+func isJSON(mt string) bool {
+	return mt == "text/json" || mt == "application/json" || strings.HasSuffix(mt, "+json")
+}
+
+func xmlCharset(body []byte) string {
+	switch {
+	case bytes.HasPrefix(body, []byte("<\x00?\x00")):
+		return "utf-16le"
+	case bytes.HasPrefix(body, []byte("\x00<\x00?")):
+		return "utf-16be"
+	}
+	if match := xmlDeclaration.FindSubmatch(body[:min(len(body), sniffBytes)]); match != nil {
+		return string(match[1])
+	}
+	return ""
 }
 
 func (f *Fetcher) extract(
-	ctx context.Context, body []byte, contentType, pageURL, format string, o *Observation,
+	ctx context.Context, body []byte, mt, label, pageURL, format string, o *Observation,
 ) (extractedContent, error) {
-	mt, label, err := parseContentType(contentType)
-	if err != nil {
-		return extractedContent{}, err
-	}
-	generic := mt == "" || mt == "application/octet-stream" || mt == "binary/octet-stream"
-	utf16BOM := bytes.HasPrefix(body, []byte("\xff\xfe")) || bytes.HasPrefix(body, []byte("\xfe\xff"))
-	var enc encoding.Encoding
-	var name string
+	o.Stage = "extract"
+	var err error
+	var lossy bool
 	switch {
 	case bytes.HasPrefix(body, []byte("\ufeff")):
-		body, name = body[3:], "utf-8"
-	case utf16BOM:
-		enc, name, _ = charset.DetermineEncoding(body, "")
-		body = body[2:]
-	case label != "":
-		enc, name = charset.Lookup(label)
-	}
-	var lossy bool
-	if utf16BOM || !generic && (name == "utf-16le" || name == "utf-16be") {
-		body, lossy, err = decodeUTF16(body, mt, enc)
+		body, label = body[3:], "utf-8"
+	case bytes.HasPrefix(body, []byte("\xff\xfe")), bytes.HasPrefix(body, []byte("\xfe\xff")):
+		_, encodingName, _ := charset.DetermineEncoding(body, "")
+		body, lossy, err = decodeText(body[2:], mt, encodingName)
 		if err != nil {
 			return extractedContent{}, err
 		}
+		label = "utf-8"
+	}
+	head := body[:min(len(body), sniffBytes)]
+	if (genericType(mt) || mt == "text/plain") && xmlDeclaration.Match(head) && isTextBody(body, false) {
+		switch {
+		case genericType(mt) && looksLikeHTML(body):
+			mt = "application/xhtml+xml"
+		case mt == "text/plain" && (label == "" || label == "utf-8") && !utf8.Valid(body):
+			if declared := xmlCharset(body); declared != "" {
+				mt, label = "text/xml", declared
+			}
+		default:
+			mt = "text/xml"
+		}
+	}
+	if label == "" && isXML(mt) {
+		label = xmlCharset(body)
+	}
+	_, name := charset.Lookup(label)
+	switch {
+	case name == "" && label != "" && !isTextBody(head, false):
+		return extractedContent{}, unsupportedContent(mt)
+	case isJSON(mt) && name != "" && name != "utf-8" && utf8.Valid(body) && json.Valid(body):
+		name = "utf-8"
+	case !genericType(mt) && (name == "utf-16le" || name == "utf-16be"):
+		if isXML(mt) && bytes.HasPrefix(body, []byte("<?xml")) {
+			if !utf8.Valid(body) || bytes.IndexByte(body, 0) >= 0 {
+				return extractedContent{}, unsupportedContent(mt)
+			}
+		} else {
+			body, lossy, err = decodeText(body, mt, name)
+			if err != nil {
+				return extractedContent{}, err
+			}
+		}
 		name = "utf-8"
 	}
-	if mt == "text/html" || mt == "application/xhtml+xml" || (generic && looksLikeHTML(body)) {
-		if name == "utf-8" {
-			contentType = "text/html; charset=utf-8"
-		}
+	if mt == "text/html" || mt == "application/xhtml+xml" || genericType(mt) && looksLikeHTML(body) {
 		o.Stage, o.Method = "queue", "html"
 		if err := f.parsers.Acquire(ctx, 1); err != nil {
 			return extractedContent{}, canceledError(ctx, err)
 		}
 		defer f.parsers.Release(1)
 		o.Stage = "extract"
-		return extractHTML(ctx, body, contentType, pageURL, format, lossy)
+		return extractHTML(ctx, body, name, pageURL, format, lossy)
 	}
-	o.Stage = "extract"
+	return extractText(body, mt, name, pageURL, lossy, o)
+}
+
+func extractText(body []byte, mt, name, pageURL string, lossy bool, o *Observation) (extractedContent, error) {
+	generic := genericType(mt)
 	result := extractedContent{}
 	switch {
 	case generic:
-		if !looksLikeText(body) {
+		if !strings.HasPrefix(http.DetectContentType(body), "text/plain") {
 			return extractedContent{}, unsupportedContent(mt)
 		}
 		result.RecoveryMethod = "sniffed_text"
 		if isCSVDownload(pageURL, body) {
 			mt = "text/csv"
 		}
-	case strings.HasPrefix(mt, "text/"), mt == "application/json", mt == "application/xml",
-		strings.HasSuffix(mt, "+json"), strings.HasSuffix(mt, "+xml"):
+	case strings.HasPrefix(mt, "text/"), isJSON(mt), isXML(mt):
 	default:
 		return extractedContent{}, unsupportedContent(mt)
 	}
-	if label != "" && name != "utf-8" && (!generic || mt == "text/csv") {
-		body, err = decodeText(body, mt, enc)
+	o.Method = "text"
+	if name != "" && name != "utf-8" && (!generic || mt == "text/csv") {
+		var err error
+		body, lossy, err = decodeText(body, mt, name)
 		if err != nil {
 			return extractedContent{}, err
 		}
 	}
-	if bytes.IndexByte(body, 0) >= 0 {
-		return extractedContent{}, unsupportedContent(mt)
+	if isXML(mt) {
+		m := xmlDeclaration.FindSubmatchIndex(body[:min(len(body), sniffBytes)])
+		if m != nil && m[2] >= 0 && !bytes.EqualFold(body[m[2]:m[3]], []byte("utf-8")) {
+			body = bytes.Join([][]byte{body[:m[2]], []byte("UTF-8"), body[m[3]:]}, nil)
+		}
 	}
-	if len(bytes.TrimSpace(body)) == 0 {
+	if i := bytes.IndexByte(body, 0); i >= 0 {
+		if i < sniffBytes || !generic && !repairableText(mt, body[:sniffBytes]) {
+			return extractedContent{}, unsupportedContent(mt)
+		}
+		body = bytes.TrimRight(body, "\x00")
+		if i < len(body) {
+			body = nulRun.ReplaceAllLiteral(body, []byte("\ufffd"))
+			lossy = true
+		}
+		result.RecoveryMethod = "repaired_text"
+	}
+	if len(bytes.TrimFunc(body, isTextSpace)) == 0 {
 		return extractedContent{}, noContent()
 	}
 	invalidUTF8 := !utf8.Valid(body)
 	if lossy || invalidUTF8 {
-		if !repairableText(mt) || !looksLikeText(body) {
+		if !repairableText(mt, body) {
 			return extractedContent{}, unsupportedContent(mt)
 		}
 		result.RecoveryMethod = "repaired_text"
 	}
 	if invalidUTF8 {
 		result.Content, result.Truncated = repairText(body, name == "")
+		result.Truncated = result.Truncated || lossy
+		if result.Truncated && strings.TrimFunc(result.Content, spaceOrReplacement) == "" &&
+			!bytes.Contains(body, []byte("\ufffd")) {
+			return extractedContent{}, unsupportedContent(mt)
+		}
 	} else {
 		result.Content, result.Truncated = string(body), lossy
 	}
-	o.Method = "text"
 	return result, nil
-}
-
-func looksLikeText(body []byte) bool {
-	return strings.HasPrefix(http.DetectContentType(body), "text/plain")
 }
 
 func isCSVDownload(pageURL string, body []byte) bool {
@@ -150,9 +272,36 @@ func isCSVDownload(pageURL string, body []byte) bool {
 	return ok && bytes.IndexByte(header, ',') >= 0
 }
 
-func repairableText(mt string) bool {
-	return strings.HasPrefix(mt, "text/") && mt != "text/json" && mt != "text/xml" &&
-		!strings.HasSuffix(mt, "+json") && !strings.HasSuffix(mt, "+xml")
+func repairableText(mt string, body []byte) bool {
+	return strings.HasPrefix(mt, "text/") && !isJSON(mt) && !isXML(mt) && isTextBody(body, true)
+}
+
+func isTextBody(body []byte, allowIsolatedControls bool) bool {
+	head := body[:min(sniffBytes, len(body))]
+	kind := http.DetectContentType(head)
+	if kind == "application/octet-stream" && bytes.IndexByte(head, 0x1a) >= 0 {
+		kind = http.DetectContentType(bytes.ReplaceAll(head, []byte{0x1a}, []byte{' '}))
+	}
+	if !strings.HasPrefix(kind, "text/") {
+		return false
+	}
+	previousControl := false
+	for i, b := range body {
+		control := b < 0x09 || b == 0x0b || b >= 0x0e && b < 0x1a || b >= 0x1c && b <= 0x1f
+		if control && (!allowIsolatedControls || i < sniffBytes || previousControl) {
+			return false
+		}
+		previousControl = control
+	}
+	return true
+}
+
+func isTextSpace(r rune) bool {
+	return r == 0x1a || unicode.IsSpace(r)
+}
+
+func spaceOrReplacement(r rune) bool {
+	return r == utf8.RuneError || isTextSpace(r)
 }
 
 func repairText(body []byte, legacy bool) (string, bool) {
@@ -173,28 +322,42 @@ func repairText(body []byte, legacy bool) (string, bool) {
 	return out.String(), lossy
 }
 
-func decodeUTF16(body []byte, mt string, enc encoding.Encoding) ([]byte, bool, error) {
-	decoded, err := decodeText(body, mt, enc)
-	if err != nil || !bytes.ContainsRune(decoded, utf8.RuneError) {
-		return decoded, false, err
+func decodeText(body []byte, mt, name string) ([]byte, bool, error) {
+	if name == "windows-1252" && !isJSON(mt) && utf8.Valid(body) {
+		return body, false, nil
 	}
-	reencoded, err := enc.NewEncoder().Bytes(decoded)
-	if err != nil {
+	enc, err := htmlindex.Get(name)
+	if err != nil || enc == encoding.Replacement {
 		return nil, false, unsupportedContent(mt)
-	}
-	return decoded, !bytes.Equal(reencoded, body), nil
-}
-
-func decodeText(body []byte, mt string, enc encoding.Encoding) ([]byte, error) {
-	if enc == nil {
-		return nil, unsupportedContent(mt)
 	}
 	reader := enc.NewDecoder().Reader(bytes.NewReader(body))
 	decoded, err := io.ReadAll(io.LimitReader(reader, fetchMaxBodyBytes*3+1))
 	if err != nil || len(decoded) > fetchMaxBodyBytes*3 {
-		return nil, unsupportedContent(mt)
+		return nil, false, unsupportedContent(mt)
 	}
-	return decoded, nil
+	if !bytes.ContainsRune(decoded, utf8.RuneError) {
+		return decoded, false, nil
+	}
+	literals := countLiteralReplacements(enc, body)
+	if literals == 0 && len(bytes.TrimFunc(decoded, spaceOrReplacement)) == 0 {
+		return nil, false, unsupportedContent(mt)
+	}
+	if name == "utf-16le" || name == "utf-16be" {
+		reencoded, err := enc.NewEncoder().Bytes(decoded)
+		if err != nil {
+			return nil, false, unsupportedContent(mt)
+		}
+		return decoded, !bytes.Equal(reencoded, body), nil
+	}
+	return decoded, literals < bytes.Count(decoded, []byte("\ufffd")), nil
+}
+
+func countLiteralReplacements(enc encoding.Encoding, body []byte) int {
+	literal, err := enc.NewEncoder().Bytes([]byte("\ufffd"))
+	if err != nil {
+		return 0
+	}
+	return bytes.Count(body, literal)
 }
 
 func unsupportedContent(mt string) error {
@@ -291,9 +454,38 @@ func hasVisibleMatch(root *html.Node, checkText, allowImages bool) bool {
 }
 
 func extractHTML(
-	ctx context.Context, body []byte, contentType, pageURL, format string, lossy bool,
+	ctx context.Context, body []byte, name, pageURL, format string, lossy bool,
 ) (extractedContent, error) {
-	doc, signals, err := parseHTML(ctx, body, contentType, true)
+	if name == "" {
+		enc, detected, _ := charset.DetermineEncoding(body, "")
+		if enc != encoding.Nop && enc != charmap.Windows1252 {
+			name = detected
+		}
+	}
+	didRepair := false
+	if name != "" && name != "utf-8" {
+		var err error
+		body, lossy, err = decodeText(body, "text/html", name)
+		if err != nil {
+			return extractedContent{}, err
+		}
+	} else if !utf8.Valid(body) {
+		repaired, changed := repairText(body, name == "")
+		body, lossy = []byte(repaired), changed
+		didRepair = true
+	}
+	body = bytes.TrimRight(body, "\x00")
+	var beforeNULRepair []byte
+	if bytes.IndexByte(body, 0) >= 0 {
+		beforeNULRepair = body
+		body = nulRun.ReplaceAllLiteral(body, []byte("\ufffd"))
+		lossy = true
+	}
+	recovery := ""
+	if didRepair || lossy {
+		recovery = "repaired_text"
+	}
+	doc, signals, err := parseHTML(ctx, body, true)
 	if err != nil {
 		return extractedContent{}, err
 	}
@@ -316,13 +508,12 @@ func extractHTML(
 	}
 	missingTarget := page.Fragment != "" && !containsNode(root, requested)
 	empty := placeholder(raw)
-	recovery := ""
 	sparse := signals.noscript && len(raw) < sparsePageBytes && !hidden(requested)
 	if empty || missingTarget || sparse {
 		alt, altTarget := doc, requested
 		var alternate htmlSignals
 		if signals.noscript && !(missingTarget && requested != nil) {
-			alt, alternate, err = parseHTML(ctx, body, contentType, false)
+			alt, alternate, err = parseHTML(ctx, body, false)
 			if err != nil {
 				return extractedContent{}, err
 			}
@@ -401,10 +592,11 @@ func extractHTML(
 		return extractedContent{}, err
 	}
 	result.resolveAnchor(marker)
-	if result.Content == "" {
+	if result.Content == "" || beforeNULRepair != nil && strings.TrimFunc(result.Content, spaceOrReplacement) == "" &&
+		!strings.Contains(html.UnescapeString(string(beforeNULRepair)), "\ufffd") {
 		return extractedContent{}, noContent()
 	}
-	if (lossy || signals.lossy) && (strings.ContainsRune(result.Title, utf8.RuneError) ||
+	if lossy && (strings.ContainsRune(result.Title, utf8.RuneError) ||
 		strings.ContainsRune(result.Content, utf8.RuneError) || !plain && strings.Contains(result.Content, "%EF%BF%BD")) {
 		result.Truncated = true
 	}
@@ -423,7 +615,7 @@ func (r htmlReader) Read(b []byte) (int, error) {
 	return r.reader.Read(b)
 }
 
-func parseHTML(ctx context.Context, body []byte, contentType string, scripting bool) (*html.Node, htmlSignals, error) {
+func parseHTML(ctx context.Context, body []byte, scripting bool) (*html.Node, htmlSignals, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, htmlSignals{}, err
 	}
@@ -432,18 +624,9 @@ func parseHTML(ctx context.Context, body []byte, contentType string, scripting b
 			Code: ErrorCodeFetchTooLarge, Message: "HTML exceeds the markup complexity limit",
 		}
 	}
-	enc, name, _ := charset.DetermineEncoding(body, contentType)
-	inferred := enc == encoding.Nop || enc == charmap.Windows1252
 	var signals htmlSignals
-	var decoded io.Reader = bytes.NewReader(body)
-	if !inferred && name != "utf-8" {
-		decoded = enc.NewDecoder().Reader(decoded)
-	} else if !utf8.Valid(body) {
-		repaired, lossy := repairText(body, inferred)
-		decoded = strings.NewReader(repaired)
-		signals.lossy = lossy
-	}
-	doc, err := html.ParseWithOptions(htmlReader{ctx.Err, decoded}, html.ParseOptionEnableScripting(scripting))
+	reader := htmlReader{ctx.Err, bytes.NewReader(body)}
+	doc, err := html.ParseWithOptions(reader, html.ParseOptionEnableScripting(scripting))
 	if ctx.Err() != nil {
 		return nil, htmlSignals{}, ctx.Err()
 	}
@@ -454,7 +637,7 @@ func parseHTML(ctx context.Context, body []byte, contentType string, scripting b
 	return doc, signals, nil
 }
 
-type htmlSignals struct{ script, noscript, lossy bool }
+type htmlSignals struct{ script, noscript bool }
 
 func (s *htmlSignals) clean(n *html.Node, scripting bool) {
 	for c := n.FirstChild; c != nil; {
@@ -674,6 +857,6 @@ func collectText(n *html.Node, skipNavigation, skipAlternatives bool) string {
 
 func looksLikeHTML(body []byte) bool {
 	body = bytes.TrimSpace(body)
-	head := bytes.ToLower(body[:min(512, len(body))])
+	head := bytes.ToLower(body[:min(sniffBytes, len(body))])
 	return bytes.Contains(head, []byte("<html")) || bytes.HasPrefix(head, []byte("<!doctype html"))
 }

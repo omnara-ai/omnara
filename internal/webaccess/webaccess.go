@@ -29,8 +29,9 @@ type SearchResult struct {
 }
 
 type SearchResponse struct {
-	Provider string         `json:"provider"`
-	Results  []SearchResult `json:"results"`
+	Provider    string         `json:"provider"`
+	Results     []SearchResult `json:"results"`
+	Observation Observation    `json:"-"`
 }
 
 type SearchProvider interface {

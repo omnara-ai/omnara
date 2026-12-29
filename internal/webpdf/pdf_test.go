@@ -2,6 +2,8 @@ package webpdf
 
 import (
 	"context"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -10,6 +12,29 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestChildMemoryFailure(t *testing.T) {
+	if os.Args[len(os.Args)-1] == "pdf-runtime-exit" {
+		os.Exit(2)
+	}
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestChildMemoryFailure$", "--", "pdf-runtime-exit")
+	var exit *exec.ExitError
+	require.ErrorAs(t, cmd.Run(), &exit)
+	for _, tc := range []struct {
+		stderr string
+		want   error
+	}{
+		{"panic: cannot allocate memory\n\ngoroutine 1", ErrMemoryLimit},
+		{"fatal error: runtime: out of memory\n", ErrMemoryLimit},
+		{"fatal error: runtime: cannot allocate memory\n", ErrMemoryLimit},
+		{"panic: not out of memory\n", ErrReader},
+		{"panic: unrelated\n\nfatal error: runtime: out of memory", ErrReader},
+		{"", ErrReader},
+	} {
+		exit.Stderr = []byte(tc.stderr)
+		require.ErrorIs(t, childError(exit), tc.want)
+	}
+}
+
 func TestChildExtraction(t *testing.T) {
 	binary := testutil.PDFBinary(t)
 	body := testutil.SamplePDF()
@@ -17,6 +42,10 @@ func TestChildExtraction(t *testing.T) {
 	cancel()
 	_, err := Extract(ctx, binary, body)
 	require.ErrorIs(t, err, context.Canceled)
+	expired, stop := context.WithTimeout(t.Context(), 0)
+	defer stop()
+	_, err = Extract(expired, binary, body)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 	doc, err := Extract(t.Context(), binary, body)
 	require.NoError(t, err)
 	require.False(t, doc.Partial)

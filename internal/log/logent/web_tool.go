@@ -20,8 +20,13 @@ func WebToolCall(ctx context.Context, orgID, projectID, agentID, id uuid.UUID, n
 		"org.id": orgID, "project.id": projectID, "agent.id": agentID,
 		"tool_call.id": id, "tool_call.name": name, "tool_call.caller": caller,
 	})
-	call := &webToolCall{event: event}
-	return webaccess.WithObservation(context.WithValue(ctx, webToolKey{}, call), &call.stats)
+	return context.WithValue(ctx, webToolKey{}, &webToolCall{event: event})
+}
+
+func WebToolRetrieved(ctx context.Context, stats webaccess.Observation) {
+	if call, _ := ctx.Value(webToolKey{}).(*webToolCall); call != nil {
+		call.stats = stats
+	}
 }
 
 func WebToolResult(ctx context.Context, outcome, failure string) {

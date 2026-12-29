@@ -53,6 +53,7 @@ func TestFetchStatusRetryAndTelemetry(t *testing.T) {
 	ctx = WebToolCall(ctx, testID(1), testID(2), testID(3), testID(4), "web_fetch", "model")
 	fetcher := webaccess.NewFetcher(webaccess.FetcherOptions{AllowLoopback: true})
 	result, err := fetcher.Fetch(ctx, webaccess.FetchRequest{URL: srv.URL + "/secret-path?token=secret-query"})
+	WebToolRetrieved(ctx, result.Observation)
 	require.NoError(t, err)
 	require.Equal(t, "secret-page", result.Content)
 	require.EqualValues(t, 2, hits.Load())
@@ -99,7 +100,8 @@ func TestWebToolResultPreservesRetrievalFailure(t *testing.T) {
 		var buf bytes.Buffer
 		ctx := log.WithLogger(t.Context(), testLogger(&buf))
 		ctx = WebToolCall(ctx, testID(1), testID(2), testID(3), testID(4), "web_fetch", "program")
-		_, err := fetcher.Fetch(ctx, webaccess.FetchRequest{URL: srv.URL})
+		result, err := fetcher.Fetch(ctx, webaccess.FetchRequest{URL: srv.URL})
+		WebToolRetrieved(ctx, result.Observation)
 		require.Error(t, err)
 		WebToolResult(ctx, "failed", failure)
 		require.NotContains(t, buf.String(), srv.URL)

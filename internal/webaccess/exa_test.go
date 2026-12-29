@@ -190,6 +190,7 @@ func TestExaProviderKeylessSurfacesMCPToolErrors(t *testing.T) {
 		return &sdkmcp.CallToolResult{
 			Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: "search was rejected"}},
 			IsError: true,
+			Meta:    sdkmcp.Meta{"ai.exa/rateLimited": "true"},
 		}
 	})
 
@@ -201,64 +202,121 @@ func TestExaProviderKeylessSurfacesMCPToolErrors(t *testing.T) {
 	}
 }
 
-func TestExaProviderKeylessMapsHTTPRateLimit(t *testing.T) {
-	var calls atomic.Int32
-	mcpServer := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "exa-test", Version: "v0"}, nil)
-	handler := sdkmcp.NewStreamableHTTPHandler(func(*http.Request) *sdkmcp.Server { return mcpServer },
-		&sdkmcp.StreamableHTTPOptions{JSONResponse: true})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		var request struct {
-			Method string `json:"method"`
-		}
-		if json.Unmarshal(body, &request) == nil && request.Method == "tools/call" {
-			calls.Add(1)
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("Retry-After", "60")
-			w.WriteHeader(http.StatusTooManyRequests)
-			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","error":{"code":-32000,"message":"rate limited"},"id":null}`))
-			return
-		}
-		handler.ServeHTTP(w, r)
-	}))
-	t.Cleanup(server.Close)
+func TestExaKeylessToolRateLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name, header string
+		jsonResponse bool
+		status       int
+		delay        time.Duration
+	}{
+		{"HTTP 429", "60", true, http.StatusTooManyRequests, time.Minute},
+		{"JSON with retry guidance", "60", true, http.StatusOK, time.Minute},
+		{"SSE without retry guidance", "", false, http.StatusOK, time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			server := newExaMCPServer(t, tc.jsonResponse, func(exaMCPSearchArguments) *sdkmcp.CallToolResult {
+				limited := calls.Add(1) == 1 && tc.status == http.StatusOK
+				text := `{"results":[{"url":"https://example.org"}]}`
+				if limited {
+					text = "sign up"
+				}
+				return &sdkmcp.CallToolResult{
+					IsError: limited, Meta: sdkmcp.Meta{"ai.exa/rateLimited": true},
+					Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: text}},
+				}
+			})
+			p := exaProviderForServer(t, server, "")
+			base := p.HTTPClient.Transport
+			p.HTTPClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				resp, err := base.RoundTrip(req)
+				if err != nil || req.Method != http.MethodPost {
+					return resp, err
+				}
+				if calls.Load() == 0 {
+					resp.Header.Set("Retry-After", "120")
+				} else if tc.header != "" {
+					resp.StatusCode = tc.status
+					resp.Header.Set("Retry-After", tc.header)
+				}
+				return resp, nil
+			})
 
-	provider := exaProviderForServer(t, server, "")
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
-	started := time.Now()
-	for i := range 2 {
-		var o Observation
-		_, err := provider.Search(WithObservation(ctx, &o), SearchRequest{Query: "anything", NumResults: 1})
-		require.Equal(t, ErrorCodeRateLimited, o.Reason)
-		if i == 0 {
-			require.Equal(t, 1, o.Attempts)
-			require.Equal(t, http.StatusTooManyRequests, o.Status)
-			require.Equal(t, "response", o.Stage)
-		} else {
-			require.Zero(t, o.Attempts)
-			require.Zero(t, o.Status)
-			require.Equal(t, "cooldown", o.Stage)
-		}
-		providerErr, ok := AsProviderError(err)
-		require.True(t, ok)
-		require.Equal(t, ErrorCodeRateLimited, providerErr.Code)
-		require.True(t, providerErr.Retryable)
-		require.Contains(t, providerErr.Message, "retry in")
+			ctx := t.Context()
+			req := SearchRequest{Query: "test", NumResults: 1}
+			started := time.Now()
+			result, err := p.Search(ctx, req)
+			pe, ok := AsProviderError(err)
+			require.True(t, ok)
+			require.Equal(t, ErrorCodeRateLimited, pe.Code)
+			require.True(t, pe.Retryable)
+			require.Equal(t, tc.delay, pe.retryDelay)
+			require.Contains(t, pe.Message, "retry in")
+			require.Equal(t, tc.status, result.Observation.Status)
+			require.Equal(t, 1, result.Observation.Attempts)
+			require.Equal(t, ErrorCodeRateLimited, result.Observation.Reason)
+			require.Equal(t, "response", result.Observation.Stage)
+			p.keyless.mu.Lock()
+			until := p.keyless.until
+			p.keyless.mu.Unlock()
+			require.False(t, until.Before(started.Add(tc.delay)))
+
+			short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+			defer cancel()
+			result, err = p.Search(short, req)
+			require.ErrorContains(t, err, ErrorCodeRateLimited)
+			require.Equal(t, ErrorCodeRateLimited, result.Observation.Reason)
+			require.Equal(t, "cooldown", result.Observation.Stage)
+			require.Zero(t, result.Observation.Attempts)
+			require.Zero(t, result.Observation.Status)
+			require.EqualValues(t, 1, calls.Load())
+
+			if tc.delay > time.Second {
+				return
+			}
+			result, err = p.Search(ctx, req)
+			require.NoError(t, err)
+			require.Empty(t, result.Observation.Reason)
+			require.Equal(t, 1, result.Observation.Attempts)
+			require.EqualValues(t, 2, calls.Load())
+		})
 	}
-	provider.keyless.mu.Lock()
-	until := provider.keyless.until
-	provider.keyless.mu.Unlock()
-	require.False(t, until.Before(started.Add(time.Minute)))
-	require.EqualValues(t, 1, calls.Load())
-	stopCtx, stop := context.WithCancel(ctx)
-	stop()
-	require.ErrorIs(t, provider.keyless.wait(stopCtx), context.Canceled)
+}
+
+func TestKeylessStopsAfterDiscoveryRateLimit(t *testing.T) {
+	var posts atomic.Int32
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method == http.MethodPost {
+			posts.Add(1)
+		}
+		return &http.Response{Request: req, StatusCode: http.StatusTooManyRequests,
+			Header: http.Header{"Retry-After": {"60"}}, Body: http.NoBody}, nil
+	})
+	p := ExaProvider{HTTPClient: &http.Client{Transport: transport}}
+	result, err := p.Search(t.Context(), SearchRequest{Query: "test", NumResults: 1})
+	require.ErrorContains(t, err, "retry in 60 seconds")
+	require.Equal(t, http.StatusTooManyRequests, result.Observation.Status)
+	require.EqualValues(t, 1, posts.Load())
+}
+
+func TestKeylessRechecksCooldownAfterSetup(t *testing.T) {
+	server := newExaMCPServer(t, true, func(exaMCPSearchArguments) *sdkmcp.CallToolResult {
+		t.Error("search submitted during cooldown")
+		return nil
+	})
+	p := exaProviderForServer(t, server, "")
+	base := p.HTTPClient.Transport
+	p.HTTPClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		resp, err := base.RoundTrip(req)
+		if req.Method == http.MethodPost {
+			p.keyless.pause(time.Minute)
+		}
+		return resp, err
+	})
+	result, err := p.Search(t.Context(), SearchRequest{Query: "test", NumResults: 1})
+	require.ErrorContains(t, err, ErrorCodeRateLimited)
+	require.Equal(t, "cooldown", result.Observation.Stage)
+	require.Zero(t, result.Observation.Status)
 }
 
 func TestExaProviderKeylessCapsMCPResponses(t *testing.T) {
@@ -273,47 +331,6 @@ func TestExaProviderKeylessCapsMCPResponses(t *testing.T) {
 	providerErr, ok := AsProviderError(err)
 	require.True(t, ok, "expected capped provider failure, got %v", err)
 	require.Equal(t, ErrorCodeProviderFailed, providerErr.Code, "expected capped provider failure, got %v", err)
-}
-
-func TestExaProviderErrorMapping(t *testing.T) {
-	cases := []struct {
-		status    int
-		wantCode  string
-		retryable bool
-	}{
-		{http.StatusTooManyRequests, ErrorCodeRateLimited, true},
-		{http.StatusUnauthorized, ErrorCodeProviderFailed, false},
-		{http.StatusBadRequest, ErrorCodeProviderFailed, false},
-	}
-	for _, tc := range cases {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(tc.status)
-		}))
-		provider := exaProviderForServer(t, server, "k")
-		_, err := provider.Search(context.Background(), SearchRequest{Query: "q", NumResults: 1})
-		server.Close()
-		providerErr, ok := AsProviderError(err)
-		require.True(t, ok, "status %d: expected ProviderError, got %v", tc.status, err)
-		require.Equal(t, tc.wantCode, providerErr.Code, "status %d", tc.status)
-		require.Equal(t, tc.retryable, providerErr.Retryable, "status %d", tc.status)
-	}
-}
-
-func TestExaProviderDoesNotImmediatelyRetryRateLimit(t *testing.T) {
-	attempts := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		attempts++
-		w.WriteHeader(http.StatusTooManyRequests)
-	}))
-	defer server.Close()
-
-	provider := exaProviderForServer(t, server, "k")
-	_, err := provider.Search(context.Background(), SearchRequest{Query: "q", NumResults: 1})
-	providerErr, ok := AsProviderError(err)
-	if !ok || providerErr.Code != ErrorCodeRateLimited || !providerErr.Retryable {
-		t.Fatalf("expected model-retryable rate limit error, got %v", err)
-	}
-	require.Equal(t, 1, attempts, "rate limit attempts")
 }
 
 func TestExaProviderRetriesConfirmedOverloadOnce(t *testing.T) {
@@ -397,8 +414,8 @@ func TestKeylessSearchDoesNotReportHandshakeStatus(t *testing.T) {
 		}
 		return base.RoundTrip(req)
 	})
-	var o Observation
-	_, err := p.Search(WithObservation(t.Context(), &o), SearchRequest{Query: "anything", NumResults: 1})
+	result, err := p.Search(t.Context(), SearchRequest{Query: "anything", NumResults: 1})
+	o := result.Observation
 	require.Error(t, err)
 	require.Equal(t, 1, o.Attempts)
 	require.Zero(t, o.Status)

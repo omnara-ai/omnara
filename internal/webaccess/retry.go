@@ -16,8 +16,12 @@ const maxRetryAfter = 24 * time.Hour
 
 func retryAfter(value string, now time.Time) time.Duration {
 	value = strings.TrimSpace(value)
-	if n, err := strconv.ParseUint(value, 10, 64); err == nil {
-		return time.Duration(min(n, uint64(maxRetryAfter/time.Second))) * time.Second
+	if value != "" && strings.Trim(value, "0123456789") == "" {
+		seconds, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || seconds >= int64(maxRetryAfter/time.Second) {
+			return maxRetryAfter
+		}
+		return time.Duration(seconds) * time.Second
 	}
 	if t, err := http.ParseTime(value); err == nil {
 		return min(max(t.Sub(now), 0), maxRetryAfter)
@@ -49,8 +53,12 @@ func waitRetry(ctx context.Context, minimum time.Duration) error {
 
 func throttled(code string, delay time.Duration) *ProviderError {
 	seconds := max(1, (delay+time.Second-1)/time.Second)
+	unit := "seconds"
+	if seconds == 1 {
+		unit = "second"
+	}
 	return &ProviderError{
-		Code: code, retryDelay: delay, Message: fmt.Sprintf("rate limited; retry in %d seconds", seconds), Retryable: true,
+		Code: code, retryDelay: delay, Message: fmt.Sprintf("rate limited; retry in %d %s", seconds, unit), Retryable: true,
 	}
 }
 

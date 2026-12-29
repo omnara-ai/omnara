@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/omnara-ai/omnara/internal/log/logent"
 	"github.com/omnara-ai/omnara/internal/tooloutput"
 	"github.com/omnara-ai/omnara/internal/webaccess"
 )
@@ -109,6 +110,7 @@ func runWebFetch(
 		Format:         resolved.Format,
 		TimeoutSeconds: resolved.TimeoutSeconds,
 	})
+	logent.WebToolRetrieved(ctx, result.Observation)
 	if err != nil {
 		if providerErr, ok := webaccess.AsProviderError(err); ok {
 			return failWebTool(

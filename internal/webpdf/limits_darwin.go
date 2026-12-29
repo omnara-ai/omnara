@@ -1,7 +1,18 @@
 package webpdf
 
-import "golang.org/x/sys/unix"
+import (
+	"os"
 
-func limitProcess() error {
-	return unix.Setrlimit(unix.RLIMIT_CPU, &unix.Rlimit{Cur: 12, Max: 12})
+	"golang.org/x/sys/unix"
+)
+
+var cpuLimitSignal os.Signal = unix.SIGXCPU
+
+func setProcessLimits() error {
+	var r unix.Rlimit
+	if err := unix.Getrlimit(unix.RLIMIT_CPU, &r); err != nil {
+		return err
+	}
+	r.Cur, r.Max = min(r.Cur, maxCPUSeconds), min(r.Max, maxCPUSeconds)
+	return unix.Setrlimit(unix.RLIMIT_CPU, &r)
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/omnara-ai/omnara/internal/log/logent"
 	"github.com/omnara-ai/omnara/internal/tooloutput"
 	"github.com/omnara-ai/omnara/internal/webaccess"
 )
@@ -122,6 +123,7 @@ func runWebSearch(
 		Recency:    resolved.Recency,
 		Domains:    resolved.Domains,
 	})
+	logent.WebToolRetrieved(ctx, response.Observation)
 	if err != nil {
 		if providerErr, ok := webaccess.AsProviderError(err); ok {
 			return failWebTool(

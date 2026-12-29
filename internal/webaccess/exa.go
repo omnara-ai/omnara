@@ -33,7 +33,7 @@ const (
 	exaMaxResponseSize = 256 * 1024
 	exaSnippetChars    = 3000
 	exaResultBudget    = 40 * 1024
-	exaTextReserve     = 256
+	exaMinTextBytes    = 256
 )
 
 var defaultExaHTTPClient = outboundhttp.NewPublicClient(
@@ -50,13 +50,13 @@ type ExaProvider struct {
 
 func (p *ExaProvider) Search(ctx context.Context, req SearchRequest) (result SearchResponse, err error) {
 	apiKey := strings.TrimSpace(p.APIKey)
-	o := observation(ctx, "exa")
+	o := &Observation{Provider: "exa", Stage: "validation"}
 	if apiKey == "" {
 		o.Provider = "exa_keyless"
 	}
-	defer func() { o.finish(err) }()
+	defer func() { result.Observation = o.finish(err) }()
 	if strings.TrimSpace(req.Query) == "" {
-		return SearchResponse{}, &ProviderError{Code: ErrorCodeProviderFailed, Message: "query is required"}
+		return SearchResponse{}, searchError("query is required")
 	}
 	if req.NumResults < 1 || req.NumResults > MaxSearchResults {
 		return SearchResponse{}, searchError("num_results must be between 1 and 20")
@@ -112,6 +112,7 @@ func highlightLimit(count int) int {
 func (p *ExaProvider) postSearch(
 	ctx context.Context, key string, payload []byte, req SearchRequest, o *Observation,
 ) (SearchResponse, time.Duration, error) {
+	o.Stage = "connect"
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, exaSearchURL, bytes.NewReader(payload))
 	if err != nil {
 		return SearchResponse{}, -1, err
@@ -180,11 +181,11 @@ func (p *ExaProvider) searchKeylessMCP(
 ) (SearchResponse, error) {
 	requestCtx, cancel := context.WithTimeout(ctx, exaRequestTimeout)
 	defer cancel()
-	o.Stage = "cooldown"
-	if err := p.keyless.wait(requestCtx); err != nil {
+	o.Stage = "connect"
+	if err := p.keyless.wait(requestCtx, o); err != nil {
 		return SearchResponse{}, err
 	}
-	var status atomic.Int32
+	var last atomic.Pointer[exaMCPResponse]
 	o.startAttempt()
 
 	client := sdkmcp.NewClient(
@@ -193,11 +194,12 @@ func (p *ExaProvider) searchKeylessMCP(
 	)
 	session, err := client.Connect(requestCtx, &sdkmcp.StreamableClientTransport{
 		Endpoint:             exaKeylessMCPURL,
-		HTTPClient:           p.mcpHTTPClient(requestCtx, &status),
+		HTTPClient:           p.mcpHTTPClient(requestCtx, &last),
 		DisableStandaloneSSE: true,
 	}, nil)
 	if err != nil {
-		return SearchResponse{}, p.exaMCPRequestError("connect", err, o, int(status.Load()))
+		last.Load().record(o)
+		return SearchResponse{}, p.exaMCPRequestError("connect", err, o)
 	}
 	defer func() { _ = session.Close() }()
 
@@ -212,14 +214,22 @@ func (p *ExaProvider) searchKeylessMCP(
 	if start, ok := recencyStart(req.Recency, time.Now().UTC()); ok {
 		arguments.StartPublishedDate = start.Format(time.DateOnly)
 	}
+	if err := p.keyless.wait(requestCtx, o); err != nil {
+		return SearchResponse{}, err
+	}
+	o.Stage = "connect"
+	last.Store(nil)
 	result, err := session.CallTool(requestCtx, &sdkmcp.CallToolParams{
 		Name:      exaMCPSearchTool,
 		Arguments: arguments,
 	})
-	if err != nil {
-		return SearchResponse{}, p.exaMCPRequestError("search", err, o, int(status.Load()))
+	delay := last.Load().record(o)
+	if err == nil && result != nil && result.IsError && result.Meta["ai.exa/rateLimited"] == true {
+		err = throttled(ErrorCodeRateLimited, max(time.Second, delay))
 	}
-	o.Stage, o.Status = "response", int(status.Load())
+	if err != nil {
+		return SearchResponse{}, p.exaMCPRequestError("search", err, o)
+	}
 	text, err := exaMCPResultText(result)
 	if err != nil {
 		return SearchResponse{}, err
@@ -257,14 +267,14 @@ type exaMCPSearchArguments struct {
 	HighlightsMaxCharacters int      `json:"highlightsMaxCharacters"`
 }
 
-func (p *ExaProvider) mcpHTTPClient(ctx context.Context, status *atomic.Int32) *http.Client {
+func (p *ExaProvider) mcpHTTPClient(ctx context.Context, last *atomic.Pointer[exaMCPResponse]) *http.Client {
 	client := p.httpClient()
 	transport := client.Transport
 	if transport == nil {
 		transport = http.DefaultTransport
 	}
 	client.Transport = exaMCPTransport{
-		base: transport, status: status,
+		base: transport, last: last,
 		cleanup: func() (context.Context, context.CancelFunc) {
 			return context.WithTimeout(ctx, exaCleanupTimeout)
 		},
@@ -284,15 +294,34 @@ func (p *ExaProvider) httpClient() *http.Client {
 	return client
 }
 
+type exaMCPResponse struct {
+	status     int
+	retryAfter time.Duration
+}
+
+func (r *exaMCPResponse) record(o *Observation) time.Duration {
+	if r == nil {
+		return 0
+	}
+	o.Stage, o.Status = "response", r.status
+	return r.retryAfter
+}
+
 type exaMCPTransport struct {
 	base    http.RoundTripper
-	status  *atomic.Int32
+	last    *atomic.Pointer[exaMCPResponse]
 	cleanup func() (context.Context, context.CancelFunc)
 }
 
 func (t exaMCPTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.Method == http.MethodPost {
-		t.status.Store(0)
+		if prev := t.last.Load(); prev != nil && prev.status == http.StatusTooManyRequests {
+			if req.Body != nil {
+				_ = req.Body.Close()
+			}
+			return nil, throttled(ErrorCodeRateLimited, max(time.Second, prev.retryAfter))
+		}
+		t.last.Store(nil)
 	}
 	if req.Method == http.MethodDelete {
 		ctx, cancel := t.cleanup()
@@ -306,13 +335,13 @@ func (t exaMCPTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil || resp == nil {
 		return resp, err
 	}
+	delay := retryAfter(resp.Header.Get("Retry-After"), time.Now())
 	if req.Method == http.MethodPost {
-		t.status.Store(int32(resp.StatusCode))
+		t.last.Store(&exaMCPResponse{status: resp.StatusCode, retryAfter: delay})
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
 		_ = resp.Body.Close()
-		delay := max(time.Second, retryAfter(resp.Header.Get("Retry-After"), time.Now()))
-		return nil, throttled(ErrorCodeRateLimited, delay)
+		return nil, throttled(ErrorCodeRateLimited, max(time.Second, delay))
 	}
 	if resp.Body != nil {
 		resp.Body = http.MaxBytesReader(nil, resp.Body, exaMaxResponseSize)
@@ -322,7 +351,7 @@ func (t exaMCPTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 func exaMCPResultText(result *sdkmcp.CallToolResult) (string, error) {
 	if result == nil {
-		return "", &ProviderError{Code: ErrorCodeProviderFailed, Message: "exa mcp returned no result"}
+		return "", searchError("exa mcp returned no result")
 	}
 	parts := make([]string, 0, len(result.Content))
 	for _, content := range result.Content {
@@ -336,21 +365,15 @@ func exaMCPResultText(result *sdkmcp.CallToolResult) (string, error) {
 		if message == "" {
 			message = "exa mcp search failed"
 		}
-		return "", &ProviderError{Code: ErrorCodeProviderFailed, Message: message}
+		return "", searchError(message)
 	}
 	if len(parts) != 1 {
-		return "", &ProviderError{
-			Code:    ErrorCodeProviderFailed,
-			Message: "exa mcp response must contain exactly one text payload",
-		}
+		return "", searchError("exa mcp response must contain exactly one text payload")
 	}
 	return parts[0], nil
 }
 
-func (p *ExaProvider) exaMCPRequestError(action string, err error, o *Observation, status int) error {
-	if status != 0 {
-		o.Stage, o.Status = "response", status
-	}
+func (p *ExaProvider) exaMCPRequestError(action string, err error, o *Observation) error {
 	if pe, ok := AsProviderError(err); ok {
 		if pe.Code == ErrorCodeRateLimited {
 			p.keyless.pause(pe.retryDelay)
@@ -456,18 +479,13 @@ func decodeExaSearchResults(payload []byte, req SearchRequest, o *Observation) (
 			Title: textutil.TruncateRunes(r.Title, 512), Snippet: textutil.TruncateRunes(r.Snippet, exaSnippetChars),
 		})
 	}
-	encoded, err := json.Marshal(out.Results)
-	if err != nil {
+	if err := fitSearchResults(out.Results); err != nil {
 		return SearchResponse{}, err
-	}
-	if len(encoded) > exaResultBudget {
-		out.Results = fitSearchResults(out.Results)
-		o.Truncated = true
 	}
 	o.ResultCount = len(out.Results)
 	for i, entry := range out.Results {
 		r := ranked[i]
-		o.Truncated = o.Truncated || entry.Title != r.Title || entry.Published != r.Published || entry.Snippet != r.Snippet
+		o.Truncated = o.Truncated || entry != r.SearchResult
 		if entry.Snippet != "" {
 			o.SnippetCount++
 			if o.Method == "" {
@@ -480,25 +498,30 @@ func decodeExaSearchResults(payload []byte, req SearchRequest, o *Observation) (
 	return out, nil
 }
 
-func fitSearchResults(results []SearchResult) []SearchResult {
+func fitSearchResults(results []SearchResult) error {
+	encoded, err := json.Marshal(results)
+	if err != nil || len(encoded) <= exaResultBudget {
+		return err
+	}
 	remaining := exaResultBudget - 2
-	reserve := func(r SearchResult) int { return min(exaTextReserve, len(r.Title)+len(r.Snippet)) }
-	for i, r := range results {
+	for _, r := range results {
 		fixed, err := json.Marshal(SearchResult{URL: r.URL, Published: r.Published})
-		if err != nil || len(fixed)+1+reserve(r) > remaining {
-			results = results[:i]
-			break
+		if err != nil {
+			return err
 		}
-		remaining -= len(fixed) + 1 + reserve(r)
+		remaining -= len(fixed) + 1
+	}
+	budget := remaining / len(results)
+	if budget < exaMinTextBytes {
+		return nil
 	}
 	for i := range results {
 		r := &results[i]
-		budget := reserve(*r) + remaining/len(results)
 		titleBudget := budget - min(budget/2, jsonStringBytes(r.Snippet))
 		r.Title = fitField(r.Title, titleBudget)
 		r.Snippet = fitField(r.Snippet, budget-jsonStringBytes(r.Title))
 	}
-	return results
+	return nil
 }
 
 func jsonStringBytes(value string) int {

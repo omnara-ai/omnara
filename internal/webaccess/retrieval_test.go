@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
@@ -49,10 +51,13 @@ func TestFetchCookieScope(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range 16 {
 		wg.Go(func() {
-			id := fmt.Sprintf("value%d", i)
+			id := strings.Repeat("x", i+1)
 			result, err := f.Fetch(t.Context(), FetchRequest{URL: server.URL + "/start?id=" + id})
 			if err != nil || result.Content != id {
 				t.Errorf("wrong per-fetch cookie: %q, %v", result.Content, err)
+			}
+			if stats := result.Observation; stats.Attempts != 1 || stats.Bytes != int64(len(id)) {
+				t.Errorf("wrong per-fetch observation for %q: %+v", id, stats)
 			}
 		})
 	}
@@ -91,8 +96,8 @@ func TestFetchLimitsAndCancellation(t *testing.T) {
 	require.EqualValues(t, 3, hits.Load())
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	var o Observation
-	_, err = f.Fetch(WithObservation(ctx, &o), FetchRequest{URL: srv.URL})
+	result, err := f.Fetch(ctx, FetchRequest{URL: srv.URL})
+	o := result.Observation
 	require.Zero(t, o.Attempts)
 	require.Equal(t, "queue", o.Stage)
 	require.Equal(t, ErrorCodeFetchCanceled, o.Reason)
@@ -103,6 +108,9 @@ func TestFetchLimitsAndCancellation(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	require.Equal(t, 5*time.Second, retryAfter(now.Add(5*time.Second).Format(http.TimeFormat), now))
 	require.Zero(t, retryAfter("-1", now))
+	require.Zero(t, retryAfter("18446744073709551616s", now))
+	require.Equal(t, maxRetryAfter, retryAfter("86401", now))
+	require.Equal(t, maxRetryAfter, retryAfter("18446744073709551616", now))
 }
 
 func TestHTMLDocumentRecovery(t *testing.T) {
@@ -176,14 +184,42 @@ func TestTableCellBoundaries(t *testing.T) {
 	src := "<table><tr><th></th><th>Price</th></tr>" +
 		"<tr><!-- row --><td>Pro</td><td><p>$42</p>20% off</td></tr>" +
 		"<tr><td><img src='/plan' alt='A|B'></td><td>$24</td></tr>" +
+		"<tr><td><a href='/plan' title='A\\|B'>Plus</a></td><td>$30</td></tr>" +
 		"<tr><td>Team</td><td></td></tr></table>"
 	out, err := extractContent(t.Context(), []byte(src), "text/html", "https://example.org", "text")
 	require.NoError(t, err)
-	require.Equal(t, "\tPrice\nPro\t$42; 20% off\n\t$24\nTeam\t", out.Content)
+	require.Equal(t, "\tPrice\nPro\t$42; 20% off\n\t$24\nPlus\t$30\nTeam\t", out.Content)
 	out, err = extractContent(t.Context(), []byte(src), "text/html", "https://example.org", "markdown")
 	require.NoError(t, err)
 	require.Contains(t, out.Content, "| Pro | $42; 20% off |")
 	require.Contains(t, out.Content, "![A\\|B](https://example.org/plan) | $24 |")
+	require.Contains(t, out.Content, `[Plus](https://example.org/plan "A\\\|B") | $30 |`)
+}
+
+func TestStruckOutPrices(t *testing.T) {
+	src := "<main><s><span><del>20</del></span></s><ins>15</ins>" +
+		"<table><tr><th>Rate</th></tr><tr><td><strike><p>$20</p></strike>$15</td></tr></table></main>"
+	for _, format := range []string{"text", "markdown"} {
+		out, err := extractContent(t.Context(), []byte(src), "text/html", "", format)
+		require.NoError(t, err)
+		require.Contains(t, out.Content, "(struck out: 20) 15")
+		require.Contains(t, out.Content, "(struck out: $20); $15")
+		require.Equal(t, 2, strings.Count(out.Content, "struck out"))
+	}
+}
+
+func TestTableCodePipes(t *testing.T) {
+	for _, tag := range []string{"kbd", "samp", "var", "tt", "code"} {
+		src := "<table><tr><th>Pattern</th><th>Cost</th></tr><tr><td><" + tag +
+			"><code>a|b</code></" + tag + "></td><td>$15</td></tr></table>"
+		out, err := extractContent(t.Context(), []byte(src), "text/html", "", "markdown")
+		require.NoError(t, err)
+		require.Contains(t, out.Content, "`a\\|b` | $15 |")
+		src = strings.Replace(src, "a|b", "a<span>\\</span>|b", 1)
+		out, err = extractContent(t.Context(), []byte(src), "text/html", "", "markdown")
+		require.NoError(t, err)
+		require.Contains(t, out.Content, "Cell 1: `a\\|b` Cell 2: $15")
+	}
 }
 
 func TestCellSeparatorsIgnoreEmptyNeighbors(t *testing.T) {
@@ -269,12 +305,32 @@ func TestFetchDecoding(t *testing.T) {
 		{"text/html", "<main>東京 €10 Caf\xe9</main>", "東京 €10 Café"},
 		{"text/html", "<main>東京 €10<!--" + strings.Repeat(" ", 1100) + "--> Caf\xe9</main>", "東京 €10 Café"},
 		{"text/html", "<main>東京 €10</main><script>var x='\xff'</script>", "東京 €10"},
-		{"text/html; charset=windows-1252", "<main>\xc3\xa9</main>", "Ã©"},
-		{"text/html", "<meta charset='windows-1252'><main>\xc3\xa9</main>", "Ã©"},
+		{"text/html; charset=windows-1252", "<main>\xc3\xa9</main>", "é"},
+		{"text/html; charset=iso-8859-1", "<main>Café €10</main>", "Café €10"},
+		{"text/html; charset=latin1", "<main>東京</main>", "東京"},
+		{"text/plain; charset=latin1; charset=cp1252", "\xc3\xa9", "é"},
+		{"text/csv; charset=windows-1252", "Café,€10", "Café,€10"},
+		{"text/csv; charset=windows-1252", "Caf\xe9,\x8010", "Café,€10"},
+		{"text/plain; charset=iso-8859-1", "Caf\xe9", "Café"},
+		{"text/csv; charset=us-ascii", "city,price\n東京,€10", "city,price\n東京,€10"},
+		{"application/ld+json; charset=sjis", `{"city":"東京"}`, `{"city":"東京"}`},
+		{"application/json; charset=iso-2022-jp", "\"\x1b$BEl5~\x1b(B\"", `"東京"`},
+		{"text/html", "<meta charset='windows-1252'><main>\xc3\xa9</main>", "é"},
 		{"text/csv", "name,price\nCaf\xe9,\x8010", "name,price\nCafé,€10"},
 		{"text/plain", "Caf\xe9", "Café"},
+		{"text/plain; charset=binary", "Café", "Café"},
+		{"text/plain; charset=binary", "Caf\xe9", "Café"},
+		{"application/json; charset=unknown", "{\"price\":5}", "{\"price\":5}"},
+		{"text/html,", "<main>Price $20</main>", "Price $20"},
+		{"text/html; x=\"a,\\\"b,c\"; charset=sjis,,text/html;charset=sjis,", "<main>\x93\x8c\x8b\x9e</main>", "東京"},
 		{"text/markdown", "## 東京, Caf\xe9 €20", "## 東京, Café €20"},
 		{"text/html, text/html; charset=utf-8", "<main>Price $20</main>", "Price $20"},
+		{"text/html; charset=sjis, text/html; charset=utf-8", "<main>東京</main>", "東京"},
+		{"text/plain; charset=sjis, text/plain; charset=shift_jis", "\x93\x8c\x8b\x9e", "東京"},
+		{"text/plain; charset=Shift_JIS; charset=shift_jis", "\x93\x8c\x8b\x9e", "東京"},
+		{"text/html; charset=sjis; charset=\"shift_jis\"", "<main>\x93\x8c\x8b\x9e</main>", "東京"},
+		{"text/html; charset=sjis; x=\"a; charset=gbk\"; lang", "<main>\x93\x8c\x8b\x9e</main>", "東京"},
+		{"text/html; charset=sjis; charset=utf-8", "<main>東京</main>", "東京"},
 		{"text/html; charset=ascii; charset=utf-8", "<main>Price $20</main>", "Price $20"},
 	} {
 		got, err := extractContent(t.Context(), []byte(tc.body), tc.kind, "https://example.org", "text")
@@ -282,13 +338,98 @@ func TestFetchDecoding(t *testing.T) {
 		require.Equal(t, tc.want, got.Content)
 	}
 	for _, ct := range []string{"application/json", "application/json;charset=UTF8", "application/ld+json",
-		"application/octet-stream", "text/xml"} {
+		"application/octet-stream", "text/xml", "application/json; charset=unknown"} {
 		_, err := extractContent(t.Context(), []byte("Caf\xe9"), ct, "", "text")
+		require.ErrorContains(t, err, ErrorCodeFetchUnsupported)
+	}
+	for _, kind := range []string{"text/plain; charset=binary", "text/html; charset=unknown"} {
+		_, err := extractContent(t.Context(), []byte("PK\x03\x04\x01\x03"), kind, "", "text")
 		require.ErrorContains(t, err, ErrorCodeFetchUnsupported)
 	}
 	_, err := extractContent(t.Context(), []byte("PK\x03\x04"), "application/zip; name=private.zip", "", "text")
 	require.ErrorContains(t, err, "application/zip")
 	require.NotContains(t, err.Error(), "private")
+}
+
+func TestFetchXMLDeclaration(t *testing.T) {
+	const decl = `<?xml version="1.0" encoding = 'windows-1252'?>`
+	utf16, err := unicode.UTF16(unicode.BigEndian, unicode.IgnoreBOM).NewEncoder().String(
+		`<?xml version="1.0" encoding="utf-16be"?><price>€10</price>`)
+	require.NoError(t, err)
+	for _, tc := range []struct{ kind, body string }{
+		{"application/rss+xml", decl + "<price>\x8010</price>"},
+		{"application/rss+xml; charset=iso-8859-1", "<price>€10</price>"},
+		{"text/xml", `<?xml version="1.0" encoding="utf-16"?><price>€10</price>`},
+		{"application/octet-stream", `<?xml version="1.0" encoding="utf-16"?><price>€10</price>`},
+		{"text/plain; charset=utf-8", decl + "<price>\x8010</price>"},
+		{"text/plain", `<?xml version="1.0"?>` + "<price>\x8010</price>"},
+		{"text/xml; charset=utf-8", decl + "<price>€10</price>"},
+		{"application/xml; charset=sjis", "\ufeff" + decl + "<price>€10</price>"},
+		{"application/xml", utf16},
+		{"application/octet-stream", "\xfe\xff" + utf16},
+		{"text/plain", decl + "<price>\x8010</price>"},
+		{"application/octet-stream", decl + "<price>\x8010</price>"},
+		{"", decl + "<price>\x8010</price>"},
+	} {
+		got, err := extractContent(t.Context(), []byte(tc.body), tc.kind, "", "text")
+		require.NoError(t, err)
+		var price string
+		require.NoError(t, xml.Unmarshal([]byte(got.Content), &price))
+		require.Equal(t, "€10", price)
+	}
+	for _, kind := range []string{"application/xhtml+xml", "application/octet-stream"} {
+		html := decl + "<html><main>\x8010</main></html>"
+		got, err := extractContent(t.Context(), []byte(html), kind, "", "markdown")
+		require.NoError(t, err)
+		require.Equal(t, "€10", got.Content)
+	}
+	for _, body := range []string{
+		`<?xml-stylesheet encoding="windows-1252"?>` + "<a>\xe9</a>",
+		`<?xml version="1.0" encoding="utf-16"?>` + "<a>\xff</a>",
+		decl + "<a>" + strings.Repeat("a", 512) + "\x03\x04\xff</a>",
+	} {
+		_, err := extractContent(t.Context(), []byte(body), "application/octet-stream", "", "text")
+		require.ErrorContains(t, err, ErrorCodeFetchUnsupported)
+	}
+}
+
+func TestXMLLegacyBytesThatAreValidUTF8(t *testing.T) {
+	for _, tc := range []struct{ encoding, raw, want string }{
+		{"gbk", "\xc3\xa9", "茅"},
+		{"iso-2022-jp", "\x1b$BEl5~\x1b(B", "東京"},
+	} {
+		body := fmt.Sprintf(`<?xml version="1.0" encoding="%s"?><city>%s</city>`, tc.encoding, tc.raw)
+		got, err := extractContent(t.Context(), []byte(body), "application/xml", "", "text")
+		require.NoError(t, err)
+		var city string
+		require.NoError(t, xml.Unmarshal([]byte(got.Content), &city))
+		require.Equal(t, tc.want, city)
+	}
+}
+
+func TestFetchNULRecovery(t *testing.T) {
+	prefix := strings.Repeat("a", 512)
+	padding := strings.Repeat("\x00", 800_000)
+	for _, kind := range []string{"text/plain", ""} {
+		got, err := extractContent(t.Context(), []byte(prefix+padding), kind, "", "text")
+		require.NoError(t, err)
+		require.Equal(t, prefix, got.Content)
+		require.False(t, got.Truncated)
+	}
+	got, err := extractContent(t.Context(), []byte(prefix+"Caf\xe9 12"+padding+"34"), "text/plain", "", "text")
+	require.NoError(t, err)
+	require.Equal(t, prefix+"Café 12�34", got.Content)
+	require.True(t, got.Truncated)
+	for kind, body := range map[string]string{
+		"text/plain":       "12\x0034",
+		"application/json": `{"value":"` + prefix + "12\x0034\"}",
+		"text/xml":         "<value>" + prefix + "12\x0034</value>",
+	} {
+		_, err := extractContent(t.Context(), []byte(body), kind, "", "text")
+		require.ErrorContains(t, err, ErrorCodeFetchUnsupported)
+	}
+	_, err = extractContent(t.Context(), []byte("<main>\x00</main>"), "text/html", "", "text")
+	require.ErrorContains(t, err, ErrorCodeFetchEmpty)
 }
 
 func TestFetchTextRecovery(t *testing.T) {
@@ -302,8 +443,7 @@ func TestFetchTextRecovery(t *testing.T) {
 		{"text/csv", "data", "Language,price\n東京,Café €10\n", false},
 		{"application/octet-stream", "data.CSV?raw=1", "Language,price\n東京,Café €10\n", false},
 	} {
-		var o Observation
-		got, err := devFetcher().extract(t.Context(), []byte(data), tc.kind, "https://example.org/"+tc.path, "text", &o)
+		got, err := extractContent(t.Context(), []byte(data), tc.kind, "https://example.org/"+tc.path, "text")
 		require.NoError(t, err)
 		require.Equal(t, tc.want, got.Content)
 		require.Equal(t, tc.partial, got.Truncated)
@@ -313,10 +453,101 @@ func TestFetchTextRecovery(t *testing.T) {
 		_, err := extractContent(t.Context(), []byte(src), "application/octet-stream", "https://example.org/file.csv", "text")
 		require.ErrorContains(t, err, ErrorCodeFetchUnsupported)
 	}
+	md, err := extractContent(t.Context(), []byte("<!-- note -->\n# Caf\xe9"), "text/markdown", "", "markdown")
+	require.NoError(t, err)
+	require.Equal(t, "<!-- note -->\n# Café", md.Content)
+	require.False(t, md.Truncated)
+	prefix := strings.Repeat("a", 512)
+	recovered, err := extractContent(t.Context(), []byte(prefix+"Caf\xe9\x08X\x0bY"), "text/plain", "", "text")
+	require.NoError(t, err)
+	require.Equal(t, prefix+"Café\x08X\x0bY", recovered.Content)
+	for _, src := range []string{"PK\x03\x04\xff", "<!-- note -->" + strings.Repeat(" ", 512) + "\x03\x04\xff"} {
+		_, err := extractContent(t.Context(), []byte(src), "text/markdown", "", "markdown")
+		require.ErrorContains(t, err, ErrorCodeFetchUnsupported)
+	}
+}
+
+func TestFetchDOSText(t *testing.T) {
+	for _, body := range []string{"\x1a", " \r\n\x1a\x1a"} {
+		_, err := extractContent(t.Context(), []byte(body), "text/plain", "", "text")
+		require.ErrorContains(t, err, ErrorCodeFetchEmpty)
+	}
+	for _, kind := range []string{"text/plain; charset=utf-8", "text/plain; charset=shift_jis"} {
+		_, err := extractContent(t.Context(), []byte("\xff\x1a\n"), kind, "", "text")
+		require.ErrorContains(t, err, ErrorCodeFetchUnsupported)
+	}
+	for _, prefix := range []string{"", strings.Repeat("x", 512)} {
+		body := prefix + "Caf\xe9\r\n\x1aNext section\r\n\x1a"
+		got, err := extractContent(t.Context(), []byte(body), "text/plain", "", "text")
+		require.NoError(t, err)
+		require.Equal(t, prefix+"Café\r\n\x1aNext section\r\n\x1a", got.Content)
+		require.False(t, got.Truncated)
+	}
+	for _, body := range []string{"\x89PNG\r\n\x1a\n", "PK\x03\x04\xff\x1a", "Caf\xe9\x1a\x02"} {
+		_, err := extractContent(t.Context(), []byte(body), "text/plain", "", "text")
+		require.ErrorContains(t, err, ErrorCodeFetchUnsupported)
+	}
+}
+
+func TestLegacyDecodingLoss(t *testing.T) {
+	for _, tc := range []struct {
+		kind, body, want string
+		partial          bool
+	}{
+		{"text/plain; charset=shift_jis", "price \x82", "price �", true},
+		{"text/plain; charset=utf-8", "�", "�", false},
+		{"text/plain; charset=utf-8", "�\xff", "��", true},
+		{"text/plain; charset=gb18030", "\x84\x31\xa4\x37\x81", "��", true},
+		{"text/html; charset=shift_jis", "<main>price \x82</main>", "price �", true},
+		{"text/html", "<meta charset=sjis><main>price \x82</main>", "price �", true},
+		{"text/html; charset=sjis", "<main>price 5</main><script>\x82</script>", "price 5", false},
+		{"text/html; charset=sjis", "<main>literal &#xfffd;</main>", "literal �", false},
+		{"text/plain; charset=gb18030", "\x80\x84\x31\xa4\x37", "€�", false},
+		{"text/plain; charset=gb18030", "\x80\x84\x31\xa4\x37\x81", "€��", true},
+	} {
+		got, err := extractContent(t.Context(), []byte(tc.body), tc.kind, "", "markdown")
+		require.NoError(t, err)
+		require.Equal(t, tc.want, got.Content)
+		require.Equal(t, tc.partial, got.Truncated, "%s %q", tc.kind, tc.body)
+	}
+	for kind, body := range map[string]string{
+		"text/plain; charset=utf-8":       "\xff \xff\n",
+		"text/plain; charset=shift_jis":   "\x82",
+		"text/plain; charset=utf-16le":    "\x00\xd8",
+		"text/xml; charset=sjis":          "<price>\x82</price>",
+		"application/json; charset=sjis":  "{\"price\":\"\x82\"}",
+		"text/plain; charset=iso-2022-kr": "Plan costs $20",
+		"text/html; charset=hz-gb-2312":   "<main>Plan costs $20</main>",
+	} {
+		_, err := extractContent(t.Context(), []byte(body), kind, "", "text")
+		require.ErrorContains(t, err, ErrorCodeFetchUnsupported)
+	}
+}
+
+func TestHTMLRepairTelemetry(t *testing.T) {
+	for _, tc := range []struct {
+		kind, want, recovery string
+		partial              bool
+	}{
+		{"text/html", "Café", "repaired_text", false},
+		{"text/html; charset=utf-8", "Caf�", "repaired_text", true},
+		{"text/html; charset=windows-1252", "Café", "", false},
+	} {
+		got, err := extractContent(t.Context(), []byte("<main>Caf\xe9</main>"), tc.kind, "", "text")
+		require.NoError(t, err)
+		require.Equal(t, tc.want, got.Content)
+		require.Equal(t, tc.recovery, got.RecoveryMethod)
+		require.Equal(t, tc.partial, got.Truncated)
+	}
 }
 
 func TestUTF8HTMLRecovery(t *testing.T) {
 	for _, format := range []string{"text", "markdown"} {
+		literal := []byte("<main>�</main><script>\xff</script>")
+		visible, err := extractContent(t.Context(), literal, "text/html; charset=utf-8", "", format)
+		require.NoError(t, err)
+		require.Equal(t, "�", visible.Content)
+
 		for _, tc := range []struct {
 			html, want string
 			partial    bool
@@ -325,6 +556,8 @@ func TestUTF8HTMLRecovery(t *testing.T) {
 			{"<main>Caf� €10</main>", "Caf� €10", false},
 			{"<title>Caf\xe9</title><main>€10</main>", "€10", true},
 			{"<main>€10</main><script>var x='\xff'</script>", "€10", false},
+			{"<main>12\x00\x0034</main>", "12�34", true},
+			{"<main>€10</main><script>\x00</script>", "€10", false},
 			{"<meta name='description' content='\xff'><main>€10</main>", "€10", false},
 			{"<nav>Menu\xff</nav><main>€10</main>", "€10", false},
 		} {
@@ -429,7 +662,14 @@ func TestUTF16DecodingLoss(t *testing.T) {
 }
 
 func TestFetchRepeatedContentTypes(t *testing.T) {
+	const japanese = "text/html; charset=shift_jis; note=\"a,b\""
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/sjis" {
+			w.Header().Add("Content-Type", japanese)
+			w.Header().Add("Content-Type", "text/html; charset=sjis")
+			_, _ = io.WriteString(w, "<main>\x93\x8c\x8b\x9e</main>")
+			return
+		}
 		w.Header().Add("Content-Type", "text/html")
 		if r.URL.Path == "/conflict" {
 			w.Header().Add("Content-Type", "application/zip")
@@ -443,15 +683,24 @@ func TestFetchRepeatedContentTypes(t *testing.T) {
 	got, err := f.Fetch(t.Context(), FetchRequest{URL: server.URL})
 	require.NoError(t, err)
 	require.Equal(t, "Plan $20", got.Content)
-	_, err = f.Fetch(t.Context(), FetchRequest{URL: server.URL + "/conflict"})
+	got, err = f.Fetch(t.Context(), FetchRequest{URL: server.URL + "/sjis"})
+	require.NoError(t, err)
+	require.Equal(t, "東京", got.Content)
+	require.Equal(t, japanese+", text/html; charset=sjis", got.ContentType)
+	result, err := f.Fetch(t.Context(), FetchRequest{URL: server.URL + "/conflict"})
+	o := result.Observation
 	require.ErrorContains(t, err, ErrorCodeFetchUnsupported)
+	require.Equal(t, "extract", o.Stage)
 }
 
 func TestFetchSniffing(t *testing.T) {
 	_, err := extractContent(t.Context(), []byte("PK\x03\x04"),
 		"application/octet-stream; charset=utf-16", "https://example.org/file", "text")
 	require.ErrorContains(t, err, ErrorCodeFetchUnsupported)
-	for _, data := range []string{"plain text", "<html><body><p>plain text</p></body></html>"} {
+	for _, data := range []string{
+		"plain text", "<html><body><p>plain text</p></body></html>",
+		strings.Repeat(" ", sniffBytes) + "<html><script>hidden()</script><main>plain text</main></html>",
+	} {
 		result, err := extractContent(t.Context(), []byte(data),
 			"application/octet-stream", "https://example.org", "markdown")
 		require.NoError(t, err)
@@ -471,19 +720,81 @@ func TestRetryWaitStopsOnCancellation(t *testing.T) {
 	require.ErrorIs(t, waitRetry(ctx, 0), context.Canceled)
 }
 
+func TestQueuedHTMLReleasesNetworkSlots(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := devFetcher()
+		require.NoError(t, f.parsers.Acquire(t.Context(), 2))
+		defer f.parsers.Release(2)
+		plain := strings.Repeat("x", sniffBytes-1) + "\nmore"
+		var starts atomic.Int32
+		f.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			starts.Add(1)
+			kind, body := "text/html", "<html><main>queued</main></html>"
+			switch req.URL.Path {
+			case "/plain":
+				kind, body = "text/plain", "available"
+			case "/generic":
+				kind = "application/octet-stream"
+			case "/untyped":
+				kind, body = "", plain
+			case "/utf16":
+				kind, body = "application/octet-stream", "\xff\xfeO\x00K\x00"
+			}
+			return &http.Response{Request: req, StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {kind}},
+				Body: io.NopCloser(strings.NewReader(body))}, nil
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var wg sync.WaitGroup
+		for i := range maxInFlight - 1 {
+			wg.Go(func() {
+				path := []string{"/html", "/generic"}[i%2]
+				_, err := f.Fetch(ctx, FetchRequest{URL: "https://example.org" + path})
+				if pe, ok := AsProviderError(err); !ok || pe.Code != ErrorCodeFetchCanceled {
+					t.Errorf("unexpected fetch result: %v", err)
+				}
+			})
+		}
+		synctest.Wait()
+		require.EqualValues(t, maxInFlight-1, starts.Load())
+		require.True(t, f.network.TryAcquire(maxDownloads))
+		f.network.Release(maxDownloads)
+		page, err := f.Fetch(t.Context(), FetchRequest{URL: "https://example.org/plain", TimeoutSeconds: 1})
+		require.NoError(t, err)
+		require.Equal(t, "available", page.Content)
+		page, err = f.Fetch(t.Context(), FetchRequest{URL: "https://example.org/untyped", TimeoutSeconds: 1})
+		require.NoError(t, err)
+		require.Equal(t, plain, page.Content)
+		page, err = f.Fetch(t.Context(), FetchRequest{URL: "https://example.org/utf16", TimeoutSeconds: 1})
+		require.NoError(t, err)
+		require.Equal(t, "OK", page.Content)
+		require.True(t, f.inFlight.TryAcquire(1))
+		before := starts.Load()
+		blocked, err := f.Fetch(t.Context(), FetchRequest{URL: "https://example.org/plain", TimeoutSeconds: 1})
+		require.ErrorContains(t, err, ErrorCodeFetchTimeout)
+		require.Equal(t, "queue", blocked.Observation.Stage)
+		require.Equal(t, before, starts.Load())
+		f.inFlight.Release(1)
+		cancel()
+		wg.Wait()
+		require.True(t, f.inFlight.TryAcquire(maxInFlight))
+		f.inFlight.Release(maxInFlight)
+	})
+}
+
 func TestFetchBursts(t *testing.T) {
-	for _, count := range []int{16, 64} {
+	for _, count := range []int{maxDownloads, 2 * maxInFlight} {
 		t.Run(fmt.Sprint(count), func(t *testing.T) {
 			body := "<main>" + strings.Repeat("<p>An ordinary paragraph with a date and a $10 price.</p>", 300) + "</main>"
 			var active, hits atomic.Int32
 			gate := make(chan struct{})
 			f := devFetcher()
 			f.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
-				if active.Add(1) > 16 {
+				if active.Add(1) > maxDownloads {
 					t.Error("exceeded network concurrency limit")
 				}
 				defer active.Add(-1)
-				if hits.Add(1) == 16 {
+				if hits.Add(1) == maxDownloads {
 					close(gate)
 				}
 				select {
@@ -578,8 +889,8 @@ func TestFetchPDFBySignature(t *testing.T) {
 
 	f := devFetcher()
 	f.pdfBinary = testutil.PDFBinary(t)
-	var o Observation
-	out, err := f.Fetch(WithObservation(t.Context(), &o), FetchRequest{URL: server.URL})
+	out, err := f.Fetch(t.Context(), FetchRequest{URL: server.URL})
+	o := out.Observation
 	require.NoError(t, err)
 	require.Equal(t, "[Page 1 of 1]\nNative PDF text", out.Content)
 	require.EqualValues(t, len(body), out.Bytes)
@@ -619,6 +930,24 @@ func TestFetchFailureCategories(t *testing.T) {
 	require.Equal(t, "internal", o.Stage)
 	require.Equal(t, "pdf_reader_failed", o.Reason)
 	require.ErrorContains(t, pdfError(t.Context(), webpdf.ErrInvalid, &Observation{}), ErrorCodeFetchUnsupported)
+
+	o = Observation{Stage: "extract"}
+	pe, ok = AsProviderError(pdfError(t.Context(), webpdf.ErrProcessingLimit, &o))
+	require.True(t, ok)
+	require.Equal(t, ErrorCodeFetchUnsupported, pe.Code)
+	require.False(t, pe.Retryable)
+	require.Equal(t, "extract", o.Stage)
+	require.Equal(t, "pdf_processing_limit", o.Reason)
+
+	o = Observation{Stage: "extract"}
+	require.ErrorContains(t, pdfError(t.Context(), webpdf.ErrTerminated, &o), ErrorCodeFetchFailed)
+	require.Equal(t, "extract", o.Stage)
+	require.Equal(t, "pdf_terminated", o.Reason)
+
+	o = Observation{Stage: "extract"}
+	require.ErrorContains(t, pdfError(t.Context(), webpdf.ErrMemoryLimit, &o), ErrorCodeFetchFailed)
+	require.Equal(t, "extract", o.Stage)
+	require.Equal(t, "pdf_memory_limit", o.Reason)
 }
 
 func TestHTMLConversionBudgets(t *testing.T) {
@@ -636,6 +965,9 @@ func TestHTMLConversionBudgets(t *testing.T) {
 func TestFetchInterruptedResponse(t *testing.T) {
 	var hits atomic.Int32
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/broken" {
+			w.Header().Set("Content-Type", "application/octet-stream")
+		}
 		if hits.Add(1) == 1 || r.URL.Path == "/broken" {
 			w.Header().Set("Content-Length", "4000")
 			_, _ = io.WriteString(w, "incomplete")
@@ -653,8 +985,9 @@ func TestFetchInterruptedResponse(t *testing.T) {
 	require.Equal(t, "expected", out.Content)
 	require.False(t, out.Truncated)
 	require.EqualValues(t, 2, hits.Load())
-	_, err = f.Fetch(t.Context(), FetchRequest{URL: origin.URL + "/broken"})
+	out, err = f.Fetch(t.Context(), FetchRequest{URL: origin.URL + "/broken"})
 	require.ErrorContains(t, err, ErrorCodeFetchFailed)
+	require.EqualValues(t, len("incomplete"), out.Observation.Bytes)
 	require.EqualValues(t, 4, hits.Load())
 	out, err = f.Fetch(t.Context(), FetchRequest{URL: origin.URL + "/part"})
 	require.NoError(t, err)
@@ -673,8 +1006,8 @@ func TestFetchRetryClearsPreviousMethod(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer origin.Close()
-	var o Observation
-	_, err := devFetcher().Fetch(WithObservation(t.Context(), &o), FetchRequest{URL: origin.URL})
+	result, err := devFetcher().Fetch(t.Context(), FetchRequest{URL: origin.URL})
+	o := result.Observation
 	require.ErrorContains(t, err, "404")
 	require.Equal(t, http.StatusOK, o.RetryStatus)
 	require.Equal(t, http.StatusNotFound, o.Status)
@@ -756,8 +1089,8 @@ func TestSlowDownloadsLeaveCapacity(t *testing.T) {
 			page, err := f.Fetch(short, FetchRequest{URL: "https://example.org/page"})
 			require.NoError(t, err)
 			require.Equal(t, "available", page.Content)
-			var o Observation
-			_, err = f.Fetch(WithObservation(short, &o), FetchRequest{URL: "https://example.org/pdf"})
+			result, err := f.Fetch(short, FetchRequest{URL: "https://example.org/pdf"})
+			o := result.Observation
 			require.ErrorContains(t, err, ErrorCodeFetchFailed)
 			require.Equal(t, "download", o.Stage)
 			require.EqualValues(t, len("%PDF-1.7"), o.Bytes)
@@ -773,8 +1106,8 @@ func TestFetchObservationCancellationDuringRetry(t *testing.T) {
 		cancel()
 		return &http.Response{Request: req, Body: http.NoBody, StatusCode: http.StatusServiceUnavailable}, nil
 	})
-	var o Observation
-	_, err := f.Fetch(WithObservation(ctx, &o), FetchRequest{URL: "https://example.org"})
+	result, err := f.Fetch(ctx, FetchRequest{URL: "https://example.org"})
+	o := result.Observation
 	require.ErrorContains(t, err, ErrorCodeFetchCanceled)
 	require.Equal(t, 1, o.Attempts)
 	require.Equal(t, ErrorCodeFetchCanceled, o.Reason)
@@ -792,8 +1125,8 @@ func TestFetchObservationMeasuresReturnedContent(t *testing.T) {
 			return &http.Response{Request: r, StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/html"}},
 				Body: io.NopCloser(strings.NewReader(body))}, nil
 		})
-		var o Observation
-		_, err := f.Fetch(WithObservation(t.Context(), &o), FetchRequest{URL: "https://example.org"})
+		result, err := f.Fetch(t.Context(), FetchRequest{URL: "https://example.org"})
+		o := result.Observation
 		require.NoError(t, err)
 		require.EqualValues(t, len(body), o.Bytes)
 		require.Equal(t, n, o.ExtractedBytes)

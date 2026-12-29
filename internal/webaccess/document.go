@@ -40,7 +40,7 @@ func setTag(node *html.Node, tag atom.Atom) {
 }
 
 func prepareDocument(ctx context.Context, root *html.Node, format string, baseBytes int) (plain bool, err error) {
-	var navs, tables []*html.Node
+	var navs, tables, strikes []*html.Node
 	hasControls := false
 	for n := range root.Descendants() {
 		switch n.DataAtom {
@@ -53,6 +53,10 @@ func prepareDocument(ctx context.Context, root *html.Node, format string, baseBy
 				hasControls = true
 			} else {
 				setTag(n, atom.Span)
+			}
+		case atom.S, atom.Del, atom.Strike:
+			if len(strikes) == 0 || !containsNode(strikes[len(strikes)-1], n) {
+				strikes = append(strikes, n)
 			}
 		case atom.Nav:
 			navs = append(navs, n)
@@ -88,13 +92,22 @@ func prepareDocument(ctx context.Context, root *html.Node, format string, baseBy
 			}
 		}
 	}
-	if hasControls {
-		separateControls(root, plain)
+	for _, n := range strikes {
+		for child := range n.Descendants() {
+			if child.Type == html.TextNode && !blankText(child) || !plain && child.DataAtom == atom.Img {
+				n.InsertBefore(&html.Node{Type: html.TextNode, Data: "(struck out: "}, n.FirstChild)
+				n.AppendChild(&html.Node{Type: html.TextNode, Data: ")"})
+				break
+			}
+		}
+	}
+	if hasControls || len(strikes) > 0 {
+		separateInlineLabels(root, plain)
 	}
 	return plain, ctx.Err()
 }
 
-func separateControls(root *html.Node, plain bool) {
+func separateInlineLabels(root *html.Node, plain bool) {
 	var last rune
 	var previous *html.Node
 	var walk func(*html.Node, *html.Node)
@@ -117,7 +130,7 @@ func separateControls(root *html.Node, plain bool) {
 		case atom.Pre, atom.Br, atom.Hr:
 			last, previous = 0, nil
 			return
-		case atom.Button, atom.Option:
+		case atom.Button, atom.Option, atom.S, atom.Del, atom.Strike:
 			control = n
 		default:
 		}
@@ -391,27 +404,36 @@ func (row tableRow) normalize(width int, first bool) {
 	pad(width, nil)
 }
 
+var tableAttributeEscaper = strings.NewReplacer("\\", "\\\\", "|", "\\|")
+
 func escapeTablePipes(root *html.Node) {
 	for table := range root.Descendants() {
 		if table.DataAtom != atom.Table {
 			continue
 		}
+		if strings.Contains(textContent(table, false), "\\|") {
+			fallbackTable(table)
+			continue
+		}
 		for n := range table.Descendants() {
-			switch n.DataAtom {
-			case atom.A, atom.Img:
+			if n.DataAtom == atom.A || n.DataAtom == atom.Img {
 				for i, a := range n.Attr {
-					if a.Key == "title" || a.Key == "alt" {
-						n.Attr[i].Val = strings.ReplaceAll(a.Val, "|", "\\|")
+					if (a.Key == "title" || a.Key == "alt") && strings.Contains(a.Val, "|") {
+						n.Attr[i].Val = tableAttributeEscaper.Replace(a.Val)
 					}
 				}
-			case atom.Code:
-				for child := range n.Descendants() {
-					if child.Type == html.TextNode {
-						child.Data = strings.ReplaceAll(child.Data, "|", "\\|")
-					}
-				}
-			default:
+			}
+			if n.Type != html.TextNode || !strings.Contains(n.Data, "|") {
 				continue
+			}
+			for parent := n.Parent; parent != table; parent = parent.Parent {
+				switch parent.DataAtom {
+				case atom.Code, atom.Kbd, atom.Samp, atom.Tt, atom.Var:
+					n.Data = strings.ReplaceAll(n.Data, "|", "\\|")
+				default:
+					continue
+				}
+				break
 			}
 		}
 	}

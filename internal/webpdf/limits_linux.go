@@ -1,16 +1,29 @@
 package webpdf
 
 import (
+	"os"
 	"runtime"
 
 	seccomp "github.com/elastic/go-seccomp-bpf"
 	"golang.org/x/sys/unix"
 )
 
-func limitProcess() error {
-	limits := map[int]uint64{unix.RLIMIT_CPU: 12, unix.RLIMIT_DATA: 640 * 1024 * 1024, unix.RLIMIT_CORE: 0}
+var cpuLimitSignal os.Signal = unix.SIGXCPU
+
+func setProcessLimits() error {
+	const dataLimit = 640 * 1024 * 1024
+	limits := map[int]unix.Rlimit{
+		unix.RLIMIT_CPU:  {Cur: maxCPUSeconds, Max: maxCPUSeconds + 1},
+		unix.RLIMIT_DATA: {Cur: dataLimit, Max: dataLimit},
+		unix.RLIMIT_CORE: {},
+	}
 	for kind, limit := range limits {
-		if err := unix.Setrlimit(kind, &unix.Rlimit{Cur: limit, Max: limit}); err != nil {
+		var r unix.Rlimit
+		if err := unix.Getrlimit(kind, &r); err != nil {
+			return err
+		}
+		r.Cur, r.Max = min(r.Cur, limit.Cur), min(r.Max, limit.Max)
+		if err := unix.Setrlimit(kind, &r); err != nil {
 			return err
 		}
 	}

@@ -19,15 +19,16 @@ func (c *keylessCooldown) pause(delay time.Duration) {
 	}
 }
 
-func (c *keylessCooldown) wait(ctx context.Context) error {
-	for {
+func (c *keylessCooldown) wait(ctx context.Context, o *Observation) error {
+	for waited := false; ; waited = true {
 		c.mu.Lock()
 		delay := time.Until(c.until)
 		c.mu.Unlock()
-		if ctx.Err() != nil || delay <= 0 {
-			return ctx.Err()
+		if err := ctx.Err(); err != nil || delay <= 0 {
+			return err
 		}
-		if delay > time.Second {
+		o.Stage = "cooldown"
+		if waited || delay > time.Second {
 			return throttled(ErrorCodeRateLimited, delay)
 		}
 		if err := waitRetry(ctx, delay); err != nil {

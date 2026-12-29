@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -22,14 +23,19 @@ func TestSearchRetryPolicy(t *testing.T) {
 		body       string
 		retryAfter string
 		calls      int32
+		code       string
+		retryable  bool
 	}{
-		{"rate limited", 429, "", "8", 1},
-		{"ambiguous", 503, "", "", 1},
-		{"incorrect status", 500, `{"tag":"SERVICE_OVERLOADED"}`, "", 1},
-		{"overloaded", 503, `{"tag":"SERVICE_OVERLOADED"}`, "", 2},
-		{"outside deadline", 503, `{"tag":"SERVICE_OVERLOADED"}`, "60", 1},
-		{"timeout", 504, "", "", 1},
-		{"unreadable", 200, "{", "", 1},
+		{"rate limited", 429, "", "8", 1, ErrorCodeRateLimited, true},
+		{"no retry hint", 429, "", "", 1, ErrorCodeRateLimited, true},
+		{"bad request", 400, "", "", 1, ErrorCodeProviderFailed, false},
+		{"unauthorized", 401, "", "", 1, ErrorCodeProviderFailed, false},
+		{"ambiguous", 503, "", "", 1, ErrorCodeProviderFailed, false},
+		{"incorrect status", 500, `{"tag":"SERVICE_OVERLOADED"}`, "", 1, ErrorCodeProviderFailed, false},
+		{"overloaded", 503, `{"tag":"SERVICE_OVERLOADED"}`, "", 2, ErrorCodeProviderFailed, true},
+		{"outside deadline", 503, `{"tag":"SERVICE_OVERLOADED"}`, "60", 1, ErrorCodeProviderFailed, true},
+		{"timeout", 504, "", "", 1, ErrorCodeProviderFailed, false},
+		{"unreadable", 200, "{", "", 1, ErrorCodeProviderFailed, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var count atomic.Int32
@@ -44,9 +50,12 @@ func TestSearchRetryPolicy(t *testing.T) {
 			defer srv.Close()
 			p := exaProviderForServer(t, srv, "fake")
 			_, err := p.Search(t.Context(), SearchRequest{Query: "test", NumResults: 5})
-			require.Error(t, err)
+			var pe *ProviderError
+			require.ErrorAs(t, err, &pe)
+			require.Equal(t, tc.code, pe.Code)
+			require.Equal(t, tc.retryable, pe.Retryable)
 			require.Equal(t, tc.calls, count.Load())
-			if tc.status == 429 {
+			if tc.status == http.StatusTooManyRequests && tc.retryAfter != "" {
 				require.ErrorContains(t, err, "retry in 8 seconds")
 			}
 		})
@@ -60,8 +69,8 @@ func TestSearchNoTransportReplay(t *testing.T) {
 		return nil, context.DeadlineExceeded
 	})
 	p := ExaProvider{APIKey: "test", HTTPClient: &http.Client{Transport: transport}}
-	var o Observation
-	_, err := p.Search(WithObservation(t.Context(), &o), SearchRequest{Query: "hello", NumResults: 1})
+	result, err := p.Search(t.Context(), SearchRequest{Query: "hello", NumResults: 1})
+	o := result.Observation
 	require.Error(t, err)
 	require.Equal(t, 1, calls)
 	require.ErrorContains(t, err, "Web search timed out")
@@ -72,12 +81,44 @@ func TestSearchNoTransportReplay(t *testing.T) {
 func TestSearchTimeoutBeforeAttempt(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 0)
 	defer cancel()
-	p := ExaProvider{APIKey: "test"}
-	var o Observation
-	_, err := p.Search(WithObservation(ctx, &o), SearchRequest{Query: "test", NumResults: 1})
-	require.ErrorContains(t, err, "Web search timed out")
-	require.Zero(t, o.Attempts)
-	require.Equal(t, "timeout", o.Reason)
+	for _, key := range []string{"test", ""} {
+		p := ExaProvider{APIKey: key}
+		result, err := p.Search(ctx, SearchRequest{Query: "test", NumResults: 1})
+		o := result.Observation
+		require.ErrorContains(t, err, "Web search timed out")
+		require.Zero(t, o.Attempts)
+		require.Equal(t, "connect", o.Stage)
+		require.Equal(t, "timeout", o.Reason)
+	}
+}
+
+func TestKeylessWaitersAreIndependent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var c keylessCooldown
+		c.pause(time.Second)
+		ctx, cancel := context.WithCancel(t.Context())
+		first := make(chan error, 1)
+		second := make(chan error, 1)
+		go func() { first <- c.wait(ctx, &Observation{}) }()
+		go func() { second <- c.wait(t.Context(), &Observation{}) }()
+		synctest.Wait()
+		cancel()
+		require.ErrorIs(t, <-first, context.Canceled)
+		require.NoError(t, <-second)
+	})
+}
+
+func TestKeylessWaitStopsWhenCooldownExtends(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var c keylessCooldown
+		c.pause(time.Second)
+		done := make(chan error, 1)
+		go func() { done <- c.wait(t.Context(), &Observation{}) }()
+		synctest.Wait()
+		c.pause(2 * time.Second)
+		require.ErrorContains(t, <-done, ErrorCodeRateLimited)
+		require.NoError(t, c.wait(t.Context(), &Observation{}))
+	})
 }
 
 func TestSearchHighlights(t *testing.T) {
@@ -100,8 +141,8 @@ func TestSearchHighlights(t *testing.T) {
 	}))
 	defer server.Close()
 	p := exaProviderForServer(t, server, "fake")
-	var o Observation
-	got, err := p.Search(WithObservation(t.Context(), &o), SearchRequest{Query: "example", NumResults: 5})
+	got, err := p.Search(t.Context(), SearchRequest{Query: "example", NumResults: 5})
+	o := got.Observation
 	require.NoError(t, err)
 	require.Equal(t, 2, o.ResultCount)
 	require.Equal(t, 2, o.SnippetCount)
@@ -113,57 +154,69 @@ func TestSearchHighlights(t *testing.T) {
 	}, got.Results)
 }
 
-func TestSearchBudgetAndShape(t *testing.T) {
+func TestSearchResponseShape(t *testing.T) {
 	for _, raw := range []string{"{}", `{"results":null}`, `{"results":[{}]}`} {
 		_, err := decodeExaSearchResults([]byte(raw), SearchRequest{NumResults: 5}, &Observation{})
 		require.Error(t, err)
 	}
-	for _, count := range []int{1, 5, 20} {
-		for _, unit := range []string{"界", "&", "🌍"} {
-			var rows []map[string]any
-			for i := range count {
-				rows = append(rows, map[string]any{"url": fmt.Sprintf("https://test.example/%d", i),
-					"highlights": []string{strings.Repeat(unit, highlightLimit(count))}})
-			}
-			raw, err := json.Marshal(map[string]any{"results": rows})
-			require.NoError(t, err)
-			require.Less(t, len(raw), exaMaxResponseSize)
-			response, err := decodeExaSearchResults(raw, SearchRequest{NumResults: count}, &Observation{})
-			require.NoError(t, err)
-			require.Len(t, response.Results, count)
-			encoded, err := json.Marshal(response.Results)
-			require.NoError(t, err)
-			require.LessOrEqual(t, len(encoded), 40*1024+2)
-			for _, r := range response.Results {
-				require.NotEmpty(t, r.Snippet)
-			}
-		}
-	}
 }
 
-func TestSearchKeepsLowerRankedURLsWhenSnippetsAreLarge(t *testing.T) {
-	var rows []map[string]any
-	for i := range MaxSearchResults {
-		rows = append(rows, map[string]any{
-			"url":        fmt.Sprintf("https://example.com/%d/%s", i, strings.Repeat("x", 700)),
-			"title":      strings.Repeat("t", 140),
-			"highlights": []string{strings.Repeat("界", highlightLimit(MaxSearchResults))},
-		})
+func TestSearchResultBudget(t *testing.T) {
+	check := func(t *testing.T, count, urlPadding int, title, snippet string, overflow bool) []SearchResult {
+		t.Helper()
+		var rows []exaResult
+		for i := range count {
+			rows = append(rows, exaResult{
+				URL:   fmt.Sprintf("https://example.org/%d/%s", i, strings.Repeat("x", urlPadding)),
+				Title: title, Highlights: []string{snippet},
+			})
+		}
+		payload, err := json.Marshal(map[string]any{"results": rows})
+		require.NoError(t, err)
+		require.Less(t, len(payload), exaMaxResponseSize)
+		var o Observation
+		out, err := decodeExaSearchResults(payload, SearchRequest{NumResults: count}, &o)
+		require.NoError(t, err)
+		require.Len(t, out.Results, count)
+		require.Equal(t, count, o.ResultCount)
+		for i, item := range out.Results {
+			require.Equal(t, rows[i].URL, item.URL)
+			require.NotEmpty(t, item.Snippet)
+			require.Equal(t, item.Title != title || item.Snippet != snippet, o.Truncated)
+		}
+		encoded, err := json.Marshal(out.Results)
+		require.NoError(t, err)
+		require.Equal(t, overflow, len(encoded) > exaResultBudget)
+		return out.Results
 	}
-	raw, err := json.Marshal(map[string]any{"results": rows})
-	require.NoError(t, err)
-	var a Observation
-	out, err := decodeExaSearchResults(raw, SearchRequest{NumResults: MaxSearchResults}, &a)
-	require.NoError(t, err)
-	require.True(t, a.Truncated)
-	require.Len(t, out.Results, MaxSearchResults)
-	for i, entry := range out.Results {
-		require.Equal(t, rows[i]["url"], entry.URL)
-		require.NotEmpty(t, entry.Snippet)
+	for _, n := range []int{1, 5, MaxSearchResults} {
+		for _, unit := range []string{"界", "&", "🌍"} {
+			t.Run(fmt.Sprintf("%d/%s", n, unit), func(t *testing.T) {
+				check(t, n, 0, "", strings.Repeat(unit, highlightLimit(n)), false)
+			})
+		}
 	}
-	b, err := json.Marshal(out.Results)
-	require.NoError(t, err)
-	require.LessOrEqual(t, len(b), 40*1024)
+	const price = "Annual fee $42"
+	t.Run("long URLs", func(t *testing.T) {
+		long := strings.Repeat("界", highlightLimit(MaxSearchResults))
+		results := check(t, MaxSearchResults, 700, strings.Repeat("t", 140), long, false)
+		require.Less(t, len(results[0].Snippet), len(long))
+	})
+	t.Run("long titles", func(t *testing.T) {
+		for _, n := range []int{1, MaxSearchResults} {
+			for _, item := range check(t, n, 1700, strings.Repeat("文", 600), price, false) {
+				require.NotEmpty(t, item.Title)
+				require.LessOrEqual(t, len([]rune(item.Title)), 512)
+				require.Equal(t, price, item.Snippet)
+			}
+		}
+	})
+	t.Run("URLs alone exceed budget", func(t *testing.T) {
+		for _, item := range check(t, MaxSearchResults, 3400, "Pricing", price, true) {
+			require.Equal(t, "Pricing", item.Title)
+			require.Equal(t, price, item.Snippet)
+		}
+	})
 }
 
 func TestSearchCalendarBoundaries(t *testing.T) {
@@ -187,8 +240,8 @@ func TestSearchObservationCancellationDuringRetry(t *testing.T) {
 			Body: io.NopCloser(strings.NewReader(`{"tag":"SERVICE_OVERLOADED"}`))}, nil
 	})
 	p := ExaProvider{APIKey: "test", HTTPClient: &http.Client{Transport: transport}}
-	var o Observation
-	_, err := p.Search(WithObservation(ctx, &o), SearchRequest{Query: "test", NumResults: 1})
+	result, err := p.Search(ctx, SearchRequest{Query: "test", NumResults: 1})
+	o := result.Observation
 	require.ErrorIs(t, err, context.Canceled)
 	require.Equal(t, 1, o.Attempts)
 	require.Equal(t, "canceled", o.Reason)
@@ -216,34 +269,6 @@ func TestSearchDuplicateEnrichment(t *testing.T) {
 	}, res.Results)
 	require.Equal(t, "mixed", o.Method)
 	require.Equal(t, 2, o.SnippetCount)
-}
-
-func TestSearchTitleBudget(t *testing.T) {
-	for _, n := range []int{1, MaxSearchResults} {
-		var rows []exaResult
-		for i := range n {
-			rows = append(rows, exaResult{
-				URL:        fmt.Sprintf("https://example.org/%d?ref=%s", i, strings.Repeat("a", 1700)),
-				Title:      strings.Repeat("文", 600),
-				Highlights: []string{"Annual fee $42"},
-			})
-		}
-		payload, err := json.Marshal(map[string]any{"results": rows})
-		require.NoError(t, err)
-		var o Observation
-		result, err := decodeExaSearchResults(payload, SearchRequest{NumResults: n}, &o)
-		require.NoError(t, err)
-		require.True(t, o.Truncated)
-		require.Len(t, result.Results, n)
-		for i, item := range result.Results {
-			require.Equal(t, rows[i].URL, item.URL)
-			require.NotEmpty(t, item.Title)
-			require.Equal(t, "Annual fee $42", item.Snippet)
-		}
-		encoded, err := json.Marshal(result.Results)
-		require.NoError(t, err)
-		require.LessOrEqual(t, len(encoded), exaResultBudget)
-	}
 }
 
 func TestSearchRetainsUnevenExcerptsWithinBudget(t *testing.T) {

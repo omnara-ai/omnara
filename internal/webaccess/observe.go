@@ -5,8 +5,6 @@ import (
 	"errors"
 )
 
-type observationKey struct{}
-
 type Observation struct {
 	Provider       string
 	Attempts       int
@@ -24,26 +22,12 @@ type Observation struct {
 	SnippetCount   int
 }
 
-func WithObservation(ctx context.Context, o *Observation) context.Context {
-	return context.WithValue(ctx, observationKey{}, o)
-}
-
-func observation(ctx context.Context, provider string) *Observation {
-	o, _ := ctx.Value(observationKey{}).(*Observation)
-	if o == nil {
-		o = &Observation{}
-	}
-	o.Provider = provider
-	o.Stage = "validation"
-	return o
-}
-
 func (o *Observation) startAttempt() {
 	o.Attempts++
 	o.Stage = "connect"
 }
 
-func (o *Observation) finish(err error) {
+func (o *Observation) finish(err error) Observation {
 	if err == nil {
 		o.Stage = ""
 		if o.Attempts > 1 && o.RecoveryMethod == "" {
@@ -52,6 +36,7 @@ func (o *Observation) finish(err error) {
 	} else if o.Reason == "" {
 		o.Reason = reason(err)
 	}
+	return *o
 }
 
 func (o *Observation) recordRetry(cause error) {

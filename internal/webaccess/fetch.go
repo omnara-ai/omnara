@@ -13,6 +13,7 @@ import (
 	"net/http/cookiejar"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/omnara-ai/omnara/internal/outboundhttp"
@@ -25,6 +26,8 @@ import (
 const (
 	fetchMaxBodyBytes = 5_242_880 // 5MB raw download cap
 	fetchMaxRedirects = 5
+	maxDownloads      = 16
+	maxInFlight       = 32
 	maxPendingPDFs    = 16
 	maxBufferedPDFs   = 3
 	fetchMaxPDFBytes  = webpdf.MaxInputBytes
@@ -51,6 +54,7 @@ type FetcherOptions struct {
 type Fetcher struct {
 	client            *http.Client
 	network           *semaphore.Weighted
+	inFlight          *semaphore.Weighted
 	pdfBodies         *semaphore.Weighted
 	parsers           *semaphore.Weighted
 	pdf               *semaphore.Weighted
@@ -68,15 +72,16 @@ type FetchRequest struct {
 }
 
 type FetchResult struct {
-	URL          string `json:"url"`
-	FinalURL     string `json:"final_url"`
-	Title        string `json:"title,omitempty"`
-	StatusCode   int    `json:"status_code"`
-	ContentType  string `json:"content_type"`
-	Content      string `json:"-"`
-	PreviewStart int    `json:"-"`
-	Bytes        int64  `json:"bytes"`
-	Truncated    bool   `json:"truncated"`
+	URL          string      `json:"url"`
+	FinalURL     string      `json:"final_url"`
+	Title        string      `json:"title,omitempty"`
+	StatusCode   int         `json:"status_code"`
+	ContentType  string      `json:"content_type"`
+	Content      string      `json:"-"`
+	PreviewStart int         `json:"-"`
+	Bytes        int64       `json:"bytes"`
+	Truncated    bool        `json:"truncated"`
+	Observation  Observation `json:"-"`
 }
 
 func NewFetcher(opts FetcherOptions) *Fetcher {
@@ -85,7 +90,8 @@ func NewFetcher(opts FetcherOptions) *Fetcher {
 		userAgent = "omnara-agent/1.0"
 	}
 	return &Fetcher{
-		network:           semaphore.NewWeighted(16),
+		network:           semaphore.NewWeighted(maxDownloads),
+		inFlight:          semaphore.NewWeighted(maxInFlight),
 		pdfBodies:         semaphore.NewWeighted(maxBufferedPDFs),
 		parsers:           semaphore.NewWeighted(2),
 		pdf:               semaphore.NewWeighted(1),
@@ -146,8 +152,8 @@ func (f *Fetcher) redirectPolicy(format string) func(*http.Request, []*http.Requ
 }
 
 func (f *Fetcher) Fetch(ctx context.Context, req FetchRequest) (result FetchResult, err error) {
-	o := observation(ctx, "direct")
-	defer func() { o.finish(err) }()
+	o := &Observation{Provider: "direct", Stage: "validation"}
+	defer func() { result.Observation = o.finish(err) }()
 	target, err := normalizeFetchURL(req.URL, f.allowInsecureHTTP, f.allowlist)
 	if err != nil {
 		return FetchResult{}, err
@@ -182,29 +188,28 @@ func (f *Fetcher) fetchOnce(
 	ctx context.Context, client *http.Client, target string, req FetchRequest, o *Observation,
 ) (FetchResult, time.Duration, error) {
 	o.Stage = "queue"
+	if err := f.inFlight.Acquire(ctx, 1); err != nil {
+		return FetchResult{}, -1, canceledError(ctx, err)
+	}
+	defer f.inFlight.Release(1)
 	if err := f.network.Acquire(ctx, 1); err != nil {
 		return FetchResult{}, -1, canceledError(ctx, err)
 	}
+	releaseNetwork := sync.OnceFunc(func() { f.network.Release(1) })
+	defer releaseNetwork()
 	resp, err := f.request(ctx, client, target, req.Format, o)
 	if err != nil {
-		f.network.Release(1)
 		return fetchFailure(ctx, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	o.Stage, o.Status = "response", resp.StatusCode
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		f.network.Release(1)
 		delay, err := statusError(resp)
 		return FetchResult{}, delay, err
 	}
 	o.Stage = "download"
 	reader := bufio.NewReader(resp.Body)
 	pdf, err := checkResponseBody(reader, resp.ContentLength)
-	if pdf {
-		f.network.Release(1)
-	} else {
-		defer f.network.Release(1)
-	}
 	if err != nil {
 		return fetchFailure(ctx, err)
 	}
@@ -212,15 +217,22 @@ func (f *Fetcher) fetchOnce(
 	if resp.Request != nil && resp.Request.URL != nil {
 		finalURL = resp.Request.URL.String()
 	}
-	contentType := strings.Join(resp.Header.Values("Content-Type"), ", ")
+	contentTypes := resp.Header.Values("Content-Type")
 	var extracted extractedContent
 	if pdf {
+		releaseNetwork()
 		extracted, err = f.fetchPDF(ctx, reader, o)
 	} else {
+		mt, label, parseErr := parseContentType(contentTypes)
+		if parseErr != nil {
+			o.Stage = "extract"
+			return fetchFailure(ctx, parseErr)
+		}
 		var body []byte
 		body, err = readBody(reader, fetchMaxBodyBytes, o)
+		releaseNetwork()
 		if err == nil {
-			extracted, err = f.extract(ctx, body, contentType, finalURL, req.Format, o)
+			extracted, err = f.extract(ctx, body, mt, label, finalURL, req.Format, o)
 		}
 	}
 	if ctx.Err() != nil {
@@ -236,7 +248,8 @@ func (f *Fetcher) fetchOnce(
 	o.ExtractedBytes, o.Truncated = len(content), truncated
 	return FetchResult{
 		URL: req.URL, FinalURL: finalURL, Title: extracted.Title, StatusCode: resp.StatusCode,
-		ContentType: contentType, Content: content, Bytes: o.Bytes, Truncated: truncated, PreviewStart: start,
+		ContentType: strings.Join(contentTypes, ", "), Content: content, Bytes: o.Bytes,
+		Truncated: truncated, PreviewStart: start,
 	}, -1, nil
 }
 
@@ -446,6 +459,14 @@ func pdfError(ctx context.Context, err error, o *Observation) error {
 		o.Reason = "pdf_no_text"
 	case errors.Is(err, webpdf.ErrPageLimit):
 		o.Reason = "pdf_page_limit"
+	case errors.Is(err, webpdf.ErrProcessingLimit):
+		o.Reason = "pdf_processing_limit"
+	case errors.Is(err, webpdf.ErrMemoryLimit):
+		o.Reason = "pdf_memory_limit"
+		return &ProviderError{Code: ErrorCodeFetchFailed, Message: err.Error()}
+	case errors.Is(err, webpdf.ErrTerminated):
+		o.Reason = "pdf_terminated"
+		return &ProviderError{Code: ErrorCodeFetchFailed, Message: err.Error()}
 	case errors.Is(err, webpdf.ErrInvalid):
 		o.Reason = "pdf_invalid"
 	default:

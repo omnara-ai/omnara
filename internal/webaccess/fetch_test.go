@@ -19,7 +19,11 @@ func devFetcher() *Fetcher {
 }
 
 func extractContent(ctx context.Context, body []byte, contentType, pageURL, format string) (extractedContent, error) {
-	return devFetcher().extract(ctx, body, contentType, pageURL, format, &Observation{})
+	mt, label, err := parseContentType([]string{contentType})
+	if err != nil {
+		return extractedContent{}, err
+	}
+	return devFetcher().extract(ctx, body, mt, label, pageURL, format, &Observation{})
 }
 
 func prodFetcher() *Fetcher {
