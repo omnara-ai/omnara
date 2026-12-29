@@ -438,8 +438,8 @@ func seedHTTPMachineUsageForAgent(
 	`, machinePool.OrgID, machinePool.ID, machinePool.Provider, agent.ProjectID, agent.ID, started, ended,
 	).Scan(&machineID), "seed released pool machine")
 	_, err := pool.Exec(ctx, `
-		INSERT INTO pending_machine_usage
-		SELECT * FROM machine_usage_periods($1, $2, $3, $4, $5, $6, $7)
+		INSERT INTO machine_usage_periods
+		SELECT * FROM machine_usage_rows($1, $2, $3, $4, $5, $6, $7)
 	`, machinePool.OrgID, machineID, machinePool.ID, started, ended, fellAsleep, fellAsleep.Add(asleep))
 	require.NoError(t, err, "queue finished machine usage")
 }

@@ -17,32 +17,34 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type queuedMachineUsage struct {
-	Asleep         bool
+type machineUsagePeriod struct {
+	Kind           string
 	StartedAt      time.Time
 	EndedAt        time.Time
+	MergedUntil    time.Time
 	ProjectID      uuid.UUID
 	AgentID        uuid.UUID
 	AgentProfileID *uuid.UUID
 }
 
-func queuedMachineUsageForTest(
+func machineUsagePeriodsForTest(
 	t *testing.T,
 	ctx context.Context,
 	store *Store,
 	machineID uuid.UUID,
-) []queuedMachineUsage {
+) []machineUsagePeriod {
 	t.Helper()
 	rows, err := store.pool.Query(ctx, `
-SELECT asleep, started_at, ended_at, project_id, agent_id, agent_profile_id
-FROM pending_machine_usage WHERE machine_id = $1 ORDER BY started_at, asleep`, machineID)
+SELECT period_kind, started_at, ended_at, merged_until, project_id, agent_id, agent_profile_id
+FROM machine_usage_periods WHERE machine_id = $1 ORDER BY started_at, period_kind`, machineID)
 	require.NoError(t, err)
-	queued, err := pgx.CollectRows(rows, pgx.RowToStructByPos[queuedMachineUsage])
+	periods, err := pgx.CollectRows(rows, pgx.RowToStructByPos[machineUsagePeriod])
 	require.NoError(t, err)
-	for index := range queued {
-		queued[index].StartedAt, queued[index].EndedAt = queued[index].StartedAt.UTC(), queued[index].EndedAt.UTC()
+	for index := range periods {
+		p := &periods[index]
+		p.StartedAt, p.EndedAt, p.MergedUntil = p.StartedAt.UTC(), p.EndedAt.UTC(), p.MergedUntil.UTC()
 	}
-	return queued
+	return periods
 }
 
 func agentMachineUsageForTest(
@@ -111,9 +113,9 @@ FROM machines WHERE id = $1`, fixture.MachineID).Scan(&activeStartedAt, &activeE
 	start, end, _ := machineTimes()
 	require.Equal(t, becameActive, start, "becoming active stamps the start")
 	require.Nil(t, end)
-	period := func(asleep bool, startedAt, endedAt time.Time) queuedMachineUsage {
-		return queuedMachineUsage{Asleep: asleep, StartedAt: startedAt, EndedAt: endedAt, ProjectID: testProjectID,
-			AgentID: fixture.AgentID, AgentProfileID: &profile}
+	period := func(kind string, startedAt, endedAt time.Time) machineUsagePeriod {
+		return machineUsagePeriod{Kind: kind, StartedAt: startedAt, EndedAt: endedAt, MergedUntil: startedAt,
+			ProjectID: testProjectID, AgentID: fixture.AgentID, AgentProfileID: &profile}
 	}
 	waitPastMillisecond := func(at time.Time) {
 		t.Helper()
@@ -126,16 +128,16 @@ FROM machines WHERE id = $1`, fixture.MachineID).Scan(&activeStartedAt, &activeE
 	require.NoError(t, err)
 	_, _, firstSleep := machineTimes()
 	require.NotNil(t, firstSleep)
-	require.Empty(t, queuedMachineUsageForTest(t, ctx, store, fixture.MachineID), "open periods aren't queued")
+	require.Empty(t, machineUsagePeriodsForTest(t, ctx, store, fixture.MachineID), "open periods aren't queued")
 	waitPastMillisecond(*firstSleep)
 	_, err = store.Execution().RegisterDaemonRuntime(ctx, executionstore.RegisterDaemonRuntimeInput{
 		OrgID: fixture.OrgID, MachineID: fixture.MachineID, DaemonTokenID: fixture.TokenID,
 		DaemonInstanceID: fixture.DaemonID, DaemonVersion: "1.0.0", LeaseTimeout: testDaemonRuntimeLeaseTimeout,
 	})
 	require.NoError(t, err, "wake")
-	queued := queuedMachineUsageForTest(t, ctx, store, fixture.MachineID)
+	queued := machineUsagePeriodsForTest(t, ctx, store, fixture.MachineID)
 	require.Len(t, queued, 1, "waking queues the finished asleep period once")
-	require.Equal(t, period(true, *firstSleep, queued[0].EndedAt), queued[0])
+	require.Equal(t, period("asleep", *firstSleep, queued[0].EndedAt), queued[0])
 
 	_, err = store.Execution().SleepDaemonRuntime(ctx,
 		fixture.authorityForRuntime(activeDaemonRuntimeID(t, ctx, store, fixture.OrgID, fixture.MachineID)))
@@ -154,11 +156,12 @@ FROM machines WHERE id = $1`, fixture.MachineID).Scan(&activeStartedAt, &activeE
 	require.Equal(t, archived.ArchivedAt.UTC(), *end)
 	archivedAt := archived.ArchivedAt.UTC().Truncate(time.Millisecond)
 	require.Equal(t, secondSleep, stillAsleep)
-	require.Equal(t, []queuedMachineUsage{
-		period(false, start, archivedAt),
+	want := []machineUsagePeriod{
+		period("active", start, archivedAt),
 		queued[0],
-		period(true, *secondSleep, archivedAt),
-	}, queuedMachineUsageForTest(t, ctx, store, fixture.MachineID),
+		period("asleep", *secondSleep, archivedAt),
+	}
+	require.Equal(t, want, machineUsagePeriodsForTest(t, ctx, store, fixture.MachineID),
 		"archiving twice closes both periods once at the original archive time")
 
 	window := executionstore.UsageWindow{Until: new(end.Truncate(time.Hour).Add(time.Hour))}
@@ -169,7 +172,10 @@ FROM machines WHERE id = $1`, fixture.MachineID).Scan(&activeStartedAt, &activeE
 	merged, err := store.Execution().MergeHourlyMachineUsage(ctx, 10_000)
 	require.NoError(t, err)
 	require.Positive(t, merged)
-	require.Empty(t, queuedMachineUsageForTest(t, ctx, store, fixture.MachineID))
+	for i := range want {
+		want[i].MergedUntil = want[i].EndedAt
+	}
+	require.Equal(t, want, machineUsagePeriodsForTest(t, ctx, store, fixture.MachineID))
 	require.Equal(t, usage, agentMachineUsageForTest(t, ctx, fixture, window), "merging doesn't change usage")
 
 	stats, err := store.Execution().AgentProfileStats(ctx, executionstore.AgentProfileStatsInput{
@@ -208,14 +214,15 @@ func TestMachineUsageCountsSharedPoolMachineOnce(t *testing.T) {
 	}
 	require.Positive(t, familyUsage().ActiveMs)
 	markMachineDeletingForTest(t, ctx, fixture)
-	queued := queuedMachineUsageForTest(t, ctx, store, fixture.MachineID)
+	queued := machineUsagePeriodsForTest(t, ctx, store, fixture.MachineID)
 	require.Len(t, queued, 1)
 	require.Equal(t, parent.ID, queued[0].AgentID)
 	want := executionstore.MachineUsageTotals{ActiveMs: queued[0].EndedAt.Sub(queued[0].StartedAt).Milliseconds()}
 	require.Equal(t, want, familyUsage())
 	_, err = store.Execution().MergeHourlyMachineUsage(ctx, 1000)
 	require.NoError(t, err)
-	require.Empty(t, queuedMachineUsageForTest(t, ctx, store, fixture.MachineID))
+	queued[0].MergedUntil = queued[0].EndedAt
+	require.Equal(t, queued, machineUsagePeriodsForTest(t, ctx, store, fixture.MachineID))
 	require.Equal(t, want, familyUsage())
 
 	require.NoError(t, dbsqlc.New(store.pool).ReleaseAgentMachineBindingsForMachine(ctx,
@@ -237,18 +244,20 @@ func TestMachineUsageMergeSplitsPeriodsIntoHours(t *testing.T) {
 		require.NoError(t, err)
 		return parsed
 	}
-	queue := func(asleep bool, startedAt, endedAt time.Time) {
+	record := func() {
 		t.Helper()
 		_, err := store.pool.Exec(ctx, `
-INSERT INTO pending_machine_usage(machine_id, asleep, started_at, ended_at, org_id, project_id, machine_pool_id,
-                                  agent_id, agent_profile_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`, fixture.MachineID, asleep, startedAt, endedAt, fixture.OrgID,
-			testProjectID, fixture.PoolID, fixture.AgentID, profile)
+INSERT INTO machine_usage_periods
+SELECT * FROM machine_usage_rows($1, $2, $3, $4, $5, $6, $7)
+UNION ALL
+SELECT * FROM machine_usage_rows($1, $2, $3, NULL, NULL, $8, $5)
+ON CONFLICT DO NOTHING`, fixture.OrgID, fixture.MachineID, fixture.PoolID,
+			at("10:20"), at("14:15"), at("10:40"), at("11:10"), at("13:00"))
 		require.NoError(t, err)
 	}
-	queue(false, at("10:20"), at("14:15"))
-	queue(true, at("10:40"), at("11:10"))
-	queue(true, at("13:00"), at("14:15"))
+	record()
+	original := machineUsagePeriodsForTest(t, ctx, store, fixture.MachineID)
+	require.Len(t, original, 3)
 	window := executionstore.UsageWindow{Since: new(at("11:00")), Until: new(at("13:00"))}
 	clipped := executionstore.MachineUsageTotals{
 		ActiveMs: 2 * time.Hour.Milliseconds(), AsleepMs: 10 * time.Minute.Milliseconds(),
@@ -263,15 +272,40 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`, fixture.MachineID, asleep, started
 	require.NoError(t, err)
 	require.Zero(t, merged, "a merge that can't take the lock skips")
 	require.NoError(t, tx.Rollback(ctx))
-	require.Len(t, queuedMachineUsageForTest(t, ctx, store, fixture.MachineID), 3)
+	require.Equal(t, original, machineUsagePeriodsForTest(t, ctx, store, fixture.MachineID))
 
-	for piece := 1; piece <= 9; piece++ {
+	_, err = store.pool.Exec(ctx, `ALTER TABLE hourly_machine_usage ADD CONSTRAINT reject_merge CHECK (false)`)
+	require.NoError(t, err)
+	_, err = store.Execution().MergeHourlyMachineUsage(ctx, 1)
+	assertPgConstraint(t, err, "23514", "reject_merge")
+	require.Equal(t, original, machineUsagePeriodsForTest(t, ctx, store, fixture.MachineID),
+		"a failed hourly write must not advance any period")
+	_, err = store.pool.Exec(ctx, `ALTER TABLE hourly_machine_usage DROP CONSTRAINT reject_merge`)
+	require.NoError(t, err)
+
+	for piece, wantPending := range []int64{3, 3, 3, 3, 2, 2, 1, 1, 0} {
 		merged, err = store.Execution().MergeHourlyMachineUsage(ctx, 1)
 		require.NoError(t, err)
-		require.Equal(t, int64(1), merged, "piece %d", piece)
-		require.Equal(t, clipped, agentMachineUsageForTest(t, ctx, fixture, window), "piece %d", piece)
+		require.Equal(t, int64(1), merged, "piece %d", piece+1)
+		if piece == 0 {
+			record()
+			got := machineUsagePeriodsForTest(t, ctx, store, fixture.MachineID)
+			require.Len(t, got, 3)
+			require.Equal(t, at("11:00"), got[0].MergedUntil)
+		}
+		pending, err := store.Execution().CountPendingMachineUsage(ctx, 100)
+		require.NoError(t, err)
+		require.Equal(t, wantPending, pending, "piece %d", piece+1)
+		require.Equal(t, clipped, agentMachineUsageForTest(t, ctx, fixture, window), "piece %d", piece+1)
 	}
-	require.Empty(t, queuedMachineUsageForTest(t, ctx, store, fixture.MachineID))
+	record()
+	for i := range original {
+		original[i].MergedUntil = original[i].EndedAt
+	}
+	require.Equal(t, original, machineUsagePeriodsForTest(t, ctx, store, fixture.MachineID))
+	merged, err = store.Execution().MergeHourlyMachineUsage(ctx, 1)
+	require.NoError(t, err)
+	require.Zero(t, merged, "replaying finished periods cannot count them again")
 
 	rows, err := store.pool.Query(ctx, `
 SELECT agent_id IS NULL, hour, active_ms, asleep_ms FROM hourly_machine_usage
@@ -298,6 +332,71 @@ WHERE org_id = $1 AND (agent_id = $2 OR agent_profile_id = $3)`, fixture.OrgID, 
 	}
 	require.Equal(t, map[bool]map[time.Time][2]int64{false: want, true: want}, hours,
 		"each period splits across the UTC hours it spans, into agent and profile rows")
+}
+
+func TestMachineUsagePeriodGuards(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newIdlePoolMachineFixture(t, ctx, "usage_period_guards", idlePoolMachinePolicy{})
+	start := time.Now().UTC().Truncate(time.Hour).Add(-3 * time.Hour)
+	f.MachineID = addUsageMachine(t, ctx, f, start, nil)
+	markMachineDeletingForTest(t, ctx, f)
+	pool := f.Store.pool
+	_, err := pool.Exec(ctx, `
+INSERT INTO machine_usage_periods(machine_id, period_kind, started_at, ended_at, org_id, project_id,
+                                  machine_pool_id, agent_id, agent_profile_id, merged_until)
+SELECT machine_id, 'asleep', started_at, ended_at, org_id, project_id, machine_pool_id, agent_id,
+       agent_profile_id, ended_at FROM machine_usage_periods WHERE machine_id = $1`, f.MachineID)
+	assertPgErrorMessage(t, err, "23514", "machine usage periods must start unmerged")
+	merged, err := f.Store.Execution().MergeHourlyMachineUsage(ctx, 1)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), merged)
+	for _, change := range []string{
+		"merged_until = started_at",
+		"merged_until = ended_at, ended_at = ended_at + interval '1 hour'",
+		"merged_until = ended_at, agent_profile_id = NULL",
+		"merged_until = ended_at, period_kind = 'asleep'",
+	} {
+		_, err = pool.Exec(ctx, "UPDATE machine_usage_periods SET "+change+" WHERE machine_id = $1", f.MachineID)
+		require.True(t, isPgReadOnlySQLTransaction(err), "%s: %v", change, err)
+	}
+	for _, progress := range []time.Time{start.Add(90 * time.Minute), start.Add(5 * time.Hour)} {
+		_, err = pool.Exec(ctx, "UPDATE machine_usage_periods SET merged_until = $2 WHERE machine_id = $1",
+			f.MachineID, progress)
+		require.True(t, isPgCheckViolation(err), "%v: %v", progress, err)
+	}
+	_, err = pool.Exec(ctx, "DELETE FROM machine_usage_periods WHERE machine_id = $1", f.MachineID)
+	require.True(t, isPgReadOnlySQLTransaction(err), "%v", err)
+}
+
+func TestMachineUsageMergeSkipsStaleProgress(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	f := newIdlePoolMachineFixture(t, ctx, "stale_usage", idlePoolMachinePolicy{})
+	start := time.Now().UTC().Truncate(time.Hour).Add(-3 * time.Hour)
+	f.MachineID = addUsageMachine(t, ctx, f, start, nil)
+	markMachineDeletingForTest(t, ctx, f)
+	tx, err := f.Store.pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, `UPDATE machine_usage_periods SET merged_until = $2 WHERE machine_id = $1`,
+		f.MachineID, start.Add(time.Hour))
+	require.NoError(t, err)
+	type result struct {
+		pieces int64
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() {
+		pieces, err := f.Store.Execution().MergeHourlyMachineUsage(ctx, 2)
+		done <- result{pieces, err}
+	}()
+	integrationdb.WaitForNamedLockWaiters(t, ctx, f.Store.pool, "MergeHourlyMachineUsage", 1)
+	require.NoError(t, tx.Commit(ctx))
+	got := <-done
+	require.NoError(t, got.err)
+	require.Zero(t, got.pieces, "a worker that selected the original start must skip the advanced period")
 }
 
 func addUsageMachine(
@@ -421,7 +520,7 @@ func TestMachineUsageMergesSleepWhileActive(t *testing.T) {
 	require.NoError(t, store.pool.QueryRow(ctx, `SELECT updated_at FROM machines WHERE id = $1`,
 		fixture.MachineID).Scan(&wokeAt))
 	require.NoError(t, queries.ClearMachineSleep(ctx, wake), "retry wake")
-	queued := queuedMachineUsageForTest(t, ctx, store, fixture.MachineID)
+	queued := machineUsagePeriodsForTest(t, ctx, store, fixture.MachineID)
 	require.Len(t, queued, 1)
 	require.Equal(t, wokeAt.UTC().Truncate(time.Millisecond), queued[0].EndedAt)
 	check("queued sleep")
@@ -438,23 +537,15 @@ func TestMachineUsageSeriesSumsMachinesSharingAnHour(t *testing.T) {
 	ctx := context.Background()
 	fixture := newIdlePoolMachineFixture(t, ctx, "machine_usage_series", idlePoolMachinePolicy{})
 	store := fixture.Store
-	profile := machineProfileForTest(t, ctx, fixture)
 	hour := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
-	queue := func(machine uuid.UUID, asleep bool, startedAt, endedAt time.Time) {
-		t.Helper()
-		_, err := store.pool.Exec(ctx, `
-INSERT INTO pending_machine_usage(machine_id, asleep, started_at, ended_at, org_id, project_id, machine_pool_id,
-                                  agent_id, agent_profile_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`, machine, asleep, startedAt, endedAt, fixture.OrgID, testProjectID,
-			fixture.PoolID, fixture.AgentID, profile)
-		require.NoError(t, err)
-	}
+	end := hour.Add(time.Hour)
 	for _, asleepFrom := range []*time.Time{nil, new(hour.Add(30 * time.Minute))} {
-		machine := addUsageMachine(t, ctx, fixture, hour, new(hour.Add(time.Hour)))
-		queue(machine, false, hour, hour.Add(time.Hour))
-		if asleepFrom != nil {
-			queue(machine, true, *asleepFrom, hour.Add(time.Hour))
-		}
+		machine := addUsageMachine(t, ctx, fixture, hour, &end)
+		_, err := store.pool.Exec(ctx, `
+INSERT INTO machine_usage_periods
+SELECT * FROM machine_usage_rows($1, $2, $3, $4, $5, $6, $5)`,
+			fixture.OrgID, machine, fixture.PoolID, hour, end, asleepFrom)
+		require.NoError(t, err)
 	}
 	sharedHour := executionstore.MachineUsageTotals{
 		ActiveMs: 2 * time.Hour.Milliseconds(), AsleepMs: 30 * time.Minute.Milliseconds(),
@@ -492,9 +583,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`, machine, asleep, startedAt, endedA
 	requireSharedHour("a partial merge doesn't change the chart")
 	_, err = store.Execution().MergeHourlyMachineUsage(ctx, 10_000)
 	require.NoError(t, err)
-	var queued int
-	require.NoError(t, store.pool.QueryRow(ctx, `SELECT count(*) FROM pending_machine_usage WHERE org_id = $1`,
-		fixture.OrgID).Scan(&queued))
+	queued, err := store.Execution().CountPendingMachineUsage(ctx, 100)
+	require.NoError(t, err)
 	require.Zero(t, queued)
 	requireSharedHour("merged hours keep every machine's time")
 
@@ -595,6 +685,9 @@ func TestScopedMachineUsagePlans(t *testing.T) {
 	store := fixture.Store
 	profile := machineProfileForTest(t, ctx, fixture)
 	root, child := fixture.AgentID, uuid.New()
+	emptyProject := seedAdditionalProjectForTest(t, ctx, store.pool, "empty-usage")
+	sparseProject := seedAdditionalProjectForTest(t, ctx, store.pool, "sparse-usage")
+	sparseConfig := mustCreateAgentConfig(t, ctx, store, sparseProject)
 	_, err := store.pool.Exec(ctx, `
 INSERT INTO agents(id, root_agent_id, parent_agent_id, subagent_key, org_id, project_id, state, current_config_id,
                    created_at, updated_at)
@@ -604,10 +697,6 @@ SELECT $1, id, id, 'fork', org_id, project_id, 'active', current_config_id, now(
 	tx, err := store.pool.Begin(ctx)
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback(ctx) }()
-	emptyProject := uuid.New()
-	_, err = tx.Exec(ctx, `INSERT INTO projects(id, org_id, name, created_at, updated_at)
-VALUES ($1, $2, 'empty usage', now(), now())`, emptyProject, fixture.OrgID)
-	require.NoError(t, err)
 	_, err = tx.Exec(ctx, `
 WITH ids AS (SELECT gen_random_uuid() AS id FROM generate_series(1, 2000)),
 other AS (INSERT INTO agents(id, root_agent_id, org_id, project_id, state, current_config_id, created_at, updated_at)
@@ -623,6 +712,43 @@ UNION ALL
 SELECT $1, $2, $6, NULL::uuid, NULL::uuid, hour, 2000, 0 FROM hours`,
 		fixture.OrgID, testProjectID, root, []uuid.UUID{root, child}, fixture.PoolID, profile)
 	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `
+WITH retired AS (
+  INSERT INTO machines(org_id, machine_pool_id, source_kind, display_name, provider, lifecycle_state,
+                       lifecycle_changed_at, provider_options, active_started_at, active_ended_at, deleted_at,
+                       created_at, updated_at)
+  SELECT $1, pool.id, 'pool', 'retired', pool.provider, 'deleted', now(), '{}',
+         date_trunc('hour', now(), 'UTC') - interval '3 hours', date_trunc('hour', now(), 'UTC') - interval '2 hours',
+         now(), now() - interval '3 hours', now()
+  FROM machine_pools pool CROSS JOIN generate_series(1, 4000)
+  WHERE pool.id = $2
+  RETURNING id, org_id, active_started_at, active_ended_at
+), bound AS (
+  INSERT INTO agent_machine_bindings(
+    org_id, project_id, agent_id, machine_id, binding_kind, state, created_at, updated_at
+  )
+  SELECT org_id, $3, $4, id, 'pool', 'released', active_started_at, now() FROM retired
+)
+INSERT INTO machine_usage_periods(machine_id, period_kind, started_at, ended_at, org_id, project_id, machine_pool_id,
+                                  agent_id, agent_profile_id, merged_until)
+SELECT id, 'active', active_started_at, active_ended_at, org_id, $3, $2, $4, $5, active_started_at FROM retired`,
+		fixture.OrgID, fixture.PoolID, testProjectID, root, profile)
+	require.NoError(t, err)
+	merged, err := dbsqlc.New(tx).MergeHourlyMachineUsage(ctx, dbsqlc.MergeHourlyMachineUsageParams{HourLimit: 4000})
+	require.NoError(t, err)
+	require.Equal(t, int64(4000), merged)
+	_, err = tx.Exec(ctx, "ANALYZE machine_usage_periods")
+	require.NoError(t, err)
+	totals := integrationdb.GeneratedQuery(t, "../internal/dbsqlc/machine_usage.sql.go", "SumMachineUsageTotals")
+	for mode, raw := range integrationdb.PreparedPlans(t, tx, totals, fixture.OrgID, nil, nil, nil, nil, false) {
+		integrationdb.ReadPlan(t, raw).Walk(func(node integrationdb.PlanNode) {
+			if node.Relation == "machine_usage_periods" && node.Loops > 0 {
+				require.Zero(t, node.Rows, "%s: %s", mode, raw)
+				require.Zero(t, node.Removed, "%s scanned fully merged periods: %s", mode, raw)
+				require.LessOrEqual(t, node.PlanRows, 10.0, "%s overestimates unmerged history: %s", mode, raw)
+			}
+		})
+	}
 	_, err = tx.Exec(ctx, `
 WITH bystanders AS (
   SELECT id, row_number() OVER (ORDER BY id) AS n FROM agents
@@ -648,33 +774,16 @@ WITH bystanders AS (
   INSERT INTO agent_machine_bindings(org_id, project_id, agent_id, machine_id, binding_kind, created_at, updated_at)
   SELECT $1, $2, substring(provider_resource_id FROM 6)::uuid, id, 'pool', now(), now() FROM machine
 )
-INSERT INTO pending_machine_usage(machine_id, asleep, started_at, ended_at, org_id, project_id, machine_pool_id,
-                                  agent_id, agent_profile_id)
-SELECT machine.id, false, date_trunc('milliseconds', machine.active_started_at),
+INSERT INTO machine_usage_periods(machine_id, period_kind, started_at, ended_at, org_id, project_id, machine_pool_id,
+                                  agent_id, agent_profile_id, merged_until)
+SELECT machine.id, 'active', date_trunc('milliseconds', machine.active_started_at),
        date_trunc('milliseconds', machine.active_ended_at), $1, $2, $4, owners.id,
-       CASE WHEN owners.family THEN $5::uuid END
+       CASE WHEN owners.family THEN $5::uuid END, date_trunc('milliseconds', machine.active_started_at)
 FROM machine JOIN owners ON 'plan-' || owners.id = machine.provider_resource_id
 WHERE machine.lifecycle_state = 'deleting'`,
 		fixture.OrgID, testProjectID, []uuid.UUID{root, child}, fixture.PoolID, profile)
 	require.NoError(t, err)
-	_, err = tx.Exec(ctx, `
-WITH retired AS (
-  INSERT INTO machines(org_id, machine_pool_id, source_kind, display_name, provider, lifecycle_state,
-                       lifecycle_changed_at, provider_options, active_started_at, active_ended_at, deleted_at,
-                       created_at, updated_at)
-  SELECT $1, pool.id, 'pool', 'retired', pool.provider, 'deleted', now(), '{}',
-         now() - interval '2 days', now() - interval '1 day', now(), now() - interval '2 days', now()
-  FROM machine_pools pool CROSS JOIN generate_series(1, 4000)
-  WHERE pool.id = $2
-  RETURNING id, org_id, active_started_at
-)
-INSERT INTO agent_machine_bindings(
-  org_id, project_id, agent_id, machine_id, binding_kind, state, created_at, updated_at
-)
-SELECT org_id, $3, $4, id, 'pool', 'released', active_started_at, now() FROM retired`,
-		fixture.OrgID, fixture.PoolID, testProjectID, root)
-	require.NoError(t, err)
-	_, err = tx.Exec(ctx, `ANALYZE agents, hourly_machine_usage, pending_machine_usage, machines,
+	_, err = tx.Exec(ctx, `ANALYZE agents, hourly_machine_usage, machine_usage_periods, machines,
 agent_machine_bindings, machine_pools, projects, agent_profiles`)
 	require.NoError(t, err)
 	var orgMachines, familyMachines, queuedMachines int
@@ -682,7 +791,7 @@ agent_machine_bindings, machine_pools, projects, agent_profiles`)
 SELECT (SELECT count(*) FROM machines WHERE org_id = $1),
        (SELECT count(*) FROM agent_machine_bindings
         WHERE org_id = $1 AND agent_id = ANY($2::uuid[]) AND binding_kind = 'pool' AND state = 'attached'),
-       (SELECT count(*) FROM pending_machine_usage WHERE org_id = $1)`,
+       (SELECT count(*) FROM machine_usage_periods WHERE org_id = $1 AND merged_until < ended_at)`,
 		fixture.OrgID, []uuid.UUID{root, child}).Scan(&orgMachines, &familyMachines, &queuedMachines))
 	plan := func(name, args string, want, queued, machines, maxScans int) int {
 		t.Helper()
@@ -706,7 +815,7 @@ SELECT (SELECT count(*) FROM machines WHERE org_id = $1),
 				scans += int(node.Loops)
 				require.Zero(t, node.Removed, "%s %s", name, raw)
 				read += int(node.Rows * node.Loops)
-			case "pending_machine_usage":
+			case "machine_usage_periods":
 				examined += int((node.Rows + node.Removed) * node.Loops)
 			case "machines":
 				visited += int((node.Rows + node.Removed) * node.Loops)
@@ -731,12 +840,6 @@ SELECT (SELECT count(*) FROM machines WHERE org_id = $1),
 	lastHours := "date_trunc('hour', now(), 'UTC') - interval '1 hour'"
 	lastDay := "date_trunc('hour', now(), 'UTC') - interval '23 hours'"
 	until := "date_trunc('hour', now(), 'UTC') + interval '1 hour'"
-	emptyProjects := fmt.Sprintf("ARRAY['%s']::uuid[]", emptyProject)
-	plan("SumMachineUsageByBucket", fmt.Sprintf("%s,%s,%s,%s,NULL,false,'machine_pool',ARRAY[%s]",
-		org, lastDay, until, emptyProjects, lastDay), 0, 0, 0, 1)
-	plan("SumMachineUsageTotals", fmt.Sprintf("%s,%s,%s,%s,NULL,false",
-		org, lastDay, until, emptyProjects), 0, 0, 0, 1)
-	plan("FirstMachineUsageAt", fmt.Sprintf("%s,%s,%s,NULL,false", org, until, emptyProjects), 0, 0, 0, 1)
 	plan("FirstMachineUsageAt", fmt.Sprintf("%s,%s,%s,ARRAY['%s']::uuid[],true",
 		org, until, projects, uuid.New()), 0, 0, 0, 1)
 	modes := []string{"force_custom_plan", "force_generic_plan"}
@@ -790,6 +893,63 @@ VALUES ($1, $2, NULL, $3, $4, date_trunc('hour', now(), 'UTC') - interval '24 ho
 		plan("FirstMachineUsageAt", fmt.Sprintf("%s,%s,%s,ARRAY['%s']::uuid[],false", org, until, projects, profile),
 			2, 1, familyMachines, 3)
 	}
+
+	_, err = tx.Exec(ctx, `
+WITH ids AS (SELECT gen_random_uuid() AS id FROM generate_series(1, 128)),
+owners AS (
+  INSERT INTO agents(id, root_agent_id, org_id, project_id, state, current_config_id, created_at, updated_at)
+  SELECT id, id, $1, $2, 'active', $3, now(), now() FROM ids RETURNING id
+)
+INSERT INTO hourly_machine_usage(org_id, project_id, agent_id, machine_pool_id, hour, active_ms, asleep_ms)
+SELECT $1, $2, id, $4::uuid, date_trunc('hour', now(), 'UTC') - n * interval '1 hour', 1000, 0
+FROM owners CROSS JOIN generate_series(25, 96) n
+UNION ALL
+SELECT $1, $2, (SELECT id FROM owners LIMIT 1), $4, date_trunc('hour', now(), 'UTC'), 1000, 0`,
+		fixture.OrgID, sparseProject, sparseConfig, fixture.PoolID)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, "ANALYZE agents, hourly_machine_usage, projects")
+	require.NoError(t, err)
+	checkProjectPlan := func(name string, want int, args ...any) {
+		t.Helper()
+		query := integrationdb.GeneratedQuery(t, "../internal/dbsqlc/machine_usage.sql.go", name)
+		for mode, raw := range integrationdb.PreparedPlans(t, tx, query, args...) {
+			rows, blocks := 0, 0
+			integrationdb.ReadPlan(t, raw).Walk(func(node integrationdb.PlanNode) {
+				if node.Loops == 0 {
+					return
+				}
+				switch node.Relation {
+				case "hourly_machine_usage":
+					require.Zero(t, node.Removed, "%s %s filtered hourly rows: %s", mode, name, raw)
+					rows += int(node.Rows * node.Loops)
+					blocks += node.Hit + node.Read
+				case "machine_usage_periods", "machines", "agent_machine_bindings":
+					if mode == "force_custom_plan" {
+						require.Zero(t, node.Rows+node.Removed, "%s read unrelated %s: %s", name, node.Relation, raw)
+					}
+				}
+			})
+			require.Equal(t, want, rows, "%s %s hourly rows: %s", mode, name, raw)
+			require.LessOrEqual(t, blocks, 64, "%s %s hourly buffers: %s", mode, name, raw)
+		}
+	}
+	var end time.Time
+	require.NoError(t, tx.QueryRow(ctx, "SELECT "+until).Scan(&end))
+	since := end.Add(-24 * time.Hour)
+	for _, tc := range []struct {
+		ids  string
+		want int
+	}{
+		{fmt.Sprintf("{%s}", emptyProject), 0},
+		{fmt.Sprintf("{%s}", sparseProject), 1},
+		{fmt.Sprintf("{%s,%s}", sparseProject, emptyProject), 1},
+	} {
+		checkProjectPlan("SumMachineUsageTotals", tc.want, fixture.OrgID, since, end, tc.ids, nil, false)
+		checkProjectPlan("SumMachineUsageByBucket", tc.want, fixture.OrgID, since, end, tc.ids, nil, false,
+			"machine_pool", []time.Time{since})
+		checkProjectPlan("SumMachineUsageByPool", tc.want, fixture.OrgID, since, end, tc.ids, nil, false, nil, nil)
+		checkProjectPlan("FirstMachineUsageAt", tc.want, fixture.OrgID, end, tc.ids, nil, false)
+	}
 }
 
 func TestMachineUsageMergeLocksAgentsInOrder(t *testing.T) {
@@ -820,8 +980,8 @@ SELECT m.org_id, owners.project_id, owners.id, m.id, 'pool', now(), now()
 FROM machines_created m JOIN owners ON owners.id=m.provider_resource_id::uuid`, count, f.AgentID, f.PoolID)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `
-INSERT INTO pending_machine_usage
-SELECT u.* FROM machines m CROSS JOIN LATERAL machine_usage_periods(
+INSERT INTO machine_usage_periods
+SELECT u.* FROM machines m CROSS JOIN LATERAL machine_usage_rows(
   m.org_id, m.id, m.machine_pool_id, NULL, NULL,
   date_trunc('hour',now(),'UTC') - interval '30 minutes', date_trunc('hour',now(),'UTC')
 ) u WHERE m.machine_pool_id=$1 AND m.id<>$2`, f.PoolID, f.MachineID)
@@ -831,7 +991,8 @@ SELECT u.* FROM machines m CROSS JOIN LATERAL machine_usage_periods(
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback(ctx) }()
 	_, err = tx.Exec(ctx, `SELECT id FROM agents WHERE project_id=$1
-		AND id IN (SELECT agent_id FROM pending_machine_usage) ORDER BY id LIMIT 1 FOR UPDATE`, testProjectID)
+		AND id IN (SELECT agent_id FROM machine_usage_periods WHERE merged_until < ended_at)
+		ORDER BY id LIMIT 1 FOR UPDATE`, testProjectID)
 	require.NoError(t, err)
 	done := make(chan error, 1)
 	go func() {

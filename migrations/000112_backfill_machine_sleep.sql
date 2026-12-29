@@ -8,7 +8,7 @@ WHERE m.source_kind = 'pool' AND m.active_started_at <= cutoff.captured_at;
 
 ANALYZE machine_usage_backfill;
 
-INSERT INTO pending_machine_usage
+INSERT INTO machine_usage_periods
 SELECT usage.*
 FROM (
     SELECT online.org_id, online.machine_id, online.ended_at, online.end_reason_code,
@@ -19,7 +19,7 @@ FROM (
     WHERE (online.org_id, online.machine_id) IN (SELECT org_id, id FROM machine_usage_backfill)
 ) online
 JOIN machine_usage_backfill machine ON machine.org_id = online.org_id AND machine.id = online.machine_id
-CROSS JOIN LATERAL machine_usage_periods(
+CROSS JOIN LATERAL machine_usage_rows(
     machine.org_id, machine.id, machine.machine_pool_id, NULL, NULL,
     greatest(online.ended_at, machine.active_started_at), online.woke_at
 ) usage

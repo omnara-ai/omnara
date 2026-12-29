@@ -105,10 +105,11 @@ func TestPostgresStoredOrgScopeColumnsMatchOwnershipBoundaries(t *testing.T) {
 	const expected = "agent_config_definitions,agent_configs,agent_machine_bindings,agents,budgets," +
 		"configured_model_revisions,configured_models,daemon_runtimes,event_webhook_deliveries," +
 		"event_webhooks,hourly_machine_usage,hourly_model_costs," +
-		"integrations,machine_daemon_tokens,machine_online_intervals,machine_pools,machines,mcp_server_catalogs," +
+		"integrations,machine_daemon_tokens,machine_online_intervals,machine_pools,machine_usage_periods," +
+		"machines,mcp_server_catalogs," +
 		"model_call_contexts,model_provider_configs,org_api_keys,org_invitations,org_managed_work_admission," +
 		"org_memberships,org_resource_limit_overrides,otel_export_deliveries,otel_exporters," +
-		"pending_machine_usage,pending_model_costs,process_actions,processes," +
+		"pending_model_costs,process_actions,processes," +
 		"project_machine_grants,project_machine_pool_grants,project_memberships," +
 		"project_model_grants,projects,secret_grants,secret_oauth_refresh_leases," +
 		"secret_versions,secrets,skill_grants,skills"
@@ -138,7 +139,7 @@ func TestPostgresStoredProjectScopeColumnsMatchOwnershipBoundaries(t *testing.T)
 		"integration_inbox," +
 		"integration_runtime," +
 		"integration_states,integration_subscriptions,integration_targets,integrations," +
-		"memory_stores,model_call_contexts,otel_exporters,pending_machine_usage,pending_model_costs," +
+		"machine_usage_periods,memory_stores,model_call_contexts,otel_exporters,pending_model_costs," +
 		"process_actions,processes," +
 		"project_machine_grants,project_machine_pool_grants,project_memberships,project_model_grants,tool_calls"
 	var actual string

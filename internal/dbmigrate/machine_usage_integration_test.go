@@ -170,21 +170,22 @@ func TestMachineUsageMigration(t *testing.T) {
 	queued := func() []string {
 		t.Helper()
 		result, err := db.QueryContext(ctx, `
-			SELECT pending.machine_id, pending.asleep, pending.started_at, pending.ended_at, pending.project_id = $2,
+			SELECT pending.machine_id, pending.period_kind, pending.started_at, pending.ended_at, pending.project_id = $2,
 			       pending.machine_pool_id, pending.agent_id, pending.agent_profile_id,
 			       pending.ended_at = date_trunc('milliseconds', machine.updated_at)
-			FROM pending_machine_usage pending
+			FROM machine_usage_periods pending
 			JOIN machines machine ON machine.org_id = pending.org_id AND machine.id = pending.machine_id
-			WHERE pending.org_id = $1`, ids.OrgID, ids.ProjectID)
+			WHERE pending.org_id = $1 AND pending.merged_until < pending.ended_at`, ids.OrgID, ids.ProjectID)
 		require.NoError(t, err)
 		defer func() { _ = result.Close() }()
 		var out []string
 		for result.Next() {
 			var machineID, poolID, agentID uuid.UUID
 			var profileID *uuid.UUID
-			var asleep, project, endedNow bool
+			var kind string
+			var project, endedNow bool
 			var started, ended time.Time
-			require.NoError(t, result.Scan(&machineID, &asleep, &started, &ended, &project, &poolID, &agentID,
+			require.NoError(t, result.Scan(&machineID, &kind, &started, &ended, &project, &poolID, &agentID,
 				&profileID, &endedNow))
 			end := minutes(&ended)
 			if endedNow {
@@ -194,7 +195,7 @@ func TestMachineUsageMigration(t *testing.T) {
 			if profileID != nil {
 				owner = name[*profileID]
 			}
-			out = append(out, fmt.Sprint(name[machineID], " ", map[bool]string{true: "asleep", false: "active"}[asleep],
+			out = append(out, fmt.Sprint(name[machineID], " ", kind,
 				" ", minutes(&started), " ", end, " ", project, " ", name[poolID], " ", name[agentID], " ", owner))
 		}
 		require.NoError(t, result.Err())
@@ -270,7 +271,7 @@ func TestMachineUsageMigration(t *testing.T) {
 		"only the pre-capture sleep is queued even if the machine was released during backfill")
 	var valid bool
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) = 5 AND bool_and(convalidated)
-		FROM pg_constraint WHERE conname IN ('pending_machine_usage_machine_fkey', 'machines_active_period_check',
+		FROM pg_constraint WHERE conname IN ('machine_usage_periods_machine_fkey', 'machines_active_period_check',
 			'hourly_machine_usage_profile_fk', 'hourly_machine_usage_pool_fk', 'hourly_machine_usage_agent_fk')`,
 	).Scan(&valid))
 	require.True(t, valid)

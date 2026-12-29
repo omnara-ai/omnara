@@ -8,5 +8,5 @@ ALTER TABLE machines ADD CONSTRAINT machines_active_period_check CHECK (CASE
         OR coalesce(active_ended_at >= active_started_at, false)
 END) NOT VALID;
 
-ALTER TABLE pending_machine_usage ADD CONSTRAINT pending_machine_usage_machine_fkey
+ALTER TABLE machine_usage_periods ADD CONSTRAINT machine_usage_periods_machine_fkey
     FOREIGN KEY (org_id, machine_id) REFERENCES machines(org_id, id) NOT VALID;

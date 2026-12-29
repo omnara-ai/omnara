@@ -1,41 +1,32 @@
 -- name: MergeHourlyMachineUsage :one
 WITH candidates AS (
-    SELECT machine_id, asleep, started_at, ended_at,
-           date_trunc('hour', started_at, 'UTC') AS first_hour,
+    SELECT machine_id, period_kind, started_at, ended_at, merged_until,
+           date_trunc('hour', merged_until, 'UTC') AS first_hour,
            date_trunc('hour', ended_at - interval '1 microsecond', 'UTC') AS last_hour
-    FROM pending_machine_usage
-    WHERE (SELECT pg_try_advisory_xact_lock(hashtextextended('hourly_machine_usage', 0)))
-    ORDER BY machine_id, asleep, started_at
+    FROM machine_usage_periods
+    WHERE merged_until < ended_at
+      AND (SELECT pg_try_advisory_xact_lock(hashtextextended('hourly_machine_usage', 0)))
+    ORDER BY machine_id, period_kind, started_at
     LIMIT sqlc.arg(hour_limit)::integer
 ), budget AS (
-    SELECT machine_id, asleep, started_at, ended_at, first_hour,
+    SELECT machine_id, period_kind, started_at, ended_at, merged_until, first_hour,
            sqlc.arg(hour_limit)::integer - coalesce(sum(extract(epoch FROM last_hour - first_hour) / 3600 + 1)
-               OVER (ORDER BY machine_id, asleep, started_at ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0)
+               OVER (ORDER BY machine_id, period_kind, started_at ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0)
                AS remaining
     FROM candidates
 ), selected AS MATERIALIZED (
-    SELECT machine_id, asleep, started_at, ended_at,
+    SELECT machine_id, period_kind, started_at, merged_until,
            least(ended_at, first_hour + remaining::integer * interval '1 hour') AS cut
     FROM budget WHERE remaining > 0
-), drained AS (
-    DELETE FROM pending_machine_usage p USING selected s
-    WHERE (p.machine_id, p.asleep, p.started_at) = (s.machine_id, s.asleep, s.started_at)
-      AND s.cut = s.ended_at
-    RETURNING p.org_id, p.project_id, p.agent_profile_id, p.agent_id, p.machine_pool_id,
-              p.asleep, p.started_at, p.ended_at
-), advanced AS (
-    UPDATE pending_machine_usage p SET started_at = s.cut FROM selected s
-    WHERE (p.machine_id, p.asleep, p.started_at) = (s.machine_id, s.asleep, s.started_at)
-      AND s.cut < s.ended_at
-    RETURNING p.org_id, p.project_id, p.agent_profile_id, p.agent_id, p.machine_pool_id,
-              p.asleep, s.started_at, s.cut AS ended_at
 ), periods AS (
-    SELECT org_id, project_id, agent_profile_id, agent_id, machine_pool_id, asleep, started_at, ended_at FROM drained
-    UNION ALL
-    SELECT org_id, project_id, agent_profile_id, agent_id, machine_pool_id, asleep, started_at, ended_at FROM advanced
+    UPDATE machine_usage_periods p SET merged_until = s.cut FROM selected s
+    WHERE (p.machine_id, p.period_kind, p.started_at) = (s.machine_id, s.period_kind, s.started_at)
+      AND p.merged_until = s.merged_until AND p.merged_until < p.ended_at
+    RETURNING p.org_id, p.project_id, p.agent_profile_id, p.agent_id, p.machine_pool_id,
+              p.period_kind, s.merged_until AS started_at, s.cut AS ended_at
 ), pieces AS (
     SELECT periods.org_id, periods.project_id, periods.agent_profile_id, periods.agent_id, periods.machine_pool_id,
-           periods.asleep, hour,
+           periods.period_kind, hour,
            (extract(epoch FROM least(periods.ended_at, hour + interval '1 hour')
                - greatest(periods.started_at, hour)) * 1000)::bigint AS ms
     FROM periods
@@ -47,8 +38,8 @@ WITH candidates AS (
         org_id, project_id, agent_profile_id, agent_id, machine_pool_id, hour, active_ms, asleep_ms
     )
     SELECT pieces.org_id, pieces.project_id, scope.agent_profile_id, scope.agent_id, scope.machine_pool_id,
-           pieces.hour, coalesce(sum(pieces.ms) FILTER (WHERE NOT pieces.asleep), 0),
-           coalesce(sum(pieces.ms) FILTER (WHERE pieces.asleep), 0)
+           pieces.hour, coalesce(sum(pieces.ms) FILTER (WHERE pieces.period_kind = 'active'), 0),
+           coalesce(sum(pieces.ms) FILTER (WHERE pieces.period_kind = 'asleep'), 0)
     FROM pieces
     CROSS JOIN LATERAL (VALUES
         (NULL::uuid, pieces.agent_id, pieces.machine_pool_id),
@@ -65,7 +56,9 @@ WITH candidates AS (
 SELECT count(*)::bigint FROM pieces;
 
 -- name: CountPendingMachineUsage :one
-SELECT count(*)::bigint FROM (SELECT 1 FROM pending_machine_usage LIMIT sqlc.arg(row_limit)) pending;
+SELECT count(*)::bigint FROM (
+    SELECT 1 FROM machine_usage_periods WHERE (merged_until < ended_at) IS TRUE LIMIT sqlc.arg(row_limit)
+) pending;
 
 -- name: SumMachineUsageByPool :many
 -- @sqlc-vet-disable machine-pools-deleted-at

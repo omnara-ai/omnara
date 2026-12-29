@@ -41,9 +41,9 @@ CREATE OR REPLACE TRIGGER machines_authority_immutable
     FOR EACH ROW
     EXECUTE FUNCTION machines_reject_authority_change();
 
-CREATE TABLE pending_machine_usage (
+CREATE TABLE machine_usage_periods (
     machine_id uuid NOT NULL,
-    asleep boolean NOT NULL,
+    period_kind text NOT NULL CHECK (period_kind IN ('active', 'asleep')),
     started_at timestamptz NOT NULL,
     ended_at timestamptz NOT NULL,
     org_id uuid NOT NULL,
@@ -51,19 +51,52 @@ CREATE TABLE pending_machine_usage (
     machine_pool_id uuid NOT NULL,
     agent_id uuid NOT NULL,
     agent_profile_id uuid,
-    PRIMARY KEY (machine_id, asleep, started_at),
+    merged_until timestamptz NOT NULL,
+    PRIMARY KEY (machine_id, period_kind, started_at),
     CHECK (
         ended_at > started_at
         AND started_at = date_trunc('milliseconds', started_at)
         AND ended_at = date_trunc('milliseconds', ended_at)
+    ),
+    CHECK (
+        merged_until BETWEEN started_at AND ended_at
+        AND (merged_until IN (started_at, ended_at) OR merged_until = date_trunc('hour', merged_until, 'UTC'))
     )
 );
 
-CREATE INDEX pending_machine_usage_agent_idx ON pending_machine_usage(org_id, project_id, agent_id);
+CREATE INDEX machine_usage_periods_agent_idx ON machine_usage_periods(org_id, project_id, agent_id)
+    WHERE (merged_until < ended_at) IS TRUE;
 
-CREATE INDEX pending_machine_usage_profile_idx
-    ON pending_machine_usage(org_id, project_id, agent_profile_id)
-    WHERE agent_profile_id IS NOT NULL;
+CREATE INDEX machine_usage_periods_profile_idx ON machine_usage_periods(org_id, project_id, agent_profile_id)
+    WHERE agent_profile_id IS NOT NULL AND (merged_until < ended_at) IS TRUE;
+
+CREATE INDEX machine_usage_periods_merge_idx ON machine_usage_periods(machine_id, period_kind, started_at)
+    WHERE merged_until < ended_at;
+
+CREATE STATISTICS machine_usage_periods_pending_stats ON (merged_until < ended_at) FROM machine_usage_periods;
+
+-- +goose StatementBegin
+CREATE FUNCTION validate_machine_usage_period() RETURNS trigger AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.merged_until IS DISTINCT FROM NEW.started_at THEN
+            RAISE EXCEPTION 'machine usage periods must start unmerged' USING ERRCODE = '23514';
+        END IF;
+    ELSIF TG_OP = 'DELETE' OR NEW.merged_until <= OLD.merged_until
+       OR (NEW.machine_id, NEW.period_kind, NEW.started_at, NEW.ended_at, NEW.org_id, NEW.project_id,
+           NEW.machine_pool_id, NEW.agent_id, NEW.agent_profile_id) IS DISTINCT FROM
+          (OLD.machine_id, OLD.period_kind, OLD.started_at, OLD.ended_at, OLD.org_id, OLD.project_id,
+           OLD.machine_pool_id, OLD.agent_id, OLD.agent_profile_id) THEN
+        RAISE EXCEPTION 'only machine usage merge progress may advance' USING ERRCODE = '25006';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+-- +goose StatementEnd
+
+CREATE TRIGGER machine_usage_periods_validate
+    BEFORE INSERT OR UPDATE OR DELETE ON machine_usage_periods
+    FOR EACH ROW EXECUTE FUNCTION validate_machine_usage_period();
 
 CREATE VIEW machine_usage_owners AS
 SELECT binding.org_id, binding.machine_id, binding.project_id, binding.agent_id, root.agent_profile_id, binding.state
@@ -78,28 +111,28 @@ CREATE FUNCTION machine_period_spans(
     p_active_started_at timestamptz, p_active_ended_at timestamptz, p_asleep_started_at timestamptz,
     p_asleep_ended_at timestamptz
 )
-RETURNS TABLE (asleep boolean, started_at timestamptz, ended_at timestamptz)
+RETURNS TABLE (period_kind text, started_at timestamptz, ended_at timestamptz)
 LANGUAGE sql STABLE PARALLEL SAFE
 AS $$
-    SELECT span.asleep, span.started_at, span.ended_at
+    SELECT span.period_kind, span.started_at, span.ended_at
     FROM (VALUES
-        (false, date_trunc('milliseconds', p_active_started_at), date_trunc('milliseconds', p_active_ended_at)),
-        (true, date_trunc('milliseconds', p_asleep_started_at), date_trunc('milliseconds', p_asleep_ended_at))
-    ) span(asleep, started_at, ended_at)
+        ('active', date_trunc('milliseconds', p_active_started_at), date_trunc('milliseconds', p_active_ended_at)),
+        ('asleep', date_trunc('milliseconds', p_asleep_started_at), date_trunc('milliseconds', p_asleep_ended_at))
+    ) span(period_kind, started_at, ended_at)
     WHERE span.started_at < span.ended_at
 $$;
 -- +goose StatementEnd
 
 -- +goose StatementBegin
-CREATE FUNCTION machine_usage_periods(
+CREATE FUNCTION machine_usage_rows(
     p_org_id uuid, p_machine_id uuid, p_machine_pool_id uuid, p_active_started_at timestamptz,
     p_active_ended_at timestamptz, p_asleep_started_at timestamptz, p_asleep_ended_at timestamptz
 )
-RETURNS SETOF pending_machine_usage
+RETURNS SETOF machine_usage_periods
 LANGUAGE sql STABLE PARALLEL SAFE
 AS $$
-    SELECT p_machine_id, span.asleep, span.started_at, span.ended_at, p_org_id, owner.project_id,
-           p_machine_pool_id, owner.agent_id, owner.agent_profile_id
+    SELECT p_machine_id, span.period_kind, span.started_at, span.ended_at, p_org_id, owner.project_id,
+           p_machine_pool_id, owner.agent_id, owner.agent_profile_id, span.started_at
     FROM machine_usage_owners owner
     CROSS JOIN machine_period_spans(p_active_started_at, p_active_ended_at, p_asleep_started_at, p_asleep_ended_at) span
     WHERE owner.org_id = p_org_id AND owner.machine_id = p_machine_id
@@ -134,8 +167,8 @@ CREATE TRIGGER machines_stamp_active_period
 -- +goose StatementBegin
 CREATE FUNCTION machines_queue_usage() RETURNS trigger AS $$
 BEGIN
-    INSERT INTO pending_machine_usage
-    SELECT * FROM machine_usage_periods(
+    INSERT INTO machine_usage_periods
+    SELECT * FROM machine_usage_rows(
         NEW.org_id, NEW.id, NEW.machine_pool_id,
         NEW.active_started_at, NEW.active_ended_at,
         OLD.asleep_since, coalesce(NEW.active_ended_at, statement_timestamp())
@@ -160,12 +193,13 @@ INSERT INTO machine_usage_cutoff (captured_at) VALUES (statement_timestamp());
 CREATE VIEW machine_usage_spans AS
 WITH periods AS NOT MATERIALIZED (
     SELECT pending.org_id, pending.project_id, pending.agent_profile_id, pending.agent_id, pending.machine_pool_id,
-           pending.asleep, pending.started_at, pending.ended_at,
-           (extract(epoch FROM pending.ended_at - pending.started_at) * 1000)::bigint AS ms
-    FROM pending_machine_usage pending
+           pending.period_kind, pending.merged_until AS started_at, pending.ended_at,
+           (extract(epoch FROM pending.ended_at - pending.merged_until) * 1000)::bigint AS ms
+    FROM machine_usage_periods pending
+    WHERE (pending.merged_until < pending.ended_at) IS TRUE
     UNION ALL
     SELECT machine.org_id, owner.project_id, owner.agent_profile_id, owner.agent_id, machine.machine_pool_id,
-           open.asleep, open.started_at, open.ended_at,
+           open.period_kind, open.started_at, open.ended_at,
            (extract(epoch FROM open.ended_at - open.started_at) * 1000)::bigint
     FROM machines machine
     JOIN machine_usage_owners owner ON owner.org_id = machine.org_id AND owner.machine_id = machine.id
@@ -178,13 +212,13 @@ WITH periods AS NOT MATERIALIZED (
 )
 SELECT periods.org_id, periods.project_id, NULL::uuid AS agent_profile_id, periods.agent_id, periods.machine_pool_id,
        periods.started_at, periods.ended_at,
-       CASE WHEN periods.asleep THEN 0 ELSE periods.ms END AS active_ms,
-       CASE WHEN periods.asleep THEN periods.ms ELSE 0 END AS asleep_ms
+       CASE WHEN periods.period_kind = 'active' THEN periods.ms ELSE 0 END AS active_ms,
+       CASE WHEN periods.period_kind = 'asleep' THEN periods.ms ELSE 0 END AS asleep_ms
 FROM periods
 UNION ALL
 SELECT periods.org_id, periods.project_id, periods.agent_profile_id, NULL::uuid, NULL::uuid, periods.started_at,
-       periods.ended_at, CASE WHEN periods.asleep THEN 0 ELSE periods.ms END,
-       CASE WHEN periods.asleep THEN periods.ms ELSE 0 END
+       periods.ended_at, CASE WHEN periods.period_kind = 'active' THEN periods.ms ELSE 0 END,
+       CASE WHEN periods.period_kind = 'asleep' THEN periods.ms ELSE 0 END
 FROM periods
 WHERE periods.agent_profile_id IS NOT NULL;
 
@@ -230,13 +264,18 @@ AS $$
     ), candidates AS NOT MATERIALIZED (
         SELECT u.*
         FROM machine_usage_with_pending(p_org_id, p_since, p_until, p_include_hourly) u
-        WHERE u.agent_profile_id IS NULL AND u.agent_id IS NOT NULL
-          AND (p_projects IS NULL OR u.project_id = ANY(p_projects))
+        WHERE u.agent_profile_id IS NULL
     )
-    SELECT c.* FROM candidates c WHERE p_profiles IS NULL
+    SELECT c.* FROM candidates c
+    WHERE p_profiles IS NULL AND p_projects IS NULL AND c.agent_id IS NOT NULL
     UNION ALL
     SELECT c.* FROM candidates c
-    WHERE p_profiles IS NOT NULL
+    WHERE p_profiles IS NULL AND p_projects IS NOT NULL
+      AND c.machine_pool_id IS NOT NULL AND c.project_id = ANY(p_projects)
+    UNION ALL
+    SELECT c.* FROM candidates c
+    WHERE p_profiles IS NOT NULL AND c.agent_id IS NOT NULL
+      AND (p_projects IS NULL OR c.project_id = ANY(p_projects))
       AND c.agent_id = ANY(ARRAY(
           SELECT id FROM roots WHERE NOT p_subagents
           UNION ALL
