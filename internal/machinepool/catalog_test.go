@@ -28,9 +28,7 @@ import (
 
 func TestDefaultCatalogProviders(t *testing.T) {
 	catalog := DefaultCatalog()
-	if len(catalog.definitions) != 15 {
-		t.Fatalf("default catalog providers = %d, want 15", len(catalog.definitions))
-	}
+	require.Equal(t, 15, len(catalog.definitions), "default catalog providers")
 	for _, test := range []struct {
 		name       string
 		definition any

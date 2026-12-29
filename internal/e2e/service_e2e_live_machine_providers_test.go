@@ -33,6 +33,7 @@ import (
 	httpauth "github.com/omnara-ai/omnara/internal/httpapi/auth"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/testutil"
+	"github.com/omnara-ai/omnara/internal/testutil/providercontract"
 	"github.com/stretchr/testify/require"
 )
 
@@ -134,7 +135,7 @@ func liveMachineProviders() []liveMachineProvider {
 		{
 			name:         "docker",
 			env:          []string{"OMNARA_DOCKER_TEST_HOST", "OMNARA_DOCKER_TEST_CREDENTIAL"},
-			prepareStack: allowLiveDockerHost,
+			prepareStack: allowLiveEndpoint("OMNARA_DOCKER_POOLS_ENABLED"),
 			pool: func(keys []string) (string, map[string]any) {
 				return keys[1], map[string]any{
 					"provider_config":                  map[string]any{"api_base_url": keys[0]},
@@ -149,16 +150,12 @@ func liveMachineProviders() []liveMachineProvider {
 			},
 		},
 		{
-			name: "kubernetes",
-			env: []string{
-				"OMNARA_KUBERNETES_TEST_API_URL",
-				"OMNARA_KUBERNETES_TEST_CREDENTIAL",
-				"OMNARA_KUBERNETES_TEST_NAMESPACE",
-			},
-			prepareStack: allowLiveKubernetesCluster,
+			name:         "kubernetes",
+			env:          []string{"OMNARA_KUBERNETES_TEST_API_URL", "OMNARA_KUBERNETES_TEST_CREDENTIAL"},
+			prepareStack: allowLiveEndpoint("OMNARA_KUBERNETES_POOLS_ENABLED"),
 			pool: func(keys []string) (string, map[string]any) {
 				return keys[1], map[string]any{
-					"provider_config":                  map[string]any{"api_base_url": keys[0], "namespace": keys[2]},
+					"provider_config":                  map[string]any{"api_base_url": keys[0]},
 					"default_machine_provider_options": map[string]any{"image": "buildpack-deps:24.04-curl"},
 					"default_machine_cpu":              1,
 					"default_machine_memory_mb":        1024,
@@ -266,48 +263,17 @@ func TestServiceE2ELiveMachineProviders(t *testing.T) {
 	}
 }
 
-func allowLiveDockerHost(t *testing.T, keys []string) error {
-	apiBaseURL, err := url.Parse(keys[0])
-	if err != nil {
-		return err
+func allowLiveEndpoint(poolsEnabledEnv string) func(*testing.T, []string) error {
+	return func(t *testing.T, keys []string) error {
+		addresses, err := providercontract.EndpointAddresses(t.Context(), keys[0])
+		if err != nil {
+			return err
+		}
+		cidrs := append([]string{os.Getenv("OMNARA_PRIVATE_ENDPOINT_CIDRS")}, addresses...)
+		t.Setenv("OMNARA_PRIVATE_ENDPOINT_CIDRS", strings.Join(cidrs, ","))
+		t.Setenv(poolsEnabledEnv, "1")
+		return nil
 	}
-	port := apiBaseURL.Port()
-	if port == "" {
-		port = "443"
-	}
-	addresses, err := net.DefaultResolver.LookupHost(t.Context(), apiBaseURL.Hostname())
-	if err != nil {
-		return err
-	}
-	cidrs := []string{os.Getenv("OMNARA_PRIVATE_ENDPOINT_CIDRS")}
-	for _, address := range addresses {
-		cidrs = append(cidrs, net.JoinHostPort(address, port))
-	}
-	t.Setenv("OMNARA_PRIVATE_ENDPOINT_CIDRS", strings.Join(cidrs, ","))
-	t.Setenv("OMNARA_DOCKER_POOLS_ENABLED", "1")
-	return nil
-}
-
-func allowLiveKubernetesCluster(t *testing.T, keys []string) error {
-	apiBaseURL, err := url.Parse(keys[0])
-	if err != nil {
-		return err
-	}
-	port := apiBaseURL.Port()
-	if port == "" {
-		port = "443"
-	}
-	addresses, err := net.DefaultResolver.LookupHost(t.Context(), apiBaseURL.Hostname())
-	if err != nil {
-		return err
-	}
-	cidrs := []string{os.Getenv("OMNARA_PRIVATE_ENDPOINT_CIDRS")}
-	for _, address := range addresses {
-		cidrs = append(cidrs, net.JoinHostPort(address, port))
-	}
-	t.Setenv("OMNARA_PRIVATE_ENDPOINT_CIDRS", strings.Join(cidrs, ","))
-	t.Setenv("OMNARA_KUBERNETES_POOLS_ENABLED", "1")
-	return nil
 }
 
 func liveMachineProviderKeys(names []string) ([]string, bool) {

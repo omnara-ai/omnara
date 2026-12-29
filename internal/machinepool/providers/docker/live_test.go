@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
-	"net"
-	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -29,12 +27,16 @@ func TestDockerProviderLiveSmoke(t *testing.T) {
 	if image == "" {
 		image = testImage
 	}
+	addresses, err := providercontract.EndpointAddresses(t.Context(), apiBaseURL)
+	require.NoError(t, err)
+	allowlist, err := ssrf.ParseAllowlist(addresses)
+	require.NoError(t, err)
 	config, err := json.Marshal(providerConfig{APIBaseURL: apiBaseURL})
 	require.NoError(t, err)
 	machineProvider, err := newProvider(config, providers.RuntimeConfig{
 		OmnaraAPIURL:      "https://api.omnara.test/v1",
 		ProviderAuthToken: credential,
-		EndpointAllowlist: liveAllowlist(t, apiBaseURL),
+		EndpointAllowlist: allowlist,
 	})
 	require.NoError(t, err)
 	machineProvider.api = liveTestAPI{apiClient: machineProvider.api}
@@ -104,25 +106,6 @@ func TestDockerProviderLiveSmoke(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, found)
 	require.NoError(t, machineProvider.DeleteMachine(ctx, installationID, machineID, provisioning, created))
-}
-
-func liveAllowlist(t *testing.T, apiBaseURL string) *ssrf.Allowlist {
-	t.Helper()
-	parsed, err := url.Parse(apiBaseURL)
-	require.NoError(t, err)
-	port := parsed.Port()
-	if port == "" {
-		port = "443"
-	}
-	addresses, err := net.DefaultResolver.LookupHost(t.Context(), parsed.Hostname())
-	require.NoError(t, err)
-	entries := make([]string, 0, len(addresses))
-	for _, address := range addresses {
-		entries = append(entries, net.JoinHostPort(address, port))
-	}
-	allowlist, err := ssrf.ParseAllowlist(entries)
-	require.NoError(t, err)
-	return allowlist
 }
 
 type liveTestAPI struct {

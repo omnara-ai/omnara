@@ -3,8 +3,8 @@ package kubernetes
 import (
 	"context"
 	"encoding/json"
-	"net"
-	"net/url"
+	"maps"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
@@ -20,27 +20,33 @@ import (
 func TestKubernetesProviderLiveSmoke(t *testing.T) {
 	apiBaseURL := strings.TrimSpace(os.Getenv("OMNARA_KUBERNETES_TEST_API_URL"))
 	credential := strings.TrimSpace(os.Getenv("OMNARA_KUBERNETES_TEST_CREDENTIAL"))
-	namespace := strings.TrimSpace(os.Getenv("OMNARA_KUBERNETES_TEST_NAMESPACE"))
-	if apiBaseURL == "" || credential == "" || namespace == "" {
-		t.Skip("OMNARA_KUBERNETES_TEST_API_URL, OMNARA_KUBERNETES_TEST_CREDENTIAL, " +
-			"and OMNARA_KUBERNETES_TEST_NAMESPACE are required")
+	if apiBaseURL == "" || credential == "" {
+		t.Skip("OMNARA_KUBERNETES_TEST_API_URL and OMNARA_KUBERNETES_TEST_CREDENTIAL are required")
 	}
 	image := strings.TrimSpace(os.Getenv("OMNARA_KUBERNETES_TEST_IMAGE"))
 	if image == "" {
 		image = testImage
 	}
-	config, err := json.Marshal(providerConfig{APIBaseURL: apiBaseURL, Namespace: namespace})
+	addresses, err := providercontract.EndpointAddresses(t.Context(), apiBaseURL)
+	require.NoError(t, err)
+	allowlist, err := ssrf.ParseAllowlist(addresses)
+	require.NoError(t, err)
+	config, err := json.Marshal(providerConfig{APIBaseURL: apiBaseURL})
 	require.NoError(t, err)
 	machineProvider, err := newProvider(config, providers.RuntimeConfig{
 		OmnaraAPIURL:      "https://api.omnara.test/v1",
 		ProviderAuthToken: credential,
-		EndpointAllowlist: liveAllowlist(t, apiBaseURL),
+		EndpointAllowlist: allowlist,
 	})
 	require.NoError(t, err)
+	client, ok := machineProvider.api.(*restClient)
+	require.True(t, ok)
+	machineProvider.api = liveTestAPI{apiClient: client}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 	provisioning := testMachineProvisioning(t, image, 1, 1024)
 	provisioning.ProviderOptions["startup_script"] = json.RawMessage(`"sleep 300"`)
+	provisioning.ProviderOptions["disk_size_gb"] = json.RawMessage(`1`)
 	require.NoError(t, machineProvider.CheckConnection(ctx, provisioning))
 	installationID, machineID := uuid.New(), uuid.New()
 	t.Cleanup(func() {
@@ -70,10 +76,13 @@ func TestKubernetesProviderLiveSmoke(t *testing.T) {
 	created := provision("live-smoke-token-a", true)
 	require.NotEmpty(t, created)
 	require.Equal(t, created, provision("live-smoke-token-b", false))
-	secret, secretFound, err := machineProvider.api.InspectSecret(ctx, created+secretNameSuffix)
-	require.NoError(t, err)
-	require.True(t, secretFound)
-	require.Equal(t, "live-smoke-token-a", decodeSecretValue(t, secret.Data["OMNARA_MACHINE_TOKEN"]))
+	var secret struct {
+		Data map[string][]byte `json:"data"`
+	}
+	require.NoError(t, client.do(
+		ctx, http.MethodGet, client.namespacePath("/secrets/"+created+secretNameSuffix), nil, nil, &secret,
+	))
+	require.Equal(t, "live-smoke-token-a", string(secret.Data[providers.MachineTokenEnvVar]))
 	inspected, found, err := machineProvider.InspectMachine(ctx, installationID, machineID, provisioning, "")
 	require.NoError(t, err)
 	require.True(t, found)
@@ -111,21 +120,22 @@ func TestKubernetesProviderLiveSmoke(t *testing.T) {
 	require.NoError(t, machineProvider.DeleteMachine(ctx, installationID, machineID, provisioning, created))
 }
 
-func liveAllowlist(t *testing.T, apiBaseURL string) *ssrf.Allowlist {
-	t.Helper()
-	parsed, err := url.Parse(apiBaseURL)
-	require.NoError(t, err)
-	port := parsed.Port()
-	if port == "" {
-		port = "443"
-	}
-	addresses, err := net.DefaultResolver.LookupHost(t.Context(), parsed.Hostname())
-	require.NoError(t, err)
-	entries := make([]string, 0, len(addresses))
-	for _, address := range addresses {
-		entries = append(entries, net.JoinHostPort(address, port))
-	}
-	allowlist, err := ssrf.ParseAllowlist(entries)
-	require.NoError(t, err)
-	return allowlist
+type liveTestAPI struct {
+	apiClient
+}
+
+func (a liveTestAPI) CreatePod(ctx context.Context, pod podObject) (podObject, error) {
+	pod.Metadata.Labels = liveLabels(pod.Metadata.Labels)
+	return a.apiClient.CreatePod(ctx, pod)
+}
+
+func (a liveTestAPI) CreateSecret(ctx context.Context, secret secretObject) error {
+	secret.Metadata.Labels = liveLabels(secret.Metadata.Labels)
+	return a.apiClient.CreateSecret(ctx, secret)
+}
+
+func liveLabels(labels map[string]string) map[string]string {
+	labels = maps.Clone(labels)
+	labels[providercontract.LiveResourceLabel] = providercontract.LiveResourceValue
+	return labels
 }

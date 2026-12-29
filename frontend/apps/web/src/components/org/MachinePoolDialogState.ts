@@ -4,6 +4,7 @@ import type {
   MachinePool,
   UpdateMachinePoolRequest,
 } from '@omnara/sdk'
+import type { WebConfig } from '@omnara/sdk/browser'
 
 import {
   recordFromSecretRows,
@@ -27,7 +28,6 @@ import {
 } from '@/lib/machine-memory'
 import { providerOptionStrings } from '@/lib/provider-options'
 
-import { scopedProviderConfig } from './machinePoolProviderCatalog'
 import {
   isMachinePoolProvider,
   machinePoolCoreProviderOptions,
@@ -41,19 +41,35 @@ import {
   positiveInt32,
 } from './machinePoolValidation'
 
-export {
-  machinePoolCreatableProviders,
-  machinePoolProviderLabel,
-  machinePoolProviders,
-} from './machinePoolProviderCatalog'
+export const machinePoolProviders = Object.entries(machinePoolProviderDefinitions)
+  .map(([value, definition]) => ({ value, label: definition.label }))
+  .sort((a, b) => a.label.localeCompare(b.label))
+
+export function machinePoolCreatableProviders(webConfig?: WebConfig) {
+  return machinePoolProviders.filter(
+    ({ value }) =>
+      (value !== 'docker' || webConfig?.dockerPoolsEnabled) &&
+      (value !== 'kubernetes' || webConfig?.kubernetesPoolsEnabled),
+  )
+}
+
+function scopedProviderConfig(
+  values: MachinePoolFormValues,
+  saved?: MachinePool['provider_config'],
+) {
+  const scope = machinePoolProviderDefinitions[values.provider].scope
+  return scope ? { ...saved, [scope.key]: values.providerScope.trim() } : undefined
+}
+
+export function machinePoolProviderLabel(provider: string) {
+  return machinePoolProviders.find((option) => option.value === provider)?.label ?? provider
+}
 
 export interface MachinePoolFormValues {
   name: string
   description: string
   provider: MachinePoolProvider
   providerScope: string
-  providerNamespace: string
-  providerRuntimeClass: string
   image: string
   location: string
   startupScript: string
@@ -89,8 +105,6 @@ export const machinePoolFormDefaults: MachinePoolFormValues = {
   description: '',
   provider: 'blaxel',
   providerScope: '',
-  providerNamespace: '',
-  providerRuntimeClass: '',
   image: '',
   location: machinePoolProviderDefinitions.blaxel.location?.defaultValue ?? '',
   startupScript: '',
@@ -137,8 +151,6 @@ export function machinePoolFormAfterProviderChange(
     ...values,
     provider,
     providerScope: '',
-    providerNamespace: '',
-    providerRuntimeClass: '',
     image: '',
     location: nextDefinition.location?.defaultValue ?? '',
     cpu:
@@ -184,8 +196,8 @@ export function machinePoolCreateRequest(values: MachinePoolFormValues): CreateM
     case 'agent37':
     case 'arker':
     case 'docker':
-    case 'kubernetes':
     case 'freestyle':
+    case 'kubernetes':
     case 'modal':
     case 'tenki':
     case 'unikraft':
@@ -281,14 +293,6 @@ export function machinePoolFormFromPool(pool: MachinePool): MachinePoolFormValue
       (definition.scope
         ? providerOptionStrings(pool.provider_config)[definition.scope.key]
         : undefined) ?? '',
-    providerNamespace:
-      (definition.namespace
-        ? providerOptionStrings(pool.provider_config)[definition.namespace.key]
-        : undefined) ?? '',
-    providerRuntimeClass:
-      (definition.runtimeClassName
-        ? providerOptionStrings(pool.provider_config)[definition.runtimeClassName.key]
-        : undefined) ?? '',
     image: options[definition.resource.key] ?? '',
     location: definition.location ? (options[definition.location.key] ?? '') : '',
     startupScript: options.startup_script ?? '',
@@ -361,8 +365,8 @@ export function machinePoolUpdateRequest(
     case 'agent37':
     case 'arker':
     case 'docker':
-    case 'kubernetes':
     case 'freestyle':
+    case 'kubernetes':
     case 'modal':
     case 'tenki':
     case 'unikraft':
@@ -456,8 +460,8 @@ function clusterMachinePoolUpdateRequest(
     case 'agent37':
     case 'arker':
     case 'docker':
-    case 'kubernetes':
     case 'freestyle':
+    case 'kubernetes':
     case 'modal':
     case 'tenki':
     case 'unikraft':

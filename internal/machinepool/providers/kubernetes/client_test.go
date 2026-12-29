@@ -1,158 +1,111 @@
 package kubernetes
 
 import (
-	"context"
 	"encoding/json"
+	"encoding/pem"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
+	"github.com/omnara-ai/omnara/internal/ssrf"
 	"github.com/stretchr/testify/require"
 )
 
-type capturedRequest struct {
-	method string
-	path   string
-	query  string
-	auth   string
-	body   []byte
+func serverCA(server *httptest.Server) string {
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}))
 }
 
-// newWireClient serves the client against a real HTTP server so URL shape,
-// auth headers, and JSON bodies are covered instead of being hidden by the
-// in-memory fake.
-func newWireClient(t *testing.T, status int, response string, captured *capturedRequest) *restClient {
+func credentialJSON(t *testing.T, ca, token string) string {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		*captured = capturedRequest{
-			method: r.Method,
-			path:   r.URL.Path,
-			query:  r.URL.RawQuery,
-			auth:   r.Header.Get("Authorization"),
-			body:   body,
+	raw, err := json.Marshal(providerCredential{CA: ca, Token: token})
+	require.NoError(t, err)
+	return string(raw)
+}
+
+func TestKubernetesClientSendsTokenOnlyToListedPrivateHosts(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer good-token" {
+			http.Error(w, `{"message":"Unauthorized"}`, http.StatusUnauthorized)
+			return
 		}
-		w.WriteHeader(status)
-		_, _ = w.Write([]byte(response))
+		if r.URL.String() != "/api/v1/namespaces/omnara-machines/pods?limit=1" {
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write([]byte(`{"kind":"PodList","items":[]}`))
 	}))
-	t.Cleanup(server.Close)
-	return &restClient{
-		baseURL:    server.URL,
-		namespace:  "test-ns",
-		token:      "test-token",
-		httpClient: server.Client(),
-	}
-}
-
-func TestKubernetesWirePutSecretKeepsData(t *testing.T) {
-	var captured capturedRequest
-	client := newWireClient(t, http.StatusOK, `{"metadata":{"name":"machine-env"}}`, &captured)
-
-	err := client.PutSecretOwner(context.Background(), secretObject{
-		Metadata: objectMeta{Name: "machine-env", ResourceVersion: "7"},
-		Data:     map[string]string{"OMNARA_MACHINE_TOKEN": "token"},
-	}, ownerReference{APIVersion: "v1", Kind: "Pod", Name: "machine", UID: "uid-1"})
+	defer server.Close()
+	listed, err := ssrf.ParseAllowlist([]string{server.Listener.Addr().String()})
 	require.NoError(t, err)
-
-	require.Equal(t, http.MethodPut, captured.method)
-	require.Equal(t, "/api/v1/namespaces/test-ns/secrets/machine-env", captured.path)
-	require.Equal(t, "Bearer test-token", captured.auth)
-	require.NotContains(t, string(captured.body), "stringData")
-
-	var sent secretObject
-	require.NoError(t, json.Unmarshal(captured.body, &sent))
-	require.Equal(t, map[string]string{"OMNARA_MACHINE_TOKEN": "token"}, sent.Data)
-	require.Equal(t, "7", sent.Metadata.ResourceVersion)
-	require.Len(t, sent.Metadata.OwnerReferences, 1)
-	require.Equal(t, "Pod", sent.Metadata.OwnerReferences[0].Kind)
-}
-
-func TestKubernetesWireCreatePodShape(t *testing.T) {
-	var captured capturedRequest
-	client := newWireClient(t, http.StatusCreated, `{"metadata":{"name":"machine","uid":"uid-1"}}`, &captured)
-
-	share := true
-	automount := false
-	created, err := client.CreatePod(context.Background(), podObject{
-		Metadata: objectMeta{Name: "machine"},
-		Spec: podSpec{
-			ShareProcessNamespace:        &share,
-			AutomountServiceAccountToken: &automount,
-			RestartPolicy:                "Never",
-			Containers: []containerSpec{{
-				Name:    "machine",
-				Image:   "image",
-				EnvFrom: []envFromSource{{SecretRef: &secretRef{Name: "machine-env"}}},
-				Resources: resourceRequirements{
-					Requests: map[string]string{"cpu": "1", "memory": "1024Mi"},
-					Limits:   map[string]string{"cpu": "1", "memory": "1024Mi"},
-				},
-			}},
-		},
-	})
-	require.NoError(t, err)
-	require.Equal(t, "uid-1", created.Metadata.UID)
-	require.Equal(t, http.MethodPost, captured.method)
-	require.Equal(t, "/api/v1/namespaces/test-ns/pods", captured.path)
-
-	var sent podObject
-	require.NoError(t, json.Unmarshal(captured.body, &sent))
-	require.True(t, *sent.Spec.ShareProcessNamespace)
-	require.False(t, *sent.Spec.AutomountServiceAccountToken)
-	require.Equal(t, "Never", sent.Spec.RestartPolicy)
-	require.Equal(t, "machine-env", sent.Spec.Containers[0].EnvFrom[0].SecretRef.Name)
-	require.Equal(t, sent.Spec.Containers[0].Resources.Requests, sent.Spec.Containers[0].Resources.Limits)
-}
-
-func TestKubernetesWireDeletePodUsesZeroGrace(t *testing.T) {
-	var captured capturedRequest
-	client := newWireClient(t, http.StatusOK, `{}`, &captured)
-
-	require.NoError(t, client.DeletePod(context.Background(), "machine"))
-	require.Equal(t, http.MethodDelete, captured.method)
-	require.Equal(t, "/api/v1/namespaces/test-ns/pods/machine", captured.path)
-	require.Equal(t, "gracePeriodSeconds=0", captured.query)
-	require.Empty(t, captured.body)
-}
-
-func TestKubernetesWireConnectionAndStatuses(t *testing.T) {
-	var captured capturedRequest
-	client := newWireClient(t, http.StatusOK, `{"items":[]}`, &captured)
-	require.NoError(t, client.CheckConnection(context.Background()))
-	require.Equal(t, http.MethodGet, captured.method)
-	require.Equal(t, "/api/v1/namespaces/test-ns/pods", captured.path)
-	require.Equal(t, "limit=1", captured.query)
-
-	for _, status := range []int{
-		http.StatusUnauthorized,
-		http.StatusForbidden,
-		http.StatusConflict,
-		http.StatusUnprocessableEntity,
-	} {
-		t.Run(http.StatusText(status), func(t *testing.T) {
-			var request capturedRequest
-			c := newWireClient(t, status, `{"message":"rejected"}`, &request)
-			err := c.CheckConnection(context.Background())
-			require.Error(t, err)
-			got, ok := providers.HTTPStatus(err)
-			require.True(t, ok)
-			require.Equal(t, status, got)
+	check := func(token string, allowlist *ssrf.Allowlist) error {
+		machineProvider, err := newProvider(json.RawMessage(`{"api_base_url":"`+server.URL+`"}`), providers.RuntimeConfig{
+			ProviderAuthToken: credentialJSON(t, serverCA(server), token),
+			EndpointAllowlist: allowlist,
 		})
+		require.NoError(t, err)
+		return machineProvider.CheckConnection(t.Context(), testMachineProvisioning(t, testImage, 1, 1024))
 	}
+
+	require.NoError(t, check("good-token", listed))
+	require.ErrorIs(t, check("good-token", nil), ssrf.ErrBlockedAddress)
+	require.EqualError(t, check("old-token", listed), "kubernetes ServiceAccount token is expired or invalid")
 }
 
-func TestKubernetesWireNotFoundIsNotAnErrorForInspectOrDelete(t *testing.T) {
-	var captured capturedRequest
-	client := newWireClient(t, http.StatusNotFound, `{"message":"not found"}`, &captured)
+func TestKubernetesClientRejectsWebPages(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("<!doctype html>"))
+	}))
+	defer server.Close()
+	client := &restClient{baseURL: server.URL, namespace: defaultNamespace, httpClient: server.Client()}
+	_, err := client.ListPods(t.Context(), nil)
+	require.ErrorContains(t, err, "decode kubernetes response")
+}
 
-	_, found, err := client.InspectPod(context.Background(), "missing")
-	require.NoError(t, err)
-	require.False(t, found)
-	_, found, err = client.InspectSecret(context.Background(), "missing")
-	require.NoError(t, err)
-	require.False(t, found)
-	require.NoError(t, client.DeletePod(context.Background(), "missing"))
-	require.NoError(t, client.DeleteSecret(context.Background(), "missing"))
+func TestKubernetesClientPatchesOnlySecretOwner(t *testing.T) {
+	var method, path, contentType, body string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		method, path, contentType, body = r.Method, r.URL.Path, r.Header.Get("Content-Type"), string(raw)
+		_, _ = w.Write([]byte(`{"kind":"Secret"}`))
+	}))
+	defer server.Close()
+	client := &restClient{baseURL: server.URL, namespace: defaultNamespace, httpClient: server.Client()}
+	owner := ownerReference{APIVersion: "v1", Kind: "Pod", Name: "machine", UID: "pod-1"}
+	require.NoError(t, client.SetSecretOwner(t.Context(), "machine-env", owner))
+	require.Equal(t, http.MethodPatch, method)
+	require.Equal(t, "/api/v1/namespaces/omnara-machines/secrets/machine-env", path)
+	require.Equal(t, "application/merge-patch+json", contentType)
+	require.JSONEq(t, `{"metadata":{"ownerReferences":[
+		{"apiVersion":"v1","kind":"Pod","name":"machine","uid":"pod-1"}
+	]}}`, body)
+}
+
+func TestKubernetesClientTreatsOnlyNotFoundAsMissing(t *testing.T) {
+	for _, test := range []struct {
+		status  int
+		body    string
+		missing bool
+	}{
+		{http.StatusNotFound, `{"kind":"Status","reason":"NotFound","message":"details"}`, true},
+		{http.StatusNotFound, "404 page not found", false},
+		{http.StatusForbidden, `{"kind":"Status","reason":"Forbidden","message":"details"}`, false},
+		{http.StatusInternalServerError, `{"kind":"Status","reason":"InternalError","message":"details"}`, false},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(test.status)
+			_, _ = w.Write([]byte(test.body))
+		}))
+		client := &restClient{baseURL: server.URL, namespace: defaultNamespace, httpClient: server.Client()}
+		_, podFound, podErr := client.InspectPod(t.Context(), "machine")
+		_, secretFound, secretErr := client.InspectSecret(t.Context(), "machine-env")
+		deletePodErr := client.DeletePod(t.Context(), "machine")
+		deleteSecretErr := client.DeleteSecret(t.Context(), "machine-env")
+		server.Close()
+		require.False(t, podFound || secretFound)
+		for _, err := range []error{podErr, secretErr, deletePodErr, deleteSecretErr} {
+			require.Equal(t, test.missing, err == nil, "HTTP %d %s: %v", test.status, test.body, err)
+		}
+	}
 }

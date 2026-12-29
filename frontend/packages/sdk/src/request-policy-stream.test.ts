@@ -351,7 +351,6 @@ it('does not rebuild a null-body response when the caller signal is present', as
     baseUrl,
     fetch: () => {
       const response = new Response(new ReadableStream(), { status: 200 })
-      // Browsers expose a body stream even for 204; rebuilds with a body must be skipped.
       Object.defineProperty(response, 'status', { value: 204 })
       return Promise.resolve(response)
     },

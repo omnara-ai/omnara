@@ -1,7 +1,6 @@
 package kubernetes
 
 import (
-	"context"
 	"testing"
 
 	"github.com/google/uuid"
@@ -9,94 +8,75 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func runtimeTarget(t *testing.T, installationID, machineID uuid.UUID) providers.RuntimeTarget {
-	t.Helper()
-	name, _, err := machineIdentity(installationID, machineID)
-	if err != nil {
-		panic(err)
+func TestKubernetesRuntimeObservationMapsPodStates(t *testing.T) {
+	stopped := func(name string) []containerStatus {
+		return []containerStatus{{Name: name, State: containerState{Terminated: &containerTerminatedState{}}}}
 	}
-	return providers.RuntimeTarget{
-		InstallationID:      installationID,
-		MachineID:           machineID,
-		ProviderResourceID:  name,
-		MachineProvisioning: testMachineProvisioning(t, testImage, 2, 4096),
+	cases := []struct {
+		status podStatus
+		want   providers.RuntimeState
+	}{
+		{podStatus{Phase: "Running"}, providers.RuntimeStateRunning},
+		{podStatus{Phase: "Running", ContainerStatuses: stopped("istio-proxy")}, providers.RuntimeStateRunning},
+		{podStatus{Phase: "Running", ContainerStatuses: stopped(containerName)}, providers.RuntimeStateTerminated},
+		{podStatus{Phase: "Pending"}, providers.RuntimeStateTransitional},
+		{podStatus{Phase: "Succeeded"}, providers.RuntimeStateTerminated},
+		{podStatus{Phase: "Failed"}, providers.RuntimeStateTerminated},
+		{podStatus{Phase: "Unknown"}, providers.RuntimeStateUnknown},
 	}
-}
-
-func TestKubernetesRuntimeStateMapping(t *testing.T) {
-	for phase, want := range map[string]providers.RuntimeState{
-		"Pending":   providers.RuntimeStateTransitional,
-		"Running":   providers.RuntimeStateRunning,
-		"Succeeded": providers.RuntimeStateTerminated,
-		"Failed":    providers.RuntimeStateTerminated,
-		"Unknown":   providers.RuntimeStateUnknown,
-		"":          providers.RuntimeStateUnknown,
-	} {
-		api := newFakeAPI()
-		installationID, machineID := uuid.New(), uuid.New()
+	api := newFakeAPI()
+	installationID, goneMachineID := uuid.New(), uuid.New()
+	goneName, _, err := machineIdentity(installationID, goneMachineID)
+	require.NoError(t, err)
+	targets := []providers.RuntimeTarget{{
+		InstallationID: installationID, MachineID: goneMachineID, ProviderResourceID: goneName,
+	}}
+	want := []providers.RuntimeState{providers.RuntimeStateTerminated}
+	for _, test := range cases {
+		machineID := uuid.New()
 		name, labels, err := machineIdentity(installationID, machineID)
 		require.NoError(t, err)
-		api.pods[name] = podObject{Metadata: objectMeta{Name: name, Labels: labels}, Status: podStatus{Phase: phase}}
-		observation, err := newTestProvider(api).ObserveRuntimeState(
-			context.Background(), runtimeTarget(t, installationID, machineID),
-		)
+		api.pods[name] = podObject{Metadata: objectMeta{Name: name, Labels: labels}, Status: test.status}
+		targets = append(targets, providers.RuntimeTarget{
+			InstallationID: installationID, MachineID: machineID, ProviderResourceID: name,
+		})
+		want = append(want, test.want)
+	}
+
+	observations, err := newTestProvider(api).ObserveRuntimeStates(t.Context(), targets)
+	require.NoError(t, err)
+	for index, observation := range observations {
+		require.Equal(t, targets[index].MachineID, observation.MachineID)
+		require.Equal(t, want[index], observation.State, "target %d", index)
+		exact, err := newTestProvider(api).ObserveRuntimeState(t.Context(), targets[index])
 		require.NoError(t, err)
-		require.Equal(t, want, observation.State, "phase %q", phase)
+		require.Equal(t, want[index], exact.State, "exact target %d", index)
 	}
 }
 
-func TestKubernetesRuntimeMissingPodIsTerminated(t *testing.T) {
+func TestKubernetesRuntimeObservationListsOnlyRequestedMachinesInBatches(t *testing.T) {
 	api := newFakeAPI()
-	installationID, machineID := uuid.New(), uuid.New()
-	observation, err := newTestProvider(api).ObserveRuntimeState(
-		context.Background(), runtimeTarget(t, installationID, machineID),
-	)
-	require.NoError(t, err)
-	require.Equal(t, providers.RuntimeStateTerminated, observation.State)
-}
-
-func TestKubernetesRuntimeTransportFailureIsNotTerminated(t *testing.T) {
-	api := newFakeAPI()
-	api.inspectPodErr = errTestTransport
-	installationID, machineID := uuid.New(), uuid.New()
-	_, err := newTestProvider(api).ObserveRuntimeState(
-		context.Background(), runtimeTarget(t, installationID, machineID),
-	)
-	require.Error(t, err)
-}
-
-func TestKubernetesRuntimeBulkObservation(t *testing.T) {
-	api := newFakeAPI()
-	installationID, machineID := uuid.New(), uuid.New()
-	name, labels, err := machineIdentity(installationID, machineID)
-	require.NoError(t, err)
-	api.pods[name] = podObject{
-		Metadata: objectMeta{Name: name, Labels: labels},
-		Status:   podStatus{Phase: "Running"},
+	installationID := uuid.New()
+	running := func(machineID uuid.UUID) string {
+		name, labels, err := machineIdentity(installationID, machineID)
+		require.NoError(t, err)
+		api.pods[name] = podObject{Metadata: objectMeta{Name: name, Labels: labels}, Status: podStatus{Phase: "Running"}}
+		return name
 	}
-	otherID := uuid.New()
-	otherName, otherLabels, err := machineIdentity(installationID, otherID)
-	require.NoError(t, err)
-	api.pods[otherName] = podObject{
-		Metadata: objectMeta{Name: otherName, Labels: otherLabels},
-		Status:   podStatus{Phase: "Pending"},
+	var targets []providers.RuntimeTarget
+	for range runtimeListMachineBatch + 1 {
+		machineID := uuid.New()
+		targets = append(targets, providers.RuntimeTarget{
+			InstallationID: installationID, MachineID: machineID, ProviderResourceID: running(machineID),
+		})
 	}
-	observations, err := newTestProvider(api).ObserveRuntimeStates(context.Background(), []providers.RuntimeTarget{
-		runtimeTarget(t, installationID, machineID),
-		runtimeTarget(t, installationID, otherID),
-	})
-	require.NoError(t, err)
-	require.Len(t, observations, 2)
-	require.Equal(t, providers.RuntimeStateRunning, observations[0].State)
-	require.Equal(t, providers.RuntimeStateTransitional, observations[1].State)
-}
+	unrequested := running(uuid.New())
 
-func TestKubernetesPendingMessageSurfacesSchedulerAndImageReasons(t *testing.T) {
-	require.Contains(t, pendingMessage(podObject{Status: podStatus{Conditions: []podCondition{{
-		Type: "PodScheduled", Status: "False", Message: "0/3 nodes are available",
-	}}}}), "0/3 nodes are available")
-	require.Contains(t, pendingMessage(podObject{Status: podStatus{ContainerStatuses: []containerStatus{{
-		State: containerState{Waiting: &containerWaitingState{Reason: "ImagePullBackOff", Message: "pull failed"}},
-	}}}}), "ImagePullBackOff")
-	require.Equal(t, "", pendingMessage(podObject{Status: podStatus{Phase: "Running"}}))
+	observations, err := newTestProvider(api).ObserveRuntimeStates(t.Context(), targets)
+	require.NoError(t, err)
+	for _, observation := range observations {
+		require.Equal(t, providers.RuntimeStateRunning, observation.State)
+	}
+	require.Equal(t, 2, api.listCalls)
+	require.NotContains(t, api.listed, unrequested)
 }

@@ -291,7 +291,10 @@ jobs:
           echo "053b80b0a23031a038fdbf3c073f59f82b8f1f152aa67971d7383ffafc0dbab0  $RUNNER_TEMP/cloudflared" | sha256sum -c -
           sudo install -m 0755 "$RUNNER_TEMP/cloudflared" /usr/local/bin/cloudflared
 
+      - uses: ./.github/actions/setup-kubernetes
+
       - run: make test-live-machine-providers || { echo "::warning::make test-live-machine-providers failed, retrying once"; make test-live-machine-providers; }
+        if: ${{ !cancelled() && steps.testdb.outcome == 'success' }}
         env:
           CI_TUNNEL_URL: ${{ vars.CI_TUNNEL_URL }}
           CF_TUNNEL_TOKEN: ${{ secrets.CF_TUNNEL_TOKEN }}

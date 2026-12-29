@@ -17,11 +17,7 @@ import (
 
 const defaultNamespace = "omnara-machines"
 
-var (
-	namespacePattern    = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
-	runtimeClassPattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
-	errSecretNotMachine = errors.New("kubernetes secret does not belong to this machine")
-)
+var runtimeClassPattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
 
 type providerConfig struct {
 	APIBaseURL       string   `json:"api_base_url"`
@@ -38,6 +34,7 @@ type providerCredential struct {
 type providerOptions struct {
 	Image         string `json:"image"`
 	StartupScript string `json:"startup_script,omitempty"`
+	DiskSizeGB    int    `json:"disk_size_gb,omitempty"`
 }
 
 type Definition struct{}
@@ -82,11 +79,7 @@ func newProvider(
 	if err != nil {
 		return nil, err
 	}
-	tlsConfig, err := parseProviderCredential(runtimeConfig.ProviderAuthToken)
-	if err != nil {
-		return nil, err
-	}
-	token, err := bearerToken(runtimeConfig.ProviderAuthToken)
+	tlsConfig, token, err := parseProviderCredential(runtimeConfig.ProviderAuthToken)
 	if err != nil {
 		return nil, err
 	}
@@ -102,10 +95,8 @@ func newProvider(
 			token:      token,
 			httpClient: httpClient,
 		},
-		namespace:        config.Namespace,
 		runtimeClassName: config.RuntimeClassName,
 		omnaraAPIURL:     runtimeConfig.OmnaraAPIURL,
-		startupWindow:    defaultStartupWindow,
 	}, nil
 }
 
@@ -126,10 +117,8 @@ func parseProviderConfig(raw json.RawMessage) (providerConfig, error) {
 	if config.Namespace == "" {
 		config.Namespace = defaultNamespace
 	}
-	if len(config.Namespace) > 63 || !namespacePattern.MatchString(config.Namespace) {
-		return providerConfig{}, errors.New(
-			"kubernetes provider config namespace must be a DNS label such as omnara-machines",
-		)
+	if err := providers.ValidateDNSLabel(config.Namespace); err != nil {
+		return providerConfig{}, fmt.Errorf("kubernetes provider config namespace: %w", err)
 	}
 	config.RuntimeClassName = strings.TrimSpace(config.RuntimeClassName)
 	if config.RuntimeClassName != "" &&
@@ -160,42 +149,32 @@ func normalizeAPIBaseURL(baseURL string) (string, error) {
 	if !providers.IsHTTPS(parsed) {
 		return "", errors.New("kubernetes api base url must use https")
 	}
-	if parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+	if parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
 		return "", errors.New("kubernetes api base url must not include credentials, a path, query, or fragment")
 	}
 	return parsed.String(), nil
 }
 
-func parseProviderCredential(raw string) (*tls.Config, error) {
+func parseProviderCredential(raw string) (*tls.Config, string, error) {
 	const format = `kubernetes credentials must be JSON like ` +
 		`{"ca":"-----BEGIN CERTIFICATE-----...","token":"..."}` +
 		` with the cluster CA certificate and a ServiceAccount bearer token`
 	if strings.TrimSpace(raw) == "" {
-		return nil, errors.New("kubernetes provider credentials are required")
+		return nil, "", errors.New("kubernetes provider credentials are required")
 	}
 	var credential providerCredential
 	if err := providers.DecodeStrictJSON(json.RawMessage(raw), &credential); err != nil {
-		return nil, errors.New(format)
+		return nil, "", errors.New(format)
 	}
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM([]byte(credential.CA)) {
-		return nil, errors.New("kubernetes credentials ca must be a PEM certificate")
+		return nil, "", errors.New("kubernetes credentials ca must be a PEM certificate")
 	}
-	if strings.TrimSpace(credential.Token) == "" {
-		return nil, errors.New("kubernetes credentials token must be a ServiceAccount bearer token")
+	token := strings.TrimSpace(credential.Token)
+	if token == "" {
+		return nil, "", errors.New("kubernetes credentials token must be a ServiceAccount bearer token")
 	}
-	return &tls.Config{
-		RootCAs:    roots,
-		MinVersion: tls.VersionTLS12,
-	}, nil
-}
-
-func bearerToken(raw string) (string, error) {
-	var credential providerCredential
-	if err := providers.DecodeStrictJSON(json.RawMessage(raw), &credential); err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(credential.Token), nil
+	return &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}, token, nil
 }
 
 func (Definition) ResolveMachineProviderOptions(
@@ -290,16 +269,13 @@ func parseProviderOptions(rawOptions map[string]json.RawMessage) (providerOption
 	if rawOptions == nil {
 		return providerOptions{}, errors.New("kubernetes machine config requires provider_options")
 	}
+	raw, err := json.Marshal(rawOptions)
+	if err != nil {
+		return providerOptions{}, fmt.Errorf("encode kubernetes provider_options: %w", err)
+	}
 	var options providerOptions
-	if err := providers.DecodeStringOptions(
-		rawOptions,
-		"kubernetes provider_options",
-		map[string]*string{
-			"image":          &options.Image,
-			"startup_script": &options.StartupScript,
-		},
-	); err != nil {
-		return providerOptions{}, err
+	if err := providers.DecodeStrictJSON(raw, &options); err != nil {
+		return providerOptions{}, fmt.Errorf("decode kubernetes provider_options: %w", err)
 	}
 	options.Image = strings.TrimSpace(options.Image)
 	if err := providers.ValidateImageRef(options.Image); err != nil {
@@ -307,6 +283,9 @@ func parseProviderOptions(rawOptions map[string]json.RawMessage) (providerOption
 	}
 	if err := providers.ValidateManagedStartupScript("kubernetes machine config", options.StartupScript); err != nil {
 		return providerOptions{}, err
+	}
+	if options.DiskSizeGB < 0 {
+		return providerOptions{}, errors.New("kubernetes machine config disk_size_gb must be positive")
 	}
 	return options, nil
 }

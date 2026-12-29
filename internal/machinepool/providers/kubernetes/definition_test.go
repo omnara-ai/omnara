@@ -2,115 +2,93 @@ package kubernetes
 
 import (
 	"encoding/json"
+	"net/http/httptest"
 	"testing"
 
-	"github.com/omnara-ai/omnara/internal/machinepool/providers"
+	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/stretchr/testify/require"
 )
 
-const (
-	testCA = `-----BEGIN CERTIFICATE-----
-MIIDBTCCAe2gAwIBAgIUVcBEnvr929ge+atZ9My834R0c7swDQYJKoZIhvcNAQEL
-BQAwEjEQMA4GA1UEAwwHdGVzdC1jYTAeFw0yNjExMjUwNjUyMzFaFw0yNjExMjcw
-NjUyMzFaMBIxEDAOBgNVBAMMB3Rlc3QtY2EwggEiMA0GCSqGSIb3DQEBAQUAA4IB
-DwAwggEKAoIBAQDRUjfS+Tnx92RpvTlJBTB8+XRqGT109c7eMc+KidNKhcSOEkdF
-Cq+pqeENHwec7HPAqqK6DjAaRP1Rj67zBPlhLqLj1SPUVG7YpYpTdWv5j9rlCNuE
-N0nt0T6nikjwruKAfqkrqn8pzroyr1wvoHg92JRvOtUdLetyz5lxtBASjJdmdZZ/
-1WGbeRr7fDxVxJrlTaGwyqaNsuE6bz5qXNNjMOlxauY9nUY30LSn1WJrtUZzQodX
-9ENPwYyAQEiuZ7FWVv0H1UAE0IckUwdKf1z9BkGeK6Mna3nkgge7liKghM84Ezml
-UKMOJpQjLIJy4N2EQ0GeJmNLZAsaprQSJJZNAgMBAAGjUzBRMB0GA1UdDgQWBBRP
-xF2FO9vS8cPhfINBtk8nE2DyRjAfBgNVHSMEGDAWgBRPxF2FO9vS8cPhfINBtk8n
-E2DyRjAPBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4IBAQBjT7iF6WZI
-qcchrA+vcJNROtn/NCU95TFRi8nLo0jBN98SQf7HFAi/0kRwCdJSvWnspGW++Cx+
-HJ5H2Z05HCiNUs0d1ILOVQWZHcshbHfp9DqtVvTTae3ALxuczi0x1RXY1boEGMyf
-NjANQCPk0HZV7VEgfLWk1dVrwteMgkA/uaU2l/JoAE3MIhSuINloHw1btpWNyxzv
-BpNeQPsDfJohz9Ir5LyQJl+O611ajtXPRnG8sycq+8fh3krrWaZMomzfpkz6AJSU
-CFStbqvTaPjw9QgFVBOwSAgn5mxqGQ2fvXAiiClVSQfiAqcypjjFfNr61UD1/Stc
-E6IHJphCDbXN
------END CERTIFICATE-----`
-	testToken = "test-service-account-token"
-)
-
-func testCredential(t *testing.T) string {
-	t.Helper()
-	raw, err := json.Marshal(providerCredential{CA: testCA, Token: testToken})
+func TestKubernetesProviderConfigRequiresHTTPSAPIServer(t *testing.T) {
+	config, err := parseProviderConfig(json.RawMessage(`{"api_base_url":"https://10.0.5.21:6443/"}`))
 	require.NoError(t, err)
-	return string(raw)
-}
-
-func testProviderConfig(namespace string) json.RawMessage {
-	config := map[string]any{"api_base_url": "https://192.0.2.1:6443"}
-	if namespace != "" {
-		config["namespace"] = namespace
-	}
-	raw, err := json.Marshal(config)
-	if err != nil {
-		panic(err)
-	}
-	return raw
-}
-
-func TestKubernetesProviderDefaultsNamespace(t *testing.T) {
-	machineProvider, err := newProvider(testProviderConfig(""), providers.RuntimeConfig{
-		OmnaraAPIURL:      "https://api.omnara.test/v1",
-		ProviderAuthToken: testCredential(t),
-	})
+	require.Equal(t, providerConfig{APIBaseURL: "https://10.0.5.21:6443", Namespace: "omnara-machines"}, config)
+	config, err = parseProviderConfig(json.RawMessage(
+		`{"api_base_url":"https://10.0.5.21:6443","namespace":"team-a","runtime_class_name":"gvisor"}`,
+	))
 	require.NoError(t, err)
-	require.Equal(t, "omnara-machines", machineProvider.namespace)
-}
+	require.Equal(t, "team-a", config.Namespace)
+	require.Equal(t, "gvisor", config.RuntimeClassName)
 
-func TestKubernetesProviderConfigValidation(t *testing.T) {
-	for raw, message := range map[string]string{
-		`{}`: "requires api_base_url",
-		`{"api_base_url": "http://192.0.2.1:6443"}`:                                    "must use https",
-		`{"api_base_url": "https://192.0.2.1:6443/api"}`:                               "must not include",
-		`{"api_base_url": "https://192.0.2.1:6443", "namespace": "Bad_Name"}`:          "must be a DNS label",
-		`{"api_base_url": "https://192.0.2.1:6443", "runtime_class_name": "Bad_Name"}`: "runtime class name",
-		`{"api_base_url": "https://192.0.2.1:6443", "kubeconfig": "x"}`:                "decode kubernetes provider config",
+	for _, raw := range []string{
+		`{}`,
+		`{"api_base_url":"http://10.0.5.21:6443"}`,
+		`{"api_base_url":"https://10.0.5.21:6443/api"}`,
+		`{"api_base_url":"https://10.0.5.21:6443","namespace":"../kube-system"}`,
+		`{"api_base_url":"https://10.0.5.21:6443","runtime_class_name":"g visor"}`,
+		`{"api_base_url":"https://10.0.5.21:6443","kubeconfig":"x"}`,
 	} {
-		_, err := newProvider(json.RawMessage(raw), providers.RuntimeConfig{
-			OmnaraAPIURL:      "https://api.omnara.test/v1",
-			ProviderAuthToken: testCredential(t),
-		})
-		require.ErrorContains(t, err, message, "config %s", raw)
+		_, err := parseProviderConfig(json.RawMessage(raw))
+		require.Error(t, err, raw)
 	}
 }
 
-func TestKubernetesProviderRuntimeClassRejectsEmptyLabels(t *testing.T) {
-	raw := `{"api_base_url": "https://192.0.2.1:6443", "runtime_class_name": "gvisor..kata"}`
-	_, err := newProvider(json.RawMessage(raw), providers.RuntimeConfig{
-		OmnaraAPIURL:      "https://api.omnara.test/v1",
-		ProviderAuthToken: testCredential(t),
-	})
-	require.ErrorContains(t, err, "runtime class name")
-}
+func TestKubernetesCredentialNeedsCAAndToken(t *testing.T) {
+	server := httptest.NewTLSServer(nil)
+	defer server.Close()
+	_, token, err := parseProviderCredential(credentialJSON(t, serverCA(server), " token\n"))
+	require.NoError(t, err)
+	require.Equal(t, "token", token)
 
-func TestKubernetesProviderCredentialValidation(t *testing.T) {
-	for credential, message := range map[string]string{
-		``:                     "credentials are required",
-		`{`:                    "must be JSON",
-		`{"ca": "not-a-cert"}`: "must be a PEM certificate",
-		`{"ca": "not-a-cert", "token": "x", "kubeconfig": "x"}`: "must be JSON",
+	for name, raw := range map[string]string{
+		"empty":         "",
+		"not json":      "apiVersion: v1",
+		"unknown field": `{"ca":"x","token":"x","extra":"x"}`,
+		"bad ca":        credentialJSON(t, "not pem", "token"),
+		"no token":      credentialJSON(t, serverCA(server), " "),
 	} {
-		raw := credential
-		_, err := newProvider(testProviderConfig("test-ns"), providers.RuntimeConfig{
-			OmnaraAPIURL:      "https://api.omnara.test/v1",
-			ProviderAuthToken: raw,
-		})
-		require.ErrorContains(t, err, message, "credential %s", raw)
+		_, _, err := parseProviderCredential(raw)
+		require.Error(t, err, name)
 	}
-
-	emptyToken, err := json.Marshal(providerCredential{CA: testCA, Token: " "})
-	require.NoError(t, err)
-	_, err = newProvider(testProviderConfig("test-ns"), providers.RuntimeConfig{
-		OmnaraAPIURL:      "https://api.omnara.test/v1",
-		ProviderAuthToken: string(emptyToken),
-	})
-	require.ErrorContains(t, err, "bearer token")
 }
 
-func TestKubernetesProviderBearerToken(t *testing.T) {
-	token, err := bearerToken(testCredential(t))
+func TestKubernetesMachinesOnlyUsePoolImageUnlessAllowlisted(t *testing.T) {
+	policy := func(providerConfig string) executionstore.MachinePoolProviderPolicy {
+		cpu, memory := 2, 4096
+		return executionstore.MachinePoolProviderPolicy{
+			DefaultProvisioning: testMachineProvisioning(t, testImage, cpu, memory),
+			ResourceLimits: executionstore.MachineResourceLimits{
+				MaxTotalCPU: &cpu, MaxTotalMemoryMB: &memory, MaxMachineCPU: &cpu, MaxMachineMemoryMB: &memory,
+			},
+			ProviderConfig: json.RawMessage(providerConfig),
+		}
+	}
+	override := testMachineProvisioning(t, "debian:trixie", 2, 4096)
+
+	require.NoError(t, Definition{}.ValidateMachineProvisioning(policy(`{"api_base_url":"https://k8s:6443"}`),
+		testMachineProvisioning(t, testImage, 2, 4096)))
+	require.Error(t, Definition{}.ValidateMachineProvisioning(policy(`{"api_base_url":"https://k8s:6443"}`), override))
+	require.NoError(t, Definition{}.ValidateMachineProvisioning(
+		policy(`{"api_base_url":"https://k8s:6443","allowed_images":["`+testImage+`","debian:trixie"]}`),
+		override,
+	))
+}
+
+func TestKubernetesProviderOptionsValidate(t *testing.T) {
+	parse := func(raw string) (providerOptions, error) {
+		var options map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal([]byte(raw), &options))
+		return parseProviderOptions(options)
+	}
+	options, err := parse(`{"image":"debian:trixie","disk_size_gb":50}`)
 	require.NoError(t, err)
-	require.Equal(t, testToken, token)
+	require.Equal(t, providerOptions{Image: "debian:trixie", DiskSizeGB: 50}, options)
+
+	for raw, want := range map[string]string{
+		`{"image":"debian:trixie","disk_size_gb":-1}`: "disk_size_gb must be positive",
+		`{"image":"debian:trixie","shape":"large"}`:   `unknown field "shape"`,
+	} {
+		_, err := parse(raw)
+		require.ErrorContains(t, err, want, raw)
+	}
 }
