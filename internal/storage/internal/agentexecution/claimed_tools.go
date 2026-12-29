@@ -74,6 +74,10 @@ func (h *Handle) CompleteClaimedToolBatch(ctx context.Context, runtimeID, output
 			m.head.PendingToolOutputID != outputID || len(rows) == 0 {
 			return nil, storeerr.ErrStateTransitionConflict
 		}
+		source := m.loaded.Selection.Tool
+		if source == nil || source.OutputID != outputID {
+			return nil, storeerr.ErrStateTransitionConflict
+		}
 		batch := &claimedToolBatch{rows: make(map[uuid.UUID]executiondb.ReadExecutionToolRow, len(rows))}
 		for _, row := range rows {
 			if !row.WholeBatch || row.BatchCount != int64(len(rows)) || row.AgentID != h.route.AgentID ||
@@ -88,13 +92,7 @@ func (h *Handle) CompleteClaimedToolBatch(ctx context.Context, runtimeID, output
 				ID: row.ID, AgentID: row.AgentID, CreatedAt: row.CreatedAt, ModelOutputID: row.ModelOutputID,
 				ProviderCallID: row.ProviderCallID,
 				Name:           row.Name, Input: row.Input, Type: row.Type, State: row.State, RuntimeLockID: row.RuntimeLockID,
-				TurnID: row.TurnID, ContextID: row.ModelCallContextID, OperationKind: row.OperationKind,
-				AttemptNumber:      row.AttemptNumber,
-				InputEventSequence: row.InputEventSequence, SourceEventSequenceEnd: row.SourceEventSequenceEnd,
-				ContextState: row.ContextState, RecoveryKind: row.RecoveryKind, RetryAt: row.RetryAt,
-				OpeningInputIds: row.OpeningInputIds, OpeningEventSequence: row.OpeningEventSequence,
-				StopReason: row.StopReason, OutputCreatedAt: row.OutputCreatedAt, SourceEventID: row.SourceEventID,
-				SourceSequence: row.SourceSequence,
+				TurnID: source.TurnID, ContextID: source.SourceContextID, SourceEventID: source.SourceEventID,
 			}
 		}
 		h.claimTools = batch

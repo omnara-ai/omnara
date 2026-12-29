@@ -47,7 +47,7 @@ func prepareToolWorkTx(
 			runnable := row.State == "awaiting_authorization" ||
 				row.State == "ready" && (row.Type == "built_in" || row.Type == "mcp")
 			if runnable && result.FirstCall == nil {
-				record := claimedToolCallRecord(row)
+				record := claimedToolCallRecord(row, work)
 				result.FirstCall = &record
 			}
 			result.databaseBlocked = result.databaseBlocked || row.HasPermission || row.RuntimeLockID != nil || !runnable
@@ -67,11 +67,11 @@ func prepareToolWorkTx(
 	return result, nil
 }
 
-func claimedToolCallRecord(row *dbsqlc.ListClaimToolCallsRow) ToolCallRecord {
+func claimedToolCallRecord(row *dbsqlc.ListClaimToolCallsRow, work ClaimedToolWork) ToolCallRecord {
 	return ToolCallRecord{
-		ID: row.ID, ProjectID: row.ProjectID, AgentID: row.AgentID, TurnID: row.TurnID,
-		SourceEventID: row.SourceEventID, ModelCallContextID: row.ModelCallContextID,
+		ID: row.ID, ProjectID: row.ProjectID, AgentID: row.AgentID, TurnID: work.TurnID,
+		SourceEventID: work.SourceEventID, ModelCallContextID: work.ModelCallContextID,
 		ProviderCallID: row.ProviderCallID, Name: row.Name, Input: row.Input, Type: row.Type,
-		State: ToolCallState(row.State), CreatedAt: row.CreatedAt, ResultContentParts: row.ResultContentParts,
+		State: ToolCallState(row.State), CreatedAt: row.CreatedAt, ResultContentParts: []byte("[]"),
 	}
 }

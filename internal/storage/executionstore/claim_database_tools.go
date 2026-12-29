@@ -45,12 +45,11 @@ func (s *Store) completeClaimedDatabaseTools(
 	var err error
 	for i := range rows {
 		row := &rows[i]
-		call := claimedToolCallRecord(row)
+		call := claimedToolCallRecord(row, claim.Tool)
 		if call.Type != "built_in" || call.State != ToolCallStateAwaitingAuthorization && call.State != ToolCallStateReady {
 			return nil, nil, nil
 		}
-		if call.TurnID != claim.Tool.TurnID || call.ModelCallContextID != claim.Tool.ModelCallContextID ||
-			call.SourceEventID != claim.Tool.SourceEventID {
+		if row.AgentID != claim.AgentID || row.ProjectID != claim.ProjectID || row.ModelOutputID != claim.Tool.ModelOutputID {
 			return nil, nil, storeerr.ErrStateTransitionConflict
 		}
 		var eligible bool

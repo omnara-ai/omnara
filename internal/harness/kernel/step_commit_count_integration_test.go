@@ -429,6 +429,14 @@ func TestDatabaseToolClaimBatchAndFallback(t *testing.T) {
 				}
 			} else {
 				require.Equal(t, executionstore.AgentWorkTool, claim.Kind)
+				require.NotNil(t, claim.Tool.Prepared)
+				first := claim.Tool.Prepared.FirstCall
+				require.NotNil(t, first)
+				stored, err := counted.Execution().GetToolCall(t.Context(), claim.ProjectID, agentID, first.ID)
+				require.NoError(t, err)
+				require.Equal(t, stored.SourceEventID, first.SourceEventID)
+				require.Equal(t, stored.TurnID, first.TurnID)
+				require.Equal(t, stored.ModelCallContextID, first.ModelCallContextID)
 				require.Equal(t, 1, attempts)
 				require.Equal(t, executionstore.StepRetained, claim.StepDisposition)
 				require.Zero(t, results, fmt.Sprintf("%s must not partially execute", test.name))

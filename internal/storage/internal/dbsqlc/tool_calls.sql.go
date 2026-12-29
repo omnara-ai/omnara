@@ -399,27 +399,16 @@ func (q *Queries) HasSiblingToolCall(ctx context.Context, arg HasSiblingToolCall
 
 const listClaimToolCalls = `-- name: ListClaimToolCalls :many
 SELECT call.id, call.project_id, call.agent_id,
-  source.turn_id, source.id AS source_event_id,
-  output.model_call_context_id,
   agent.state AS caller_state, agent.current_config_id AS caller_config_id, agent.parent_agent_id AS caller_parent_id,
   call.provider_call_id, call.name, call.input,
-  call.type, call.state,output.id AS model_output_id,
-  context.operation_kind,context.attempt_number,context.input_event_sequence,context.source_event_sequence_end,
-  context.state AS context_state,context.recovery_kind,context.retry_at,context.opening_input_ids,context.opening_event_sequence,
-  output.stop_reason,output.created_at AS output_created_at,source.sequence AS source_sequence,
+  call.type, call.state, call.model_output_id::uuid AS model_output_id,
   NOT EXISTS(SELECT 1 FROM tool_calls sibling WHERE sibling.agent_id=call.agent_id
     AND sibling.model_output_id=call.model_output_id AND sibling.state='completed') AS whole_batch,count(*) OVER()::bigint AS batch_count,
-  ''::text AS outcome, call.runtime_lock_id,
-  '[]'::jsonb AS result_content_parts,
-  call.created_at, NULL::timestamptz AS completed_at,
+  call.runtime_lock_id, call.created_at,
   EXISTS(SELECT 1 FROM agent_interactions i WHERE i.agent_id=call.agent_id
     AND i.tool_call_id=call.id AND i.interaction_kind='permission') AS has_permission
 FROM tool_calls call
 JOIN agents agent ON agent.id=call.agent_id AND agent.project_id=call.project_id
-JOIN model_outputs output ON output.agent_id=call.agent_id AND output.id=call.model_output_id
-JOIN model_call_contexts context ON context.agent_id=call.agent_id AND context.id=output.model_call_context_id
-JOIN agent_events source ON source.agent_id=call.agent_id AND source.model_output_id=call.model_output_id
-  AND source.event_kind='model_output'
 LEFT JOIN content_blocks call_block ON call_block.agent_id = call.agent_id
   AND call_block.tool_call_id = call.id
   AND call_block.block_kind = 'tool_call'
@@ -438,45 +427,27 @@ type ListClaimToolCallsParams struct {
 }
 
 type ListClaimToolCallsRow struct {
-	ID                     uuid.UUID
-	ProjectID              uuid.UUID
-	AgentID                uuid.UUID
-	TurnID                 uuid.UUID
-	SourceEventID          uuid.UUID
-	ModelCallContextID     uuid.UUID
-	CallerState            string
-	CallerConfigID         uuid.UUID
-	CallerParentID         *uuid.UUID
-	ProviderCallID         string
-	Name                   string
-	Input                  json.RawMessage
-	Type                   string
-	State                  string
-	ModelOutputID          uuid.UUID
-	OperationKind          string
-	AttemptNumber          int32
-	InputEventSequence     int64
-	SourceEventSequenceEnd *int64
-	ContextState           string
-	RecoveryKind           *string
-	RetryAt                *time.Time
-	OpeningInputIds        []uuid.UUID
-	OpeningEventSequence   int64
-	StopReason             string
-	OutputCreatedAt        time.Time
-	SourceSequence         int64
-	WholeBatch             bool
-	BatchCount             int64
-	Outcome                string
-	RuntimeLockID          *uuid.UUID
-	ResultContentParts     json.RawMessage
-	CreatedAt              time.Time
-	CompletedAt            *time.Time
-	HasPermission          bool
+	ID             uuid.UUID
+	ProjectID      uuid.UUID
+	AgentID        uuid.UUID
+	CallerState    string
+	CallerConfigID uuid.UUID
+	CallerParentID *uuid.UUID
+	ProviderCallID string
+	Name           string
+	Input          json.RawMessage
+	Type           string
+	State          string
+	ModelOutputID  uuid.UUID
+	WholeBatch     bool
+	BatchCount     int64
+	RuntimeLockID  *uuid.UUID
+	CreatedAt      time.Time
+	HasPermission  bool
 }
 
-// The claim holds the caller lock. Fetch its current policy inputs alongside
-// the pending model calls. Program calls belong to their parent, not this batch.
+// The claim already resolved the source event and context under the agent
+// lock. Read only its pending model calls and the current caller policy.
 func (q *Queries) ListClaimToolCalls(ctx context.Context, arg ListClaimToolCallsParams) ([]ListClaimToolCallsRow, error) {
 	rows, err := q.db.Query(ctx, listClaimToolCalls, arg.ProjectID, arg.AgentID, arg.ModelOutputID)
 	if err != nil {
@@ -490,9 +461,6 @@ func (q *Queries) ListClaimToolCalls(ctx context.Context, arg ListClaimToolCalls
 			&i.ID,
 			&i.ProjectID,
 			&i.AgentID,
-			&i.TurnID,
-			&i.SourceEventID,
-			&i.ModelCallContextID,
 			&i.CallerState,
 			&i.CallerConfigID,
 			&i.CallerParentID,
@@ -502,25 +470,10 @@ func (q *Queries) ListClaimToolCalls(ctx context.Context, arg ListClaimToolCalls
 			&i.Type,
 			&i.State,
 			&i.ModelOutputID,
-			&i.OperationKind,
-			&i.AttemptNumber,
-			&i.InputEventSequence,
-			&i.SourceEventSequenceEnd,
-			&i.ContextState,
-			&i.RecoveryKind,
-			&i.RetryAt,
-			&i.OpeningInputIds,
-			&i.OpeningEventSequence,
-			&i.StopReason,
-			&i.OutputCreatedAt,
-			&i.SourceSequence,
 			&i.WholeBatch,
 			&i.BatchCount,
-			&i.Outcome,
 			&i.RuntimeLockID,
-			&i.ResultContentParts,
 			&i.CreatedAt,
-			&i.CompletedAt,
 			&i.HasPermission,
 		); err != nil {
 			return nil, err

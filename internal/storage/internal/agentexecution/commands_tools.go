@@ -417,7 +417,9 @@ func (h *Handle) completeTool(
 			State:           i.State,
 		}
 	}
-	if row.ModelOutputID == m.head.PendingToolOutputID {
+	// A claimed batch updates the loaded selection in place. Other paths
+	// can reuse the tool row when a later command needs a fresh snapshot.
+	if h.claimTools == nil && row.ModelOutputID == m.head.PendingToolOutputID {
 		m.knownContexts = []executiondb.LoadExecutionContextsRow{{ID: row.ContextID, AgentID: row.AgentID,
 			TurnID: row.TurnID, OperationKind: row.OperationKind, AttemptNumber: row.AttemptNumber,
 			InputEventSequence: row.InputEventSequence, SourceEventSequenceEnd: row.SourceEventSequenceEnd,
