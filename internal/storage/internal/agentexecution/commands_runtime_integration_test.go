@@ -178,3 +178,25 @@ SELECT recovery_kind,extract(epoch FROM (retry_at-completed_at))*1000000
 	require.Equal(t, agentexecution.OriginRetry, snapshot.Selection.Model.Origin)
 	require.NoError(t, unit.Commit(t.Context(), "recover second transient failure"))
 }
+
+func TestAcceptOutputChecksLockedRuntimeBeforeWriting(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f, agent, lease := commandFixture(t)
+	u, h := f.handle(t, agent)
+	receiveCommand(t, h, "queued", "input")
+	_, err := h.AdmitInputs(ctx)
+	require.NoError(t, err)
+	prepared := prepareCommand(t, h, lease)
+	// The row is still locked by this unit, but the lease is no longer valid.
+	tag, err := u.DB().Exec(ctx,
+		`UPDATE agent_runtime_locks SET cancel_requested_at=statement_timestamp() WHERE id=$1`, lease)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, tag.RowsAffected())
+	// Even an invalid response must report loss of authority first.
+	_, err = h.AcceptOutput(ctx, agentexecution.AcceptOutputInput{
+		RuntimeLockID: lease, ContextID: prepared.Context.ID,
+	})
+	require.ErrorIs(t, err, storeerr.ErrRuntimeLockInactive)
+	require.ErrorIs(t, u.Commit(ctx, "late output"), agentexecution.ErrUnitAborted)
+}

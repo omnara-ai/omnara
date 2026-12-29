@@ -29,7 +29,14 @@ SELECT c.id,c.agent_id,c.turn_id,c.operation_kind,c.attempt_number,c.input_event
  AND prior.operation_kind='compaction' AND prior.input_event_sequence=c.input_event_sequence
  AND prior.source_event_sequence_end=c.source_event_sequence_end AND prior.attempt_number<c.attempt_number
  AND prior.state='failed' AND prior.recovery_kind='reduce_compaction_source')::bigint AS source_excerpt_reduction_count,
- c.created_at
+ c.created_at,
+ -- Only a caller that already holds the runtime row can use this fence.
+ -- Read well after lock acquisition so time spent waiting counts against the lease.
+ CASE WHEN sqlc.narg(fence_project_id)::uuid IS NOT NULL THEN EXISTS (
+    SELECT 1 FROM agent_runtime_locks r JOIN agents a ON a.id=r.agent_id
+    WHERE a.project_id=sqlc.narg(fence_project_id) AND a.id=c.agent_id AND a.state='active'
+      AND r.id=c.runtime_lock_id AND r.cancel_requested_at IS NULL AND r.lease_expires_at>statement_timestamp()
+ ) ELSE false END::boolean AS runtime_active
 FROM model_call_contexts c JOIN configured_model_revisions r ON r.org_id=c.org_id AND r.id=c.configured_model_revision_id
 WHERE c.agent_id=sqlc.arg(agent_id) AND c.id=sqlc.arg(id);
 

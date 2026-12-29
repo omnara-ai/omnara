@@ -339,14 +339,22 @@ SELECT c.id,c.agent_id,c.turn_id,c.operation_kind,c.attempt_number,c.input_event
  AND prior.operation_kind='compaction' AND prior.input_event_sequence=c.input_event_sequence
  AND prior.source_event_sequence_end=c.source_event_sequence_end AND prior.attempt_number<c.attempt_number
  AND prior.state='failed' AND prior.recovery_kind='reduce_compaction_source')::bigint AS source_excerpt_reduction_count,
- c.created_at
+ c.created_at,
+ -- Only a caller that already holds the runtime row can use this fence.
+ -- Read well after lock acquisition so time spent waiting counts against the lease.
+ CASE WHEN $1::uuid IS NOT NULL THEN EXISTS (
+    SELECT 1 FROM agent_runtime_locks r JOIN agents a ON a.id=r.agent_id
+    WHERE a.project_id=$1 AND a.id=c.agent_id AND a.state='active'
+      AND r.id=c.runtime_lock_id AND r.cancel_requested_at IS NULL AND r.lease_expires_at>statement_timestamp()
+ ) ELSE false END::boolean AS runtime_active
 FROM model_call_contexts c JOIN configured_model_revisions r ON r.org_id=c.org_id AND r.id=c.configured_model_revision_id
-WHERE c.agent_id=$1 AND c.id=$2
+WHERE c.agent_id=$2 AND c.id=$3
 `
 
 type ReadExecutionAttemptParams struct {
-	AgentID uuid.UUID
-	ID      uuid.UUID
+	FenceProjectID *uuid.UUID
+	AgentID        uuid.UUID
+	ID             uuid.UUID
 }
 
 type ReadExecutionAttemptRow struct {
@@ -386,10 +394,11 @@ type ReadExecutionAttemptRow struct {
 	InputFingerprint            string
 	SourceExcerptReductionCount int64
 	CreatedAt                   time.Time
+	RuntimeActive               bool
 }
 
 func (q *Queries) ReadExecutionAttempt(ctx context.Context, db DBTX, arg ReadExecutionAttemptParams) (ReadExecutionAttemptRow, error) {
-	row := db.QueryRow(ctx, readExecutionAttempt, arg.AgentID, arg.ID)
+	row := db.QueryRow(ctx, readExecutionAttempt, arg.FenceProjectID, arg.AgentID, arg.ID)
 	var i ReadExecutionAttemptRow
 	err := row.Scan(
 		&i.ID,
@@ -428,6 +437,7 @@ func (q *Queries) ReadExecutionAttempt(ctx context.Context, db DBTX, arg ReadExe
 		&i.InputFingerprint,
 		&i.SourceExcerptReductionCount,
 		&i.CreatedAt,
+		&i.RuntimeActive,
 	)
 	return i, err
 }

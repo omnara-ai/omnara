@@ -143,11 +143,11 @@ func (h *Handle) AcceptOutput(ctx context.Context, input AcceptOutputInput) (Acc
 	}
 	return executeCommand(ctx, h, func(m *executionMutation) (AcceptedOutput, error) {
 		q := executiondb.New()
-		source, err := q.ReadExecutionAttempt(
-			ctx,
-			h.unit.DB(),
-			executiondb.ReadExecutionAttemptParams{AgentID: h.route.AgentID, ID: input.ContextID},
-		)
+		read := executiondb.ReadExecutionAttemptParams{AgentID: h.route.AgentID, ID: input.ContextID}
+		if input.RuntimeLockID != uuid.Nil && h.lockedRuntimeID == input.RuntimeLockID {
+			read.FenceProjectID = &h.route.ProjectID
+		}
+		source, err := q.ReadExecutionAttempt(ctx, h.unit.DB(), read)
 		if err != nil {
 			return AcceptedOutput{}, err
 		}
@@ -160,7 +160,13 @@ func (h *Handle) AcceptOutput(ctx context.Context, input AcceptOutputInput) (Acc
 		if source.State == "succeeded" {
 			return h.replayOutput(ctx, source.ID, input.Tools)
 		}
-		if err := h.FenceRuntime(ctx, input.RuntimeLockID); err != nil {
+		// A replay may legitimately outlive its lease. New writes need
+		// authority after locking, and FinishExecutionAttempt fences again.
+		if read.FenceProjectID != nil {
+			if !source.RuntimeActive {
+				return AcceptedOutput{}, storeerr.ErrRuntimeLockInactive
+			}
+		} else if err := h.FenceRuntime(ctx, input.RuntimeLockID); err != nil {
 			return AcceptedOutput{}, err
 		}
 		if source.State != "started" {
