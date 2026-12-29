@@ -134,7 +134,8 @@ func TestSearchHighlights(t *testing.T) {
 			t.Errorf("unexpected request: %+v", req)
 		}
 		_, _ = io.WriteString(w, `{"results":[
-   {"url":"https://Example.org","title":"First","text":"prefix","highlights":[" A ", "B"],"publishedDate":"2026-12-10"},
+   {"url":"https://Example.org","title":"First\u0000plan","text":"prefix",
+    "highlights":[" $12\u000034 ", "B"],"publishedDate":"2026-12-10"},
    {"url":"https://example.org/","title":"duplicate"},
    {"url":"file:///tmp","title":"invalid"},
    {"url":"https://example.org/b","highlights":["", " "],"text":"fallback"}]}`)
@@ -149,7 +150,7 @@ func TestSearchHighlights(t *testing.T) {
 	require.Equal(t, "mixed", o.Method)
 	require.EqualValues(t, 1, calls.Load())
 	require.Equal(t, []SearchResult{
-		{Title: "First", URL: "https://Example.org", Published: "2026-12-10", Snippet: "A\n…\nB"},
+		{Title: "First plan", URL: "https://Example.org", Published: "2026-12-10", Snippet: "$12 34\n…\nB"},
 		{URL: "https://example.org/b", Snippet: "fallback"},
 	}, got.Results)
 }

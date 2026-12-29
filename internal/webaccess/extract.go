@@ -335,29 +335,37 @@ func decodeText(body []byte, mt, name string) ([]byte, bool, error) {
 	if err != nil || len(decoded) > fetchMaxBodyBytes*3 {
 		return nil, false, unsupportedContent(mt)
 	}
-	if !bytes.ContainsRune(decoded, utf8.RuneError) {
+	replacements := bytes.Count(decoded, []byte("\ufffd"))
+	if replacements == 0 {
 		return decoded, false, nil
 	}
-	literals := countLiteralReplacements(enc, body)
+	literals := countLiteralReplacements(enc, body, decoded)
 	if literals == 0 && len(bytes.TrimFunc(decoded, spaceOrReplacement)) == 0 {
 		return nil, false, unsupportedContent(mt)
 	}
-	if name == "utf-16le" || name == "utf-16be" {
-		reencoded, err := enc.NewEncoder().Bytes(decoded)
-		if err != nil {
-			return nil, false, unsupportedContent(mt)
-		}
-		return decoded, !bytes.Equal(reencoded, body), nil
-	}
-	return decoded, literals < bytes.Count(decoded, []byte("\ufffd")), nil
+	return decoded, literals < replacements, nil
 }
 
-func countLiteralReplacements(enc encoding.Encoding, body []byte) int {
+func countLiteralReplacements(enc encoding.Encoding, body, decoded []byte) int {
 	literal, err := enc.NewEncoder().Bytes([]byte("\ufffd"))
-	if err != nil {
+	if err != nil || !bytes.Contains(body, literal) {
 		return 0
 	}
-	return bytes.Count(body, literal)
+	dec := enc.NewDecoder()
+	var dst [utf8.UTFMax]byte
+	count := 0
+	for len(decoded) > 0 {
+		r, width := utf8.DecodeRune(decoded)
+		written, consumed, _ := dec.Transform(dst[:width], body, true)
+		if written != width || consumed == 0 {
+			return count
+		}
+		if r == utf8.RuneError && bytes.Equal(body[:consumed], literal) {
+			count++
+		}
+		body, decoded = body[consumed:], decoded[width:]
+	}
+	return count
 }
 
 func unsupportedContent(mt string) error {

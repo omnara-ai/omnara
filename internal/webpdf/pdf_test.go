@@ -19,6 +19,7 @@ func TestChildMemoryFailure(t *testing.T) {
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestChildMemoryFailure$", "--", "pdf-runtime-exit")
 	var exit *exec.ExitError
 	require.ErrorAs(t, cmd.Run(), &exit)
+	const virtualAlloc = "runtime: VirtualAlloc of 65536 bytes failed with errno="
 	for _, tc := range []struct {
 		stderr string
 		want   error
@@ -26,6 +27,10 @@ func TestChildMemoryFailure(t *testing.T) {
 		{"panic: cannot allocate memory\n\ngoroutine 1", ErrMemoryLimit},
 		{"fatal error: runtime: out of memory\n", ErrMemoryLimit},
 		{"fatal error: runtime: cannot allocate memory\n", ErrMemoryLimit},
+		{virtualAlloc + "1455\nfatal error: out of memory\n", ErrMemoryLimit},
+		{virtualAlloc + "8\r\nfatal error: out of memory\r\n", ErrMemoryLimit},
+		{virtualAlloc + "487\nfatal error: runtime: failed to commit pages\n", ErrReader},
+		{virtualAlloc + "8\nunrelated\nfatal error: out of memory\n", ErrReader},
 		{"panic: not out of memory\n", ErrReader},
 		{"panic: unrelated\n\nfatal error: runtime: out of memory", ErrReader},
 		{"", ErrReader},

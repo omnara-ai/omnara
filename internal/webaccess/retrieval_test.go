@@ -490,6 +490,8 @@ func TestFetchDOSText(t *testing.T) {
 }
 
 func TestLegacyDecodingLoss(t *testing.T) {
+	const gbReplacement = "\x84\x31\xa4\x37"
+	const gbOverlap = "\x81" + gbReplacement
 	for _, tc := range []struct {
 		kind, body, want string
 		partial          bool
@@ -497,13 +499,15 @@ func TestLegacyDecodingLoss(t *testing.T) {
 		{"text/plain; charset=shift_jis", "price \x82", "price �", true},
 		{"text/plain; charset=utf-8", "�", "�", false},
 		{"text/plain; charset=utf-8", "�\xff", "��", true},
-		{"text/plain; charset=gb18030", "\x84\x31\xa4\x37\x81", "��", true},
+		{"text/plain; charset=gb18030", gbReplacement + "\x81", "��", true},
+		{"text/plain; charset=gb18030", gbOverlap, "亜1�7", true},
+		{"text/html; charset=gb18030", "<main>" + gbOverlap + "</main>", "亜1�7", true},
 		{"text/html; charset=shift_jis", "<main>price \x82</main>", "price �", true},
 		{"text/html", "<meta charset=sjis><main>price \x82</main>", "price �", true},
 		{"text/html; charset=sjis", "<main>price 5</main><script>\x82</script>", "price 5", false},
 		{"text/html; charset=sjis", "<main>literal &#xfffd;</main>", "literal �", false},
-		{"text/plain; charset=gb18030", "\x80\x84\x31\xa4\x37", "€�", false},
-		{"text/plain; charset=gb18030", "\x80\x84\x31\xa4\x37\x81", "€��", true},
+		{"text/plain; charset=gb18030", "\x80" + gbReplacement, "€�", false},
+		{"text/plain; charset=gb18030", "\x80" + gbReplacement + "\x81", "€��", true},
 	} {
 		got, err := extractContent(t.Context(), []byte(tc.body), tc.kind, "", "markdown")
 		require.NoError(t, err)
@@ -511,13 +515,15 @@ func TestLegacyDecodingLoss(t *testing.T) {
 		require.Equal(t, tc.partial, got.Truncated, "%s %q", tc.kind, tc.body)
 	}
 	for kind, body := range map[string]string{
-		"text/plain; charset=utf-8":       "\xff \xff\n",
-		"text/plain; charset=shift_jis":   "\x82",
-		"text/plain; charset=utf-16le":    "\x00\xd8",
-		"text/xml; charset=sjis":          "<price>\x82</price>",
-		"application/json; charset=sjis":  "{\"price\":\"\x82\"}",
-		"text/plain; charset=iso-2022-kr": "Plan costs $20",
-		"text/html; charset=hz-gb-2312":   "<main>Plan costs $20</main>",
+		"text/plain; charset=utf-8":         "\xff \xff\n",
+		"text/plain; charset=shift_jis":     "\x82",
+		"text/plain; charset=utf-16le":      "\x00\xd8",
+		"text/xml; charset=sjis":            "<price>\x82</price>",
+		"application/json; charset=sjis":    "{\"price\":\"\x82\"}",
+		"text/xml; charset=gb18030":         "<a>" + gbOverlap + "</a>",
+		"application/json; charset=gb18030": "{\"a\":\"" + gbOverlap + "\"}",
+		"text/plain; charset=iso-2022-kr":   "Plan costs $20",
+		"text/html; charset=hz-gb-2312":     "<main>Plan costs $20</main>",
 	} {
 		_, err := extractContent(t.Context(), []byte(body), kind, "", "text")
 		require.ErrorContains(t, err, ErrorCodeFetchUnsupported)

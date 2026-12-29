@@ -426,7 +426,7 @@ func (r *rankedResult) merge(item exaResult) {
 }
 
 func cleanField(value string) string {
-	return strings.TrimSpace(strings.ReplaceAll(value, "\x00", ""))
+	return strings.TrimSpace(strings.ReplaceAll(value, "\x00", " "))
 }
 
 func rankResults(items []exaResult, limit int) []rankedResult {

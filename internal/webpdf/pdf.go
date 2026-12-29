@@ -169,8 +169,12 @@ func childError(err error) error {
 }
 
 func memoryFailure(stderr []byte) bool {
-	line, _, _ := bytes.Cut(stderr, []byte("\n"))
+	line, rest, _ := bytes.Cut(stderr, []byte("\n"))
 	message := strings.TrimSuffix(string(line), "\r")
+	if strings.HasPrefix(message, "runtime: VirtualAlloc of ") {
+		next, _, _ := bytes.Cut(rest, []byte("\n"))
+		return strings.TrimSuffix(string(next), "\r") == "fatal error: out of memory"
+	}
 	if message == "panic: cannot allocate memory" {
 		return true
 	}
