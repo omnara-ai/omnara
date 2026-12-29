@@ -174,6 +174,12 @@ func (h *Handle) prepareFencedModel(ctx context.Context, m *executionMutation,
 		(input.Selected.Kind == ModelResume && candidate.ReadyAt.After(boundary.DatabaseNow)) {
 		return PreparedModel{}, storeerr.ErrAgentNotAdvanceable
 	}
+	// Check coverage before dispatch, including when a retry reuses an
+	// earlier watermark. Completed model tool results are immutable, and
+	// only one attempt can be started on an agent at a time.
+	if err := snapshot.View.ToolBatch.checkCoverage(desired.Context.InputEventSequence); err != nil {
+		return PreparedModel{}, err
+	}
 	return h.createAttempt(ctx, m, desired, snapshot)
 }
 

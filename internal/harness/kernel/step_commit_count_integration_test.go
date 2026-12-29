@@ -673,6 +673,7 @@ func TestProductionContinueStepStatements(t *testing.T) {
 		ConfiguredModelRevisionID: claim.Model.Prepared.Claim.Context.ConfiguredModelRevisionID.String()})
 	require.NoError(t, err)
 	beforeStatements, beforeTrips, beforeCommits := trace.Statements.Load(), trace.RoundTrips.Load(), trace.Commits.Load()
+	beforeFacts, beforeContexts := trace.ExecutionFacts.Load(), trace.ExecutionContexts.Load()
 	executor := AgentExecutor{Store: counted, ModelResolver: resolver}
 	disposition, err := executor.ExecuteModelWorkStep(ctx, modelWorkExecutionFromClaimForKernelTest(claim, f.Now))
 	require.NoError(t, err)
@@ -680,8 +681,10 @@ func TestProductionContinueStepStatements(t *testing.T) {
 	statements, trips, commits := trace.Statements.Load()-beforeStatements,
 		trace.RoundTrips.Load()-beforeTrips, trace.Commits.Load()-beforeCommits
 	t.Logf("production continue: statements=%d round_trips=%d commits=%d", statements, trips, commits)
-	require.LessOrEqual(t, statements, int64(25))
-	require.LessOrEqual(t, trips, int64(17))
+	require.Equal(t, beforeFacts, trace.ExecutionFacts.Load())
+	require.Equal(t, beforeContexts, trace.ExecutionContexts.Load())
+	require.LessOrEqual(t, statements, int64(18))
+	require.LessOrEqual(t, trips, int64(12))
 	require.EqualValues(t, 1, commits)
 }
 

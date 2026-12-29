@@ -191,8 +191,8 @@ func (h *Handle) AcceptOutput(ctx context.Context, input AcceptOutputInput) (Acc
 		}
 		released := pipelined && input.FinishClaim && parentEffect == ""
 		// For a fresh batch, SelectNext always chooses the new runnable
-		// tools before inputs or model work. A previous batch still needs
-		// its result watermark checked against this attempt.
+		// tools before inputs or model work. Preparation already checked
+		// that this attempt covers the previous batch, if any.
 		publishTools := released && len(proposals) > 0 && m.canPublishNewTools(source)
 		var snapshot ExecutionSnapshot
 		if !publishTools {
@@ -334,7 +334,7 @@ func (m *executionMutation) canPublishNewTools(source executiondb.ReadExecutionA
 	return !m.dirty && m.loaded == nil && head.CurrentTurnID == source.TurnID &&
 		head.NormalContextID == source.ID && head.CompactionContextID == uuid.Nil &&
 		head.MaxNormalInputSequence == source.InputEventSequence && head.StopSequence <= source.InputEventSequence &&
-		!head.IncompleteTools && head.PendingToolOutputID == uuid.Nil && head.PendingOutputLimitID == uuid.Nil
+		!head.IncompleteTools && head.PendingOutputLimitID == uuid.Nil
 }
 
 func (h *Handle) replayOutput(ctx context.Context, contextID uuid.UUID, tools []ToolProposal) (AcceptedOutput, error) {
@@ -379,6 +379,13 @@ func (h *Handle) replayOutput(ctx context.Context, contextID uuid.UUID, tools []
 		EventBoundary: EventBoundary{Sequence: output.Sequence, Time: output.CreatedAt}}, Tools: bindings}, nil
 }
 
+func (batch *ToolBatch) checkCoverage(watermark int64) error {
+	if batch != nil && (batch.Completion == nil || watermark < batch.Completion.LastResultSequence) {
+		return errors.New("model input does not cover pending tool results")
+	}
+	return nil
+}
+
 func applyAcceptedOutput(
 	m *executionMutation,
 	snapshot ExecutionSnapshot,
@@ -403,9 +410,8 @@ func applyAcceptedOutput(
 		return false, m.updated(snapshot)
 	}
 	if snapshot.View.ToolBatch != nil {
-		completion := snapshot.View.ToolBatch.Completion
-		if completion == nil || source.InputEventSequence < completion.LastResultSequence {
-			return false, errors.New("accepted model output does not cover pending tool results")
+		if err := snapshot.View.ToolBatch.checkCoverage(source.InputEventSequence); err != nil {
+			return false, err
 		}
 		m.head.PendingToolOutputID = uuid.Nil
 		snapshot.View.ToolBatch = nil
