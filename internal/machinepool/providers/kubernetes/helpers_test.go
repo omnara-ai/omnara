@@ -20,7 +20,7 @@ type fakeAPI struct {
 
 	newPodStatus     podStatus
 	createSecretErr  error
-	secretCreates    int
+	secretRequests   int
 	loseSecretCreate bool
 	losePodCreate    bool
 	createPodErr     error
@@ -42,6 +42,7 @@ func newFakeAPI() *fakeAPI {
 }
 
 func (f *fakeAPI) CreateSecret(_ context.Context, secret secretObject) (secretObject, error) {
+	f.secretRequests++
 	if f.createSecretErr != nil {
 		return secretObject{}, f.createSecretErr
 	}
@@ -50,8 +51,7 @@ func (f *fakeAPI) CreateSecret(_ context.Context, secret secretObject) (secretOb
 		return secretObject{}, apiError{StatusCode: http.StatusConflict}
 	}
 	f.writes = append(f.writes, "create secret")
-	f.secretCreates++
-	secret.Metadata.UID = fmt.Sprintf("secret-%d", f.secretCreates)
+	secret.Metadata.UID = fmt.Sprintf("secret-%d", f.secretRequests)
 	secret.Metadata.ResourceVersion = "1"
 	f.secrets[name] = secret
 	if f.loseSecretCreate {

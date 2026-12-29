@@ -26,6 +26,7 @@ const (
 	installationLabel    = "omnara-installation"
 	machineLabel         = "omnara-machine"
 	containerName        = "machine"
+	podNameSuffix        = "-pod"
 	secretNameSuffix     = "-env"
 )
 
@@ -165,29 +166,28 @@ func (p *provider) createPod(ctx context.Context, desired podObject) (podObject,
 func (p *provider) ensureSecret(
 	ctx context.Context, desired secretObject, pod podObject, podExists bool,
 ) (objectMeta, error) {
-	var secret secretObject
-	var err error
-	if !podExists {
-		secret, err = p.api.CreateSecret(ctx, desired)
-	}
-	if podExists || mayAlreadyExist(err) {
-		existing, found, inspectErr := p.api.InspectSecret(ctx, desired.Metadata.Name)
-		if inspectErr != nil {
-			return objectMeta{}, inspectErr
-		}
-		if !found {
-			if err != nil {
-				return objectMeta{}, err
-			}
-			state := runtimeState(pod)
-			if state == providers.RuntimeStateRunning || state == providers.RuntimeStateTerminated {
-				return objectMeta{}, nil
-			}
-			return objectMeta{}, fmt.Errorf("kubernetes pod %q is missing its environment secret", pod.Metadata.Name)
-		}
-		secret = existing
-	} else if err != nil {
+	secret, found, err := p.api.InspectSecret(ctx, desired.Metadata.Name)
+	if err != nil {
 		return objectMeta{}, err
+	}
+	if !found && podExists {
+		state := runtimeState(pod)
+		if state == providers.RuntimeStateRunning || state == providers.RuntimeStateTerminated {
+			return objectMeta{}, nil
+		}
+		return objectMeta{}, fmt.Errorf("kubernetes pod %q is missing its environment secret", pod.Metadata.Name)
+	}
+	if !found {
+		secret, err = p.api.CreateSecret(ctx, desired)
+		if mayAlreadyExist(err) {
+			existing, exists, inspectErr := p.api.InspectSecret(ctx, desired.Metadata.Name)
+			if exists || inspectErr != nil {
+				secret, err = existing, inspectErr
+			}
+		}
+		if err != nil {
+			return objectMeta{}, err
+		}
 	}
 	meta := secret.Metadata
 	if err := meta.validateSecret(desired.Metadata.Name, desired.Metadata.Labels, pod.Metadata); err != nil {
@@ -424,7 +424,7 @@ func machineIdentity(installationID, machineID uuid.UUID) (string, map[string]st
 	if err != nil {
 		return "", nil, err
 	}
-	return name, map[string]string{installationLabel: installationOwner, machineLabel: machineOwner}, nil
+	return name + podNameSuffix, map[string]string{installationLabel: installationOwner, machineLabel: machineOwner}, nil
 }
 
 func ownedBy(actual, expected map[string]string) bool {

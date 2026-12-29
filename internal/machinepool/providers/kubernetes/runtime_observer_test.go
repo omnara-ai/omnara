@@ -32,15 +32,19 @@ func TestKubernetesRuntimeObservationMapsPodStates(t *testing.T) {
 		InstallationID: installationID, MachineID: goneMachineID, ProviderResourceID: goneName,
 	}}
 	want := []providers.RuntimeState{providers.RuntimeStateTerminated}
-	for _, test := range cases {
-		machineID := uuid.New()
-		name, labels, err := machineIdentity(installationID, machineID)
-		require.NoError(t, err)
-		api.pods[name] = podObject{Metadata: objectMeta{Name: name, Labels: labels}, Status: test.status}
-		targets = append(targets, providers.RuntimeTarget{
-			InstallationID: installationID, MachineID: machineID, ProviderResourceID: name,
-		})
-		want = append(want, test.want)
+	for _, deletedAt := range []string{"", "2026-01-01T00:00:00Z"} {
+		for _, test := range cases {
+			machineID := uuid.New()
+			name, labels, err := machineIdentity(installationID, machineID)
+			require.NoError(t, err)
+			api.pods[name] = podObject{
+				Metadata: objectMeta{Name: name, Labels: labels, DeletionTimestamp: deletedAt}, Status: test.status,
+			}
+			targets = append(targets, providers.RuntimeTarget{
+				InstallationID: installationID, MachineID: machineID, ProviderResourceID: name,
+			})
+			want = append(want, test.want)
+		}
 	}
 
 	observations, err := newTestProvider(api).ObserveRuntimeStates(t.Context(), targets)

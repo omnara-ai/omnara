@@ -120,6 +120,8 @@ Unlike machines from a hosted provider, Kubernetes machines are Pods on your own
   <Step title="Choose an image">
     Pick an image with a versioned tag that meets the [custom image requirements](/machines/providers/overview#custom-image-requirements). The nodes pull it the first time a machine needs it.
 
+    On Debian and Ubuntu images, only environment variables whose names use letters, digits, and underscores, and don't start with a digit, reach the startup script.
+
     For private images, [add the registry's pull secret](https://kubernetes.io/docs/tasks/configure-pod-container/configure-service-account/#add-imagepullsecrets-to-a-service-account) to the `default` ServiceAccount in `omnara-machines`. If an image takes more than a couple of minutes to download, pull it onto the nodes beforehand.
   </Step>
   <Step title="Create the pool">

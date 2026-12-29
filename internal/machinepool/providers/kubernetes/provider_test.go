@@ -342,9 +342,19 @@ func TestKubernetesAdoptsOwnedResourcesAtQuota(t *testing.T) {
 	result, err := provision(t, api, installationID, machineID)
 	require.NoError(t, err)
 	require.Len(t, api.podCreates, 1)
+	require.Equal(t, 1, api.secretRequests)
 	require.Equal(t, "pod-1", api.secrets[result.ProviderResourceID+secretNameSuffix].Metadata.OwnerReferences[0].UID)
 	_, err = provision(t, api, installationID, uuid.New())
 	require.ErrorContains(t, err, "secret quota")
+}
+
+func TestKubernetesPodNamesAreUniqueBeforeLastHyphen(t *testing.T) {
+	installationID := uuid.New()
+	first, _, err := machineIdentity(installationID, uuid.New())
+	require.NoError(t, err)
+	second, _, err := machineIdentity(installationID, uuid.New())
+	require.NoError(t, err)
+	require.NotEqual(t, first[:strings.LastIndex(first, "-")], second[:strings.LastIndex(second, "-")])
 }
 
 func TestKubernetesRejectsTerminatingResources(t *testing.T) {
@@ -368,14 +378,6 @@ func TestKubernetesRejectsTerminatingResources(t *testing.T) {
 	require.ErrorContains(t, err, "terminating")
 	require.Empty(t, api.writes)
 	require.Empty(t, api.secrets)
-	p := newTestProvider(api)
-	target := providers.RuntimeTarget{InstallationID: installationID, MachineID: machineID, ProviderResourceID: name}
-	exact, err := p.ObserveRuntimeState(t.Context(), target)
-	require.NoError(t, err)
-	require.Equal(t, providers.RuntimeStateTransitional, exact.State)
-	bulk, err := p.ObserveRuntimeStates(t.Context(), []providers.RuntimeTarget{target})
-	require.NoError(t, err)
-	require.Equal(t, []providers.RuntimeObservation{exact}, bulk)
 }
 
 func TestKubernetesRejectsSecretBoundToAnotherPod(t *testing.T) {
@@ -439,21 +441,28 @@ func TestKubernetesCleanupFindsOrphanDespiteForeignPod(t *testing.T) {
 	require.Equal(t, "foreign", api.pods[name].Metadata.UID)
 }
 
-type concurrentPodCreate struct {
+type concurrentCreate struct {
 	*fakeAPI
 	status int
 }
 
-func (a concurrentPodCreate) CreatePod(ctx context.Context, pod podObject) (podObject, error) {
+func (a concurrentCreate) CreateSecret(ctx context.Context, secret secretObject) (secretObject, error) {
+	if _, err := a.fakeAPI.CreateSecret(ctx, secret); err != nil {
+		return secretObject{}, err
+	}
+	return secretObject{}, apiError{StatusCode: a.status}
+}
+
+func (a concurrentCreate) CreatePod(ctx context.Context, pod podObject) (podObject, error) {
 	if _, err := a.fakeAPI.CreatePod(ctx, pod); err != nil {
 		return podObject{}, err
 	}
 	return podObject{}, apiError{StatusCode: a.status}
 }
 
-func TestKubernetesAdoptsConcurrentPodCreate(t *testing.T) {
+func TestKubernetesAdoptsConcurrentCreates(t *testing.T) {
 	for _, status := range []int{http.StatusForbidden, http.StatusConflict} {
-		api := concurrentPodCreate{newFakeAPI(), status}
+		api := concurrentCreate{newFakeAPI(), status}
 		p := newTestProvider(api)
 		spec := testMachineProvisioning(t, testImage, 2, 4096)
 		result, err := p.ProvisionMachine(t.Context(), uuid.New(), uuid.New(), spec, "token", nil, true)
