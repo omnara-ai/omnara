@@ -31,16 +31,21 @@ type previewKey struct {
 	edge       int
 }
 
-func (p *ImagePreviews) Fit(media ResolvedMedia, limit, edge int) (ResolvedMedia, bool) {
+func (p *ImagePreviews) Fit(media ResolvedMedia, limit, edge int) (ResolvedMedia, image.Point) {
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(media.Data))
 	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
-		return ResolvedMedia{}, false
+		return ResolvedMedia{}, image.Point{}
 	}
 	if max(cfg.Width, cfg.Height) <= limit {
 		media.MediaType = "image/" + format
-		return media, true
+		return media, image.Pt(cfg.Width, cfg.Height)
 	}
 
+	long := max(cfg.Width, cfg.Height)
+	scale := func(n int) int {
+		return max(1, (n*edge+long/2)/long)
+	}
+	size := image.Pt(scale(cfg.Width), scale(cfg.Height))
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	key := previewKey{media.ArtifactID, edge}
@@ -49,19 +54,19 @@ func (p *ImagePreviews) Fit(media ResolvedMedia, limit, edge int) (ResolvedMedia
 		if p.data == nil {
 			p.data = make(map[previewKey][]byte)
 		}
-		data = p.resize(media.Data, cfg, edge)
+		data = p.resize(media.Data, cfg, size)
 		p.data[key] = data
 	}
 	if data == nil {
-		return ResolvedMedia{}, false
+		return ResolvedMedia{}, image.Point{}
 	}
 	media.MediaType = mediaTypeImageJPEG
 	media.Data = data
 	media.SizeBytes = int64(len(data))
-	return media, true
+	return media, size
 }
 
-func (p *ImagePreviews) resize(data []byte, cfg image.Config, edge int) []byte {
+func (p *ImagePreviews) resize(data []byte, cfg image.Config, size image.Point) []byte {
 	if max(cfg.Width, cfg.Height) > maxPreviewSourceEdge ||
 		cfg.Width > min(maxDecodedImagePixels, maxBundlePreviewPixels-p.pixels)/cfg.Height {
 		return nil
@@ -76,11 +81,7 @@ func (p *ImagePreviews) resize(data []byte, cfg image.Config, edge int) []byte {
 	if err != nil {
 		return nil
 	}
-	long := max(cfg.Width, cfg.Height)
-	scale := func(n int) int {
-		return max(1, (n*edge+long/2)/long)
-	}
-	dst := image.NewRGBA(image.Rect(0, 0, scale(cfg.Width), scale(cfg.Height)))
+	dst := image.NewRGBA(image.Rectangle{Max: size})
 	draw.Draw(dst, dst.Bounds(), image.White, image.Point{}, draw.Src)
 	draw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, image.Rect(0, 0, cfg.Width, cfg.Height), draw.Over, nil)
 	var buf bytes.Buffer

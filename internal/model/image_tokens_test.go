@@ -219,7 +219,7 @@ func TestOpenAIImageTokenEstimateMatchesDocumentedPatchExamples(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got := openAIImageTokenEstimateForDimensions(test.providerModelSlug, test.width, test.height)
+			got := imageTokenEstimateForDimensions(test.providerModelSlug, test.width, test.height)
 			require.Equal(t, test.want, got, "estimate")
 		})
 	}
@@ -242,16 +242,16 @@ func TestOpenAICompatibleClaudeUsesDownstreamImageTokenizer(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got := openAIImageTokenEstimateForDimensions(test.providerModelSlug, 3_840, 2_160)
+			got := imageTokenEstimateForDimensions(test.providerModelSlug, 3_840, 2_160)
 			require.Equal(t, test.want, got, "routed Claude estimate")
 		})
 	}
 }
 
 func TestAmbiguousOpenAICompatibleAliasUsesGenericImageFallback(t *testing.T) {
-	generic := openAIImageTokenEstimateForDimensions("private-deployment", 3_840, 2_160)
+	generic := imageTokenEstimateForDimensions("private-deployment", 3_840, 2_160)
 	for _, alias := range []string{"company-claude-4-router", "claude-4-router"} {
-		ambiguous := openAIImageTokenEstimateForDimensions(alias, 3_840, 2_160)
+		ambiguous := imageTokenEstimateForDimensions(alias, 3_840, 2_160)
 		assert.Equal(t, generic, ambiguous, "%s", alias)
 	}
 }
@@ -316,16 +316,16 @@ func TestGrowingPreviewPrioritizesOpeningThenNewestImage(t *testing.T) {
 		ArtifactID: "new", Kind: modelcontext.AttachmentKindImage, MediaType: "image/png", Data: pngImage(t, 9000, 8),
 	}
 	previews := &modelcontext.ImagePreviews{}
-	preview, ok := previews.Fit(newer, 8000, anthropicHighMaxImageEdge)
-	require.True(t, ok)
+	preview, _ := previews.Fit(newer, 8000, anthropicHighMaxImageEdge)
 	require.Greater(t, len(preview.Data), len(older.Data)+len(newer.Data))
 	doc := modelcontext.ResolvedMedia{
 		Kind: modelcontext.AttachmentKindDocument,
 		Data: make([]byte, modelcontext.MaxResolvedMediaBytes-preview.SizeBytes),
 	}
+	models := ImageModels{slugs: []string{"claude-sonnet-5"}}
 	for _, opening := range []bool{false, true} {
 		parts := []modelcontext.RenderedMedia{{Media: doc}, {Media: older, Opening: opening}, {Media: newer}}
-		rendered := fitClaudeImages(parts, previews, 8000)
+		rendered := models.RenderImages(parts, previews)
 		require.Len(t, rendered, 2)
 		if opening {
 			require.Equal(t, older, rendered[1].Media)

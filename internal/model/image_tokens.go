@@ -43,14 +43,14 @@ func AnthropicImageTokenEstimate(
 	providerModelSlug string,
 	media modelcontext.ResolvedMedia,
 ) int {
-	width, height, ok := imageDimensions(media.Data)
-	if !ok {
-		return anthropicImageResolutionLimits(providerModelSlug).maxTokens
-	}
-	return anthropicImageTokenEstimateForDimensions(providerModelSlug, width, height)
+	size := imageDimensions(media.Data)
+	return anthropicImageTokenEstimateForDimensions(providerModelSlug, size.X, size.Y)
 }
 
 func anthropicImageTokenEstimateForDimensions(providerModelSlug string, width, height int) int {
+	if width <= 0 || height <= 0 {
+		return anthropicImageResolutionLimits(providerModelSlug).maxTokens
+	}
 	return resizedImagePatchTokens(
 		width,
 		height,
@@ -139,18 +139,13 @@ func OpenAIImageTokenEstimateForModels(
 	providerModelSlugs []string,
 	media modelcontext.ResolvedMedia,
 ) int {
-	width, height, ok := imageDimensions(media.Data)
+	return imageTokensForModels(providerModelSlugs, imageDimensions(media.Data))
+}
+
+func imageTokensForModels(providerModelSlugs []string, size image.Point) int {
 	largest := 0
-	for _, providerModelSlug := range providerModelSlugs {
-		var estimate int
-		if ok {
-			estimate = openAIImageTokenEstimateForDimensions(providerModelSlug, width, height)
-		} else if IsClaudeFamilyModelSlug(providerModelSlug) {
-			estimate = anthropicImageResolutionLimits(providerModelSlug).maxTokens
-		} else {
-			estimate = openAIUnknownImageTokens
-		}
-		largest = max(largest, estimate)
+	for _, slug := range providerModelSlugs {
+		largest = max(largest, imageTokenEstimateForDimensions(slug, size.X, size.Y))
 	}
 	if largest == 0 {
 		return openAIUnknownImageTokens
@@ -158,10 +153,13 @@ func OpenAIImageTokenEstimateForModels(
 	return largest
 }
 
-func openAIImageTokenEstimateForDimensions(providerModelSlug string, width, height int) int {
+func imageTokenEstimateForDimensions(providerModelSlug string, width, height int) int {
 	name := normalizedProviderModelName(providerModelSlug)
 	if IsClaudeFamilyModelSlug(name) {
 		return anthropicImageTokenEstimateForDimensions(providerModelSlug, width, height)
+	}
+	if width <= 0 || height <= 0 {
+		return openAIUnknownImageTokens
 	}
 	patches := ceilDiv(width, 32) * ceilDiv(height, 32)
 
@@ -280,12 +278,12 @@ func isGPT5TileModel(name string) bool {
 		strings.HasPrefix(name, "gpt-5.1-20") || name == "gpt-5.1-chat-latest"
 }
 
-func imageDimensions(data []byte) (int, int, bool) {
+func imageDimensions(data []byte) image.Point {
 	config, _, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil || config.Width <= 0 || config.Height <= 0 {
-		return 0, 0, false
+	if err != nil {
+		return image.Point{}
 	}
-	return config.Width, config.Height, true
+	return image.Pt(config.Width, config.Height)
 }
 
 func normalizedProviderModelName(slug string) string {
