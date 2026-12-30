@@ -78,7 +78,13 @@ func TestClaudeToolImageAcrossTurns(t *testing.T) {
 	bundle.ResolvedMedia[small.ArtifactID] = small
 	bundle.Messages[0].Content = mediaRefs(small, 19)
 	atLimit := projectImages(t, client, bundle)
-	require.Contains(t, string(atLimit.Body), base64.StdEncoding.EncodeToString(original))
+	require.Len(t, atLimit.RenderedMedia, 20)
+	rendered := atLimit.RenderedMedia[19]
+	preview := rendered.Media.Data
+	img, err := jpeg.Decode(bytes.NewReader(preview))
+	require.NoError(t, err)
+	require.Equal(t, image.Pt(2_000, 200), img.Bounds().Size())
+	require.Equal(t, model.AnthropicImageTokenEstimate(client.ProviderModelSlug, rendered.Media), rendered.TokenEstimate)
 
 	bundle.Messages = append(bundle.Messages, modelcontext.Message{
 		Role: modelprotocol.RoleUser, Sequence: 4, Content: mediaRefs(small, 1),
@@ -87,23 +93,15 @@ func TestClaudeToolImageAcrossTurns(t *testing.T) {
 	bundle.Messages = append(bundle.Messages, modelcontext.Message{
 		Role: modelprotocol.RoleUser, Sequence: 5, Content: json.RawMessage(`[{"type":"text","text":"Continue."}]`),
 	})
+	bundle.ImagePreviews = modelcontext.NewImagePreviews()
 	retained := projectImages(t, client, bundle)
 	require.Equal(t, retained.InputFingerprint, projectImages(t, client, bundle).InputFingerprint)
-	for _, request := range []model.PreparedRequest{atThreshold, retained} {
-		_, url, ok := strings.Cut(string(request.Body), "data:image/jpeg;base64,")
-		require.True(t, ok)
-		encoded, _, _ := strings.Cut(url, `"`)
-		preview, err := base64.StdEncoding.DecodeString(encoded)
-		require.NoError(t, err)
-		img, err := jpeg.Decode(bytes.NewReader(preview))
-		require.NoError(t, err)
-		require.LessOrEqual(t, img.Bounds().Dx(), 3000)
-		require.InDelta(t, img.Bounds().Dx(), img.Bounds().Dy()*10, 5)
-		require.Len(t, request.RenderedMedia, 21)
-		rendered := request.RenderedMedia[19]
-		require.Equal(t, preview, rendered.Media.Data)
-		require.Equal(t, model.AnthropicImageTokenEstimate(client.ProviderModelSlug, rendered.Media), rendered.TokenEstimate)
-		require.NotContains(t, string(request.Body), base64.StdEncoding.EncodeToString(original))
+	require.Len(t, retained.RenderedMedia, 21)
+	for _, request := range []model.PreparedRequest{atLimit, atThreshold, retained} {
+		body := string(request.Body)
+		require.Contains(t, body, "data:image/jpeg;base64,"+base64.StdEncoding.EncodeToString(preview))
+		require.NotContains(t, body, base64.StdEncoding.EncodeToString(original))
+		require.Contains(t, body, base64.StdEncoding.EncodeToString(small.Data))
 	}
 	require.Equal(t, original, bundle.ResolvedMedia[large.ArtifactID].Data)
 	bundle.Messages = bundle.Messages[:2]
@@ -111,15 +109,16 @@ func TestClaudeToolImageAcrossTurns(t *testing.T) {
 }
 
 func TestImageLimitsByRoute(t *testing.T) {
-	native := anthropicmessages.Client{EndpointPath: "/messages", ProviderModelSlug: "claude-sonnet-5"}
-	bedrock := native
-	bedrock.APIVariant = modelprotocol.APIVariantBedrock
-	bedrock.ProviderModelSlug = "anthropic.claude-haiku-4-5"
+	native := anthropicmessages.Client{EndpointPath: "/messages", ProviderModelSlug: "private-deployment"}
+	bedrock := anthropicmessages.Client{
+		BaseURL: "https://bedrock-runtime.us-west-2.amazonaws.com", EndpointPath: "/gateway/test/anthropic/v1/messages",
+		ProviderModelSlug: "claude-eng-default", BedrockGateway: true,
+	}
 	gpt := openairesponses.Client{
 		BaseURL: "https://openrouter.ai/api/v1", EndpointPath: "/responses", ProviderModelSlug: "openai/gpt-5.6",
 	}
-	fallback := gpt
-	fallback.APIVariantOptions = json.RawMessage(`{"models":["anthropic/claude-opus-4.7"]}`)
+	compatible := native
+	compatible.BaseURL = "https://gateway.example"
 
 	var buf bytes.Buffer
 	photo := image.NewGray(image.Rect(0, 0, 8001, 80))
@@ -141,42 +140,25 @@ func TestImageLimitsByRoute(t *testing.T) {
 		}},
 		ResolvedMedia: map[string]modelcontext.ResolvedMedia{large.ArtifactID: large},
 	}
-	for _, client := range []model.Client{native, fallback} {
+	for _, client := range []anthropicmessages.Client{native, bedrock} {
 		request := projectImages(t, client, single)
 		require.Len(t, request.RenderedMedia, 1)
-		sent := request.RenderedMedia[0].Media.Data
-		require.Contains(t, string(request.Body), base64.StdEncoding.EncodeToString(sent))
-		preview, err := jpeg.Decode(bytes.NewReader(sent))
+		part := request.RenderedMedia[0]
+		require.Contains(t, string(request.Body), base64.StdEncoding.EncodeToString(part.Media.Data))
+		require.Equal(t, model.AnthropicImageTokenEstimate(client.ProviderModelSlug, part.Media), part.TokenEstimate)
+		preview, err := jpeg.Decode(bytes.NewReader(part.Media.Data))
 		require.NoError(t, err)
 		size := preview.Bounds().Size()
-		require.LessOrEqual(t, size.Y, 8000)
+		require.LessOrEqual(t, size.Y, 3_000)
 		require.Greater(t, size.Y, size.X)
 		topRight, _, _, _ := preview.At(3*size.X/4, size.Y/4).RGBA()
 		topLeft, _, _, _ := preview.At(size.X/4, size.Y/4).RGBA()
 		bottomRight, _, _, _ := preview.At(3*size.X/4, 3*size.Y/4).RGBA()
 		require.Greater(t, topRight, max(topLeft, bottomRight))
 	}
-	require.Contains(t, string(projectImages(t, gpt, single).Body), base64.StdEncoding.EncodeToString(large.Data))
-
-	medium := testPNG(t, 4000, 400)
-	doc := modelcontext.ResolvedMedia{
-		ArtifactID: uuid.NewString(), Kind: modelcontext.AttachmentKindDocument,
-		MediaType: "application/pdf", Data: []byte("%PDF-1.7"),
-	}
-	mixed := uploadedImageBundle(medium)
-	mixed.ToolResults[0].ContentParts = mediaRefs(medium, 20)
-	mixed.ResolvedMedia[doc.ArtifactID] = doc
-	mixed.Messages[0].Content = mediaRefs(doc, 1)
-	original := base64.StdEncoding.EncodeToString(medium.Data)
-	require.Equal(t, 20, strings.Count(string(projectImages(t, native, mixed).Body), original))
-	chat := openaichatcompletions.Client{
-		BaseURL: "https://gateway.example", EndpointPath: "/chat/completions", ProviderModelSlug: "anthropic/claude-sonnet-5",
-	}
-	responses := openairesponses.Client{
-		BaseURL: chat.BaseURL, EndpointPath: "/responses", ProviderModelSlug: chat.ProviderModelSlug,
-	}
-	for _, client := range []model.Client{bedrock, fallback, chat, responses} {
-		require.Equal(t, 20, strings.Count(string(projectImages(t, client, mixed).Body), "image/jpeg"))
+	for _, client := range []model.Client{gpt, compatible} {
+		request := projectImages(t, client, single)
+		require.Contains(t, string(request.Body), base64.StdEncoding.EncodeToString(large.Data))
 	}
 }
 

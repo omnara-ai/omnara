@@ -126,7 +126,7 @@ func TestOpenRouterFallbackModelsBudgetLargestImageCandidate(t *testing.T) {
 		ArtifactID: imageID, Kind: modelcontext.AttachmentKindImage, MediaType: "image/png",
 		SizeBytes: int64(data.Len()), Data: data.Bytes(),
 	}
-	caps := model.Capabilities{ContextWindowTokens: 20_000, DefaultMaxOutputTokens: 1_000}
+	caps := model.Capabilities{ContextWindowTokens: 14_500, DefaultMaxOutputTokens: 1_000}
 	for _, tc := range []struct {
 		name   string
 		client model.Client
@@ -148,6 +148,7 @@ func TestOpenRouterFallbackModelsBudgetLargestImageCandidate(t *testing.T) {
 			bundle := measuredInputBundle(t, tc.client)
 			bundle.Messages[0].Content = json.RawMessage(`[{"type":"media_ref","artifact_id":"` + imageID + `"}]`)
 			bundle.ResolvedMedia = map[string]modelcontext.ResolvedMedia{imageID: media}
+			bundle.ImagePreviews = modelcontext.NewImagePreviews()
 			setMeasuredInputFingerprint(t, tc.client, &bundle)
 			bundle.Messages = append(bundle.Messages, modelcontext.Message{
 				Role: modelprotocol.RoleAssistant, Sequence: 4, StopReason: modelenvelope.StopReasonError,
@@ -170,7 +171,9 @@ func TestOpenRouterFallbackModelsBudgetLargestImageCandidate(t *testing.T) {
 			require.Contains(t, string(cheap.Body), claude)
 			require.Contains(t, string(cheap.Body), gpt)
 			require.Len(t, cheap.RenderedMedia, 1)
-			require.Equal(t, model.OpenAIImageTokenEstimate(gpt, media), cheap.RenderedMedia[0].TokenEstimate)
+			sent := cheap.RenderedMedia[0]
+			require.Equal(t, "image/jpeg", sent.Media.MediaType)
+			require.Equal(t, model.OpenAIImageTokenEstimate(gpt, sent.Media), sent.TokenEstimate)
 			require.True(t, cheap.InputBudget.OverBudget(), "the retry can still route to the expensive model")
 			require.False(t, cheap.UsesProviderInputUsage)
 			expensive := prepare(12_000)

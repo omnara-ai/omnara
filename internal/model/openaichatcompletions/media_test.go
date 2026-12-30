@@ -60,7 +60,7 @@ func TestPrepareBuildsImageAndFileParts(t *testing.T) {
 		content[4].Type != "file" {
 		t.Fatalf("unexpected content layout: %s", prepared.Body)
 	}
-	if content[2].ImageURL.URL != "data:image/png;base64,"+mediaTestImageData {
+	if content[2].ImageURL.URL != "data:image/png;base64,"+modeltest.ImageBase64 {
 		t.Fatalf("unexpected image URL: %+v", content[2].ImageURL)
 	}
 	if content[4].File.Filename != "report.pdf" ||
@@ -215,7 +215,7 @@ func TestToolResultOutputOmitsResolvedImageFromText(t *testing.T) {
 	require.Contains(t, got, "before image", "resolved image tool result lost content")
 	require.Contains(t, got, "after image", "resolved image tool result lost content")
 	require.NotContains(t, got, mediaTestPublicID(mediaTestImageID), "resolved image leaked into text-only tool result")
-	require.NotContains(t, got, mediaTestImageData, "resolved image leaked into text-only tool result")
+	require.NotContains(t, got, modeltest.ImageBase64, "resolved image leaked into text-only tool result")
 }
 
 func TestPrepareAddsToolResultImageAfterAllToolMessages(t *testing.T) {
@@ -286,7 +286,7 @@ func TestPrepareAddsToolResultImageAfterAllToolMessages(t *testing.T) {
 		!strings.Contains(content[0].Text, "screenshot") ||
 		!strings.Contains(content[0].Text, "tool_call_id: call_image") ||
 		!strings.Contains(content[0].Text, mediaTestPublicID(mediaTestImageID)) ||
-		content[1].ImageURL.URL != "data:image/png;base64,"+mediaTestImageData {
+		content[1].ImageURL.URL != "data:image/png;base64,"+modeltest.ImageBase64 {
 		t.Fatalf("unexpected tool-result image content: %s", payload.Messages[4].Content)
 	}
 }

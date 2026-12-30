@@ -19,7 +19,6 @@ import (
 const (
 	mediaTestImageID      = "019b18be-0000-7000-8000-00000000a001"
 	mediaTestDocumentID   = "019b18be-0000-7000-8000-00000000a002"
-	mediaTestImageData    = "cG5nIGJ5dGVz"
 	mediaTestDocumentData = "cGRmIGJ5dGVz"
 )
 
@@ -71,7 +70,7 @@ func TestPrepareBuildsImageAndDocumentBlocks(t *testing.T) {
 	}
 	if content[2].Source.Type != "base64" ||
 		content[2].Source.MediaType != "image/png" ||
-		content[2].Source.Data != mediaTestImageData {
+		content[2].Source.Data != modeltest.ImageBase64 {
 		t.Fatalf("unexpected image source: %+v", content[2].Source)
 	}
 	if content[4].Source.MediaType != "application/pdf" || content[4].Source.Data != mediaTestDocumentData {
@@ -86,8 +85,8 @@ func TestPrepareDropsOldestMediaToFitProviderBodyLimit(t *testing.T) {
 		oldID = "019b18be-0000-7000-8000-00000000a011"
 		newID = "019b18be-0000-7000-8000-00000000a012"
 	)
-	oldData := bytes.Repeat([]byte("o"), 512)
-	newData := bytes.Repeat([]byte("n"), 512)
+	oldData := modeltest.PNG(0)
+	newData := modeltest.PNG(255)
 	bundle := modelcontext.Bundle{
 		Messages: []modelcontext.Message{
 			{
@@ -150,7 +149,7 @@ func TestPrepareDropsOneHistoricalOccurrenceWhenOpeningReusesArtifact(t *testing
 	const artifactID = "019b18be-0000-7000-8000-00000000a013"
 	openingInputID, err := uuid.Parse("019b18be-0000-7000-8000-00000000b013")
 	require.NoError(t, err, "parse opening input id")
-	data := bytes.Repeat([]byte("r"), 512)
+	data := modeltest.PNG(0)
 	bundle := modelcontext.Bundle{
 		OpeningInputIDs: []uuid.UUID{openingInputID},
 		Messages: []modelcontext.Message{
@@ -203,8 +202,8 @@ func TestPrepareNeverDropsOpeningMediaToFitProviderBodyLimit(t *testing.T) {
 	)
 	openingInputID, err := uuid.Parse("019b18be-0000-7000-8000-00000000b021")
 	require.NoError(t, err, "parse opening input id")
-	currentData := bytes.Repeat([]byte("c"), 512)
-	historicalData := bytes.Repeat([]byte("h"), 512)
+	currentData := modeltest.PNG(255)
+	historicalData := modeltest.PNG(0)
 	bundle := modelcontext.Bundle{
 		OpeningInputIDs: []uuid.UUID{openingInputID},
 		Messages: []modelcontext.Message{
@@ -286,7 +285,8 @@ func TestPrepareRejectsOpeningImageAboveAnthropicPerImageLimit(t *testing.T) {
 
 func TestPrepareOmitsHistoricalImageAboveBedrockPerImageLimit(t *testing.T) {
 	const historicalID = "019b18be-0000-7000-8000-00000000a024"
-	data := bytes.Repeat([]byte("x"), anthropicBedrockImageBase64Limit*3/4+1)
+	data := make([]byte, anthropicBedrockImageBase64Limit*3/4+1)
+	copy(data, modeltest.PNG(0))
 	bundle := modelcontext.Bundle{
 		Messages: []modelcontext.Message{{Sequence: 1, Role: "user", Content: json.RawMessage(
 			`[{"type":"media_ref","artifact_id":"` + historicalID + `"}]`,
@@ -306,13 +306,15 @@ func TestPrepareOmitsHistoricalImageAboveBedrockPerImageLimit(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(direct.Body), `"type":"image"`)
 
-	client.APIVariant = modelprotocol.APIVariantBedrock
+	client.BedrockGateway = true
 	prepared, err := client.Prepare(t.Context(), input)
 	require.NoError(t, err)
 	require.NotContains(t, string(prepared.Body), `"type":"image"`)
 	require.Contains(t, string(prepared.Body), modelcontext.ArtifactPublicID(historicalID))
 	require.False(t, prepared.MediaPrunedForBodyLimit, "a fixed image limit leaves the historical prefix stable")
 
+	client.BedrockGateway = false
+	client.APIVariant = modelprotocol.APIVariantBedrock
 	metadata := bundle.ResolvedMedia[historicalID]
 	metadata.SizeBytes, metadata.Data = int64(len(data)), nil
 	bundle.ResolvedMedia[historicalID] = metadata
@@ -377,7 +379,7 @@ func TestPrepareToolResultWithImageUsesContentBlocks(t *testing.T) {
 	require.Len(t, payload.Messages, 3, "expected 3 messages %s", prepared.Body)
 	toolResult := string(payload.Messages[2].Content[0])
 	require.Contains(t, toolResult, `"type":"image"`, "tool result missing image block")
-	require.Contains(t, toolResult, mediaTestImageData, "tool result missing image block")
+	require.Contains(t, toolResult, modeltest.ImageBase64, "tool result missing image block")
 	require.Contains(t, toolResult, `"type":"document"`, "tool result missing document block")
 	require.Contains(t, toolResult, mediaTestDocumentData, "tool result missing document block")
 	require.Len(t, payload.Messages[2].Content, 1, "tool result media should stay inside the tool_result block: %s",

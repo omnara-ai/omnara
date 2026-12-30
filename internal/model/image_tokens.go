@@ -30,12 +30,13 @@ type imageResolutionLimits struct {
 }
 
 type ImageModels struct {
-	slugs []string
-	route ProviderRoute
+	slugs             []string
+	anthropicMessages bool
+	nativeClaude      bool
 }
 
 func (m ImageModels) IncludesClaude() bool {
-	return slices.ContainsFunc(m.slugs, IsClaudeFamilyModelSlug)
+	return m.nativeClaude || slices.ContainsFunc(m.slugs, IsClaudeFamilyModelSlug)
 }
 
 // AnthropicImageTokenEstimate follows https://platform.claude.com/docs/en/build-with-claude/vision.

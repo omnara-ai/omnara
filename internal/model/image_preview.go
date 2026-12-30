@@ -2,66 +2,35 @@ package model
 
 import (
 	"context"
+	"image"
 	"slices"
 
 	"github.com/omnara-ai/omnara/internal/modelcontext"
-	"github.com/omnara-ai/omnara/internal/modelprotocol"
 )
+
+// Keep the same bytes across the 20-image threshold. Re-encoding a prior image invalidates later thinking.
+// https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/change-tools-or-instructions
+// https://platform.claude.com/docs/en/build-with-claude/vision#request-limits
+const claudePreviewMaxEdge = 2_000
 
 func (m ImageModels) RenderImages(
 	ctx context.Context,
 	media []modelcontext.RenderedMedia,
 	previews *modelcontext.ImagePreviews,
 ) ([]modelcontext.RenderedMedia, error) {
-	if m.IncludesClaude() {
-		return m.fitClaudeImages(ctx, media, previews)
+	if !m.IncludesClaude() {
+		for i := range media {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			part := &media[i]
+			if part.Media.Kind == modelcontext.AttachmentKindImage && part.Media.Data != nil {
+				m.estimateImage(part, imageDimensions(part.Media.Data))
+			}
+		}
+		return media, ctx.Err()
 	}
-	messages := m.route.APIFormat == modelprotocol.APIFormatAnthropicMessages && !m.route.isOpenRouter()
-	for i := range media {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		part := &media[i]
-		if part.Media.Kind != modelcontext.AttachmentKindImage || part.Media.Data == nil {
-			continue
-		}
-		if messages {
-			part.TokenEstimate = AnthropicImageTokenEstimate(m.slugs[0], part.Media)
-		} else {
-			part.TokenEstimate = OpenAIImageTokenEstimateForModels(m.slugs, part.Media)
-			part.MultiModelEstimate = len(m.slugs) > 1
-		}
-	}
-	return media, ctx.Err()
-}
 
-// https://platform.claude.com/docs/en/build-with-claude/vision
-func (r ProviderRoute) claudeImageEdgeLimit(media []modelcontext.RenderedMedia) int {
-	messages := r.APIFormat == modelprotocol.APIFormatAnthropicMessages
-	countDocuments := r.APIVariant != modelprotocol.APIVariantDefault || !IsAnthropicHost(r.BaseURL)
-	count := 0
-	for _, part := range media {
-		if part.Media.Kind == modelcontext.AttachmentKindImage {
-			count++
-			continue
-		}
-		if countDocuments && part.Media.Kind == modelcontext.AttachmentKindDocument &&
-			(messages || part.Representation == modelcontext.MediaRepresentationInline) {
-			count++
-		}
-	}
-	if count > 20 {
-		return 3_000
-	}
-	return 8_000
-}
-
-func (m ImageModels) fitClaudeImages(
-	ctx context.Context,
-	media []modelcontext.RenderedMedia,
-	previews *modelcontext.ImagePreviews,
-) ([]modelcontext.RenderedMedia, error) {
-	limit := m.route.claudeImageEdgeLimit(media)
 	budget := modelcontext.MaxResolvedMediaBytes
 	for _, opening := range []bool{true, false} {
 		for i := len(media) - 1; i >= 0; i-- {
@@ -76,13 +45,12 @@ func (m ImageModels) fitClaudeImages(
 				if previews == nil {
 					previews = modelcontext.NewImagePreviews()
 				}
-				fitted, size, err := previews.Fit(ctx, part.Media, limit, anthropicHighMaxImageEdge)
+				fitted, size, err := previews.Fit(ctx, part.Media, claudePreviewMaxEdge)
 				if err != nil {
 					return nil, err
 				}
 				part.Media = fitted
-				part.TokenEstimate = imageTokensForModels(m.slugs, size)
-				part.MultiModelEstimate = len(m.slugs) > 1
+				m.estimateImage(part, size)
 			}
 			if part.Media.Data == nil || int64(len(part.Media.Data)) > budget {
 				*part = modelcontext.RenderedMedia{}
@@ -92,4 +60,13 @@ func (m ImageModels) fitClaudeImages(
 		}
 	}
 	return slices.DeleteFunc(media, func(part modelcontext.RenderedMedia) bool { return part.Media.Kind == "" }), ctx.Err()
+}
+
+func (m ImageModels) estimateImage(part *modelcontext.RenderedMedia, size image.Point) {
+	if m.anthropicMessages {
+		part.TokenEstimate = anthropicImageTokenEstimateForDimensions(m.slugs[0], size.X, size.Y)
+		return
+	}
+	part.TokenEstimate = imageTokensForModels(m.slugs, size)
+	part.MultiModelEstimate = len(m.slugs) > 1
 }

@@ -42,14 +42,14 @@ func NewImagePreviews() *ImagePreviews {
 }
 
 func (p *ImagePreviews) Fit(
-	ctx context.Context, media ResolvedMedia, limit, edge int,
+	ctx context.Context, media ResolvedMedia, edge int,
 ) (ResolvedMedia, image.Point, error) {
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(media.Data))
 	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
 		return ResolvedMedia{}, image.Point{}, nil
 	}
 	long := max(cfg.Width, cfg.Height)
-	if long <= limit {
+	if long <= edge {
 		media.MediaType = "image/" + format
 		return media, image.Pt(cfg.Width, cfg.Height), nil
 	}

@@ -22,7 +22,7 @@ const anthropicMessagesImageBase64Limit = 10_000_000
 const anthropicBedrockImageBase64Limit = 5_000_000
 
 func (c Client) imageBase64Limit() int {
-	if c.ModelAPIVariant() == modelprotocol.APIVariantBedrock {
+	if c.BedrockGateway || c.ModelAPIVariant() == modelprotocol.APIVariantBedrock {
 		return anthropicBedrockImageBase64Limit
 	}
 	return anthropicMessagesImageBase64Limit
@@ -103,8 +103,7 @@ func (p protocol) ProjectMedia(bundle modelcontext.Bundle) ([]modelcontext.Rende
 	if len(occurrences) == 0 {
 		return nil, model.ImageModels{}
 	}
-	providerRoute := model.ProviderRouteForClient(p.client, p.client.endpoint().ResolvedBaseURL())
-	models := providerRoute.ImageModels(p.client.APIVariantOptions)
+	models := p.client.providerRoute().ImageModels(p.client.APIVariantOptions)
 	var rendered []modelcontext.RenderedMedia
 	for _, occurrence := range occurrences {
 		item := occurrence.Media

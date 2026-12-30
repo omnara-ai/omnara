@@ -13,6 +13,7 @@ type ProviderRoute struct {
 	APIVariant        modelprotocol.APIVariant
 	BaseURL           string
 	ProviderModelSlug string
+	BedrockGateway    bool
 }
 
 func ProviderRouteForClient(client Client, baseURL string) ProviderRoute {
@@ -29,8 +30,11 @@ func (r ProviderRoute) isOpenRouter() bool {
 }
 
 func (r ProviderRoute) ImageModels(options json.RawMessage) ImageModels {
-	models := ImageModels{slugs: []string{r.ProviderModelSlug}, route: r}
+	models := ImageModels{slugs: []string{r.ProviderModelSlug}}
 	if !r.isOpenRouter() {
+		models.anthropicMessages = r.APIFormat == modelprotocol.APIFormatAnthropicMessages
+		models.nativeClaude = models.anthropicMessages &&
+			(r.BedrockGateway || r.APIVariant == modelprotocol.APIVariantBedrock || IsAnthropicHost(r.BaseURL))
 		return models
 	}
 	var routing struct {
