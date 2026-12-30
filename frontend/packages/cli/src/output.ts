@@ -1,4 +1,5 @@
 import { ApiError } from '@omnara/sdk'
+import stringWidth from 'string-width'
 import * as z from 'zod'
 
 const zRenderValue = z.json()
@@ -107,12 +108,27 @@ function fitWidths(
   return widths
 }
 
+const graphemes = new Intl.Segmenter()
+
 function truncate(value: string, width: number): string {
-  if (value.length <= width) return value
-  let end = Math.max(0, width - 1)
-  const lastUnit = value.charCodeAt(end - 1)
-  if (end > 0 && lastUnit >= 0xd800 && lastUnit <= 0xdbff) end -= 1
-  return `${value.slice(0, end)}…`
+  if (stringWidth(value) <= width) return value
+  let kept = ''
+  let used = 0
+  for (const { segment } of graphemes.segment(value)) {
+    used += stringWidth(segment)
+    if (used > width - 1) break
+    kept += segment
+  }
+  return `${kept}…`
+}
+
+function padToWidth(value: string, width: number): string {
+  return value + ' '.repeat(Math.max(0, width - stringWidth(value)))
+}
+
+// A line break inside a cell would split the row, so tables show text on one line.
+function tableCell(value: RenderValue | undefined): string {
+  return cell(value).replace(/\s*[\r\n]\s*/g, ' ')
 }
 
 function printTable(rows: Row[], indent: number, explicitColumns?: readonly string[]): void {
@@ -122,7 +138,10 @@ function printTable(rows: Row[], indent: number, explicitColumns?: readonly stri
   }
   const columns = [...(explicitColumns ?? tableColumns(rows))]
   const naturalWidths = columns.map((column) =>
-    rows.reduce((width, row) => Math.max(width, cell(row[column]).length), column.length),
+    rows.reduce(
+      (width, row) => Math.max(width, stringWidth(tableCell(row[column]))),
+      stringWidth(column),
+    ),
   )
   const available = terminalWidth()
   const widths =
@@ -130,7 +149,7 @@ function printTable(rows: Row[], indent: number, explicitColumns?: readonly stri
       ? naturalWidths
       : fitWidths(naturalWidths, available - indent, (index) => columns[index] !== 'id')
   const pad = (value: string, index: number) =>
-    truncate(value, widths[index] ?? 0).padEnd(widths[index] ?? 0)
+    padToWidth(truncate(value, widths[index] ?? 0), widths[index] ?? 0)
   console.log(
     indented(
       indent,
@@ -145,7 +164,7 @@ function printTable(rows: Row[], indent: number, explicitColumns?: readonly stri
       indented(
         indent,
         columns
-          .map((column, index) => pad(cell(row[column]), index))
+          .map((column, index) => pad(tableCell(row[column]), index))
           .join('  ')
           .trimEnd(),
       ),
