@@ -32,6 +32,8 @@ type DBQueryTraceRecord struct {
 	CancelSource    string
 	RequestCanceled bool
 	Failed          bool
+
+	batchDuration *time.Duration
 }
 
 func AttachDBQuery(ctx context.Context, record DBQueryTraceRecord) {
@@ -40,6 +42,22 @@ func AttachDBQuery(ctx context.Context, record DBQueryTraceRecord) {
 		return
 	}
 	event.attachDBQuery(record)
+}
+
+// DBBatchTraceRecord is a set of statements sent together. Only the batch as a
+// whole has a meaningful duration, so its queries carry none of their own.
+type DBBatchTraceRecord struct {
+	Name     string
+	Duration time.Duration
+	Queries  []DBQueryTraceRecord
+}
+
+func AttachDBBatch(ctx context.Context, record DBBatchTraceRecord) {
+	event, ok := FromContext(ctx)
+	if !ok {
+		return
+	}
+	event.attachDBBatch(record)
 }
 
 type HTTPRequestTraceRecord struct {
@@ -67,18 +85,28 @@ const (
 
 type traceStats struct {
 	count       int
+	timed       int
 	errorCount  int
 	msSum       int64
 	maxDuration time.Duration
 }
 
 func (s *traceStats) add(duration time.Duration, failed bool) bool {
+	s.tally(failed)
+	return s.observe(duration)
+}
+
+func (s *traceStats) tally(failed bool) {
 	s.count++
 	if failed {
 		s.errorCount++
 	}
+}
+
+func (s *traceStats) observe(duration time.Duration) bool {
+	s.timed++
 	s.msSum += duration.Milliseconds()
-	if s.count == 1 || duration > s.maxDuration {
+	if s.timed == 1 || duration > s.maxDuration {
 		s.maxDuration = duration
 		return true
 	}
@@ -122,6 +150,28 @@ func (e *Event) attachDBQuery(record DBQueryTraceRecord) {
 	e.dbQueries = keepDBQuery(e.dbQueries, record)
 }
 
+func (e *Event) attachDBBatch(batch DBBatchTraceRecord) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.done || len(batch.Queries) == 0 {
+		return
+	}
+	if e.dbStats.observe(batch.Duration) {
+		e.dbSlowest = batch.Name
+	}
+	canceled := e.requestCanceled != nil && e.requestCanceled()
+	for _, record := range batch.Queries {
+		record.RequestCanceled = canceled
+		record.batchDuration = &batch.Duration
+		e.dbStats.tally(record.Failed)
+		e.dbRows += record.Rows
+		e.dbQueries = keepDBQuery(e.dbQueries, record)
+	}
+}
+
 func (e *Event) attachHTTPRequest(record HTTPRequestTraceRecord) {
 	if e == nil {
 		return
@@ -145,7 +195,8 @@ func (e *Event) flushTraceFields() {
 type dbQueryDetail struct {
 	Name            string `json:"name"`
 	StartTimeMS     int64  `json:"start_time_ms"`
-	DurationMS      int64  `json:"duration_ms"`
+	DurationMS      *int64 `json:"duration_ms,omitempty"`
+	BatchDurationMS *int64 `json:"batch_duration_ms,omitempty"`
 	Rows            int64  `json:"rows"`
 	ErrorKind       string `json:"error_kind,omitempty"`
 	ErrorSeverity   string `json:"error_severity,omitempty"`
@@ -193,7 +244,11 @@ func (e *Event) flushDBQueries() {
 		detail := &details[i]
 		detail.Name = ScrubLogString(record.Name)
 		detail.StartTimeMS = relativeMilliseconds(record.Start, e.started)
-		detail.DurationMS = record.Duration.Milliseconds()
+		if record.batchDuration != nil {
+			detail.BatchDurationMS = new(record.batchDuration.Milliseconds())
+		} else {
+			detail.DurationMS = new(record.Duration.Milliseconds())
+		}
 		detail.Rows = record.Rows
 		if !record.Failed {
 			continue

@@ -313,7 +313,7 @@ func customIntegrationHTTPPermission(
 		})
 	require.NoError(t, err)
 	_, calls, err := f.project.Store.Execution().RecordToolCallSourceAndCompleteContext(ctx,
-		executionstore.RecordToolCallSourceAndCompleteContextInput{
+		executionstore.RecordModelOutputAndCompleteContextInput{
 			ProjectID: f.project.ProjectUUID, AgentID: f.agent.ID, RuntimeLockID: claim.RuntimeLock.ID,
 			ModelCallContextID: modelCall.Context.ID, ProviderResponse: response,
 			ToolCallBindings: []executionstore.ToolCallBindingInput{

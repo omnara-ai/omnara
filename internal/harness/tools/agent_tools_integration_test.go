@@ -435,7 +435,7 @@ func TestProjectAgentMessageWithNULFailsBeforeApprovalOrDelivery(t *testing.T) {
 		model.Response{ID: "invalid-message", StopReason: model.StopReasonToolUse, Content: []model.ResponsePart{part}})
 	require.NoError(t, err)
 	store := f.Store.Execution()
-	input := executionstore.RecordToolCallSourceAndCompleteContextInput{
+	input := executionstore.RecordModelOutputAndCompleteContextInput{
 		ProjectID: toolsTestProjectID, AgentID: f.Agent.ID, RuntimeLockID: f.Lock.ID,
 		ModelCallContextID: f.ModelCallContextID, ProviderResponse: response,
 		ToolCallBindings: []executionstore.ToolCallBindingInput{

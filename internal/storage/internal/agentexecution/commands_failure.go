@@ -112,14 +112,34 @@ func (h *Handle) finishAttempt(
 	failure ModelFailure,
 	evidence ModelEvidence,
 ) (bool, error) {
+	args, pending, err := h.finishParams(ctx, row, state, failure, evidence)
+	if !pending || err != nil {
+		return false, err
+	}
+	p := newPipeline(h.unit.DB())
+	h.queueFinish(ctx, p, m, args)
+	if err := p.send(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (h *Handle) finishParams(
+	ctx context.Context,
+	row executiondb.ReadExecutionAttemptRow,
+	state ContextState,
+	failure ModelFailure,
+	evidence ModelEvidence,
+) (executiondb.FinishExecutionAttemptParams, bool, error) {
+	var none executiondb.FinishExecutionAttemptParams
 	if row.RuntimeLockID != failure.RuntimeLockID {
-		return false, storeerr.ErrRuntimeLockInactive
+		return none, false, storeerr.ErrRuntimeLockInactive
 	}
 	if row.State != "started" {
 		if row.State != string(state) || storeutil.ValueOrZero(row.RecoveryKind) != string(failure.Recovery) {
-			return false, storeerr.ErrIdempotencyConflict
+			return none, false, storeerr.ErrIdempotencyConflict
 		}
-		return false, nil
+		return none, false, nil
 	}
 	if state == ContextFailed && evidence.APIVariant == modelprotocol.APIVariantOpenRouter &&
 		evidence.Usage.Incomplete && evidence.Cost == "" && (row.ProviderResponseID != "" || evidence.ResponseID != "") {
@@ -127,22 +147,22 @@ func (h *Handle) finishAttempt(
 	}
 	args, err := evidenceParams(evidence)
 	if err != nil {
-		return false, err
+		return none, false, err
 	}
 	args.EffectiveCost, args.EffectiveCostKind = h.costColumns(ctx, row, evidence)
 	details, err := objectJSON(failure.ErrorDetails)
 	if err != nil {
-		return false, err
+		return none, false, err
 	}
 	if failure.Recovery == RecoveryRetry {
 		count, err := dbsqlc.New(h.unit.DB()).CountModelCallRetries(ctx, dbsqlc.CountModelCallRetriesParams{
 			ProjectID: h.route.ProjectID, AgentID: h.route.AgentID, ModelCallContextID: row.ID,
 		})
 		if err != nil {
-			return false, err
+			return none, false, err
 		}
 		if count >= executionpolicy.MaxModelCallRetriesPerOperation || failure.RetryDelay < 0 {
-			return false, storeerr.ErrStateTransitionConflict
+			return none, false, storeerr.ErrStateTransitionConflict
 		}
 		delay := failure.RetryDelay.Microseconds()
 		args.RetryMicroseconds = &delay
@@ -156,15 +176,20 @@ func (h *Handle) finishAttempt(
 	args.AgentID = h.route.AgentID
 	args.ID = row.ID
 	args.RuntimeID = failure.RuntimeLockID
-	n, err := executiondb.New().FinishExecutionAttempt(ctx, h.unit.DB(), args)
-	if err != nil {
-		return false, err
-	}
-	if n != 1 {
-		return false, storeerr.ErrRuntimeLockInactive
-	}
-	m.changed()
-	return true, nil
+	return args, true, nil
+}
+
+func (h *Handle) queueFinish(
+	ctx context.Context, p *pipeline, m *executionMutation, args executiondb.FinishExecutionAttemptParams,
+) {
+	queueRows(p, executiondb.New().FinishExecutionAttempt(ctx, p, []executiondb.FinishExecutionAttemptParams{args}),
+		func(_ int, n int64) error {
+			if n != 1 {
+				return storeerr.ErrRuntimeLockInactive
+			}
+			m.changed()
+			return nil
+		})
 }
 
 func (h *Handle) RecordRecoveredUsage(ctx context.Context, contextID uuid.UUID, evidence ModelEvidence) (bool, error) {

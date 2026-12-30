@@ -1403,7 +1403,7 @@ func createPoolMachineToolCalls(
 	}
 	_, records, err := store.Execution().RecordToolCallSourceAndCompleteContext(
 		ctx,
-		executionstore.RecordToolCallSourceAndCompleteContextInput{
+		executionstore.RecordModelOutputAndCompleteContextInput{
 			ProjectID:          testProjectID,
 			AgentID:            agentID,
 			RuntimeLockID:      lock.ID,
