@@ -1,16 +1,23 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/model"
+	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/omnara-ai/omnara/internal/webaccess"
+	log "github.com/omnara-ai/omnara/observability/wideevent"
 	"github.com/stretchr/testify/require"
 )
 
@@ -54,8 +61,14 @@ func TestResolveWebFetchRequest(t *testing.T) {
 	if err != nil || defaulted.Format != "markdown" || defaulted.TimeoutSeconds != webaccess.DefaultFetchTimeoutSeconds {
 		t.Fatalf("defaults: %+v err=%v", defaulted, err)
 	}
+	mixed, err := resolveWebFetchRequest(json.RawMessage(`{"url":"HtTpS://example.com/Case%2FItem?q=VaL#Here"}`))
+	require.NoError(t, err)
+	require.Equal(t, "HtTpS://example.com/Case%2FItem?q=VaL#Here", mixed.URL)
 	bad := []string{
 		`{}`,
+		`{"url":"https://"}`,
+		`{"url":"httpſ://example.com"}`,
+		`{"url":"https://u:p@example.com"}`,
 		`{"url":"ftp://example.com"}`,
 		`{"url":"example.com"}`,
 		`{"url":"https://example.com","format":"html"}`,
@@ -76,6 +89,44 @@ func TestWebInputValidatorsAreRegistered(t *testing.T) {
 		json.RawMessage(`{"url":"https://x.example"}`)), "valid web_fetch call rejected")
 	require.Error(t, validateRegisteredToolInput("web_search", json.RawMessage(`{"query":"   "}`)),
 		"web_search with a blank query must fail semantic validation")
+}
+
+func TestWebFetchURLDiagnostics(t *testing.T) {
+	for target, reason := range map[string]string{
+		"https://example.org/100%?token=private": "invalid URL escape",
+		"https://example.org:wrong/":             "invalid port",
+		"https://example.org:65536/":             "between 1 and 65535",
+		"http://[::1]:0/":                        "between 1 and 65535",
+	} {
+		input, err := json.Marshal(webFetchRequest{URL: target})
+		require.NoError(t, err)
+		err = validateWebFetchInput(input)
+		require.ErrorContains(t, err, reason)
+		require.NotContains(t, err.Error(), target)
+		require.NotContains(t, err.Error(), "private")
+	}
+}
+
+type webValidationAuthority struct{ runtimeLockAuthority }
+
+func (webValidationAuthority) complete(
+	_ context.Context, _ Executor, _ Turn, id uuid.UUID, outcome executionstore.ToolResultOutcome, _ json.RawMessage,
+) (executionstore.ToolCallRecord, error) {
+	return executionstore.ToolCallRecord{ID: id, Outcome: outcome}, nil
+}
+
+func TestWebValidationLogsOnlyBuiltInCalls(t *testing.T) {
+	turn := Turn{authority: webValidationAuthority{}}
+	for _, name := range []string{toolcatalog.ToolNameWebFetch, toolcatalog.ToolNameWebSearch} {
+		for _, kind := range []string{toolcatalog.ToolTypeBuiltIn, toolcatalog.ToolTypeCustom} {
+			var events bytes.Buffer
+			ctx := log.WithLogger(t.Context(), slog.New(log.NewJSONHandler(&events, nil)))
+			call := executionstore.ToolCallRecord{ID: uuid.New(), Name: name, Type: kind}
+			err := (Executor{}).completeInvalidToolCall(ctx, turn, &call, "malformed", errors.New("invalid input"))
+			require.NoError(t, err)
+			require.Equal(t, kind == toolcatalog.ToolTypeBuiltIn, strings.Contains(events.String(), "web_tool.result"))
+		}
+	}
 }
 
 type fakeSearchProvider struct {
@@ -140,7 +191,7 @@ func TestWebSearchHandlerSuccessParts(t *testing.T) {
 			{URL: "https://go.dev/blog/b", Title: "Post B", Snippet: "beta snippet"},
 		},
 	}}
-	executor := Executor{WebSearch: provider}
+	executor := Executor{Web: webaccess.Clients{Search: provider}}
 	dispatch, err := runWebSearch(context.Background(), asyncToolContext{
 		Executor: executor,
 		Call:     model.ToolCall{Name: "web_search", Input: json.RawMessage(`{"query":"go releases","num_results":2}`)},
@@ -160,7 +211,7 @@ func TestWebSearchHandlerFailuresPreserveStructuredContent(t *testing.T) {
 		err: &webaccess.ProviderError{Code: webaccess.ErrorCodeRateLimited, Message: "slow down", Retryable: true},
 	}
 	dispatch, err := runWebSearch(context.Background(), asyncToolContext{
-		Executor: Executor{WebSearch: provider},
+		Executor: Executor{Web: webaccess.Clients{Search: provider}},
 		Call:     model.ToolCall{Name: "web_search", Input: json.RawMessage(`{"query":"q"}`)},
 	})
 	require.NoError(t, err, "run web search failure")
@@ -180,7 +231,7 @@ func TestWebSearchHandlerFailuresPreserveStructuredContent(t *testing.T) {
 
 	// Malformed input → structured failure, not error.
 	dispatch, err = runWebSearch(context.Background(), asyncToolContext{
-		Executor: Executor{WebSearch: provider},
+		Executor: Executor{Web: webaccess.Clients{Search: provider}},
 		Call:     model.ToolCall{Name: "web_search", Input: json.RawMessage(`{}`)},
 	})
 	content = asyncFailureContent(t, dispatch)
@@ -196,7 +247,7 @@ func TestWebFetchHandlerSuccessAndBlockedParts(t *testing.T) {
 	defer server.Close()
 
 	fetcher := webaccess.NewFetcher(webaccess.FetcherOptions{AllowLoopback: true})
-	executor := Executor{WebFetcher: fetcher}
+	executor := Executor{Web: webaccess.Clients{Fetcher: fetcher}}
 	input, err := json.Marshal(map[string]string{"url": server.URL})
 	require.NoError(t, err, "marshal fetch input")
 	dispatch, err := runWebFetch(context.Background(),
@@ -207,7 +258,7 @@ func TestWebFetchHandlerSuccessAndBlockedParts(t *testing.T) {
 
 	blockedFetcher := webaccess.NewFetcher(webaccess.FetcherOptions{})
 	dispatch, err = runWebFetch(context.Background(), asyncToolContext{
-		Executor: Executor{WebFetcher: blockedFetcher},
+		Executor: Executor{Web: webaccess.Clients{Fetcher: blockedFetcher}},
 		Call:     model.ToolCall{Name: "web_fetch", Input: json.RawMessage(`{"url":"http://169.254.169.254/latest/"}`)},
 	})
 	require.NoError(t, err, "run blocked web fetch")
@@ -267,6 +318,18 @@ func TestWebFetchToolResultContentRetainsFullExtractedContent(t *testing.T) {
 		}
 	}
 	require.True(t, structuredFound, "structured_data part missing")
+}
+
+func TestWebFetchPreviewOffsetIsPrivate(t *testing.T) {
+	result, err := webFetchToolResultContent(webaccess.FetchResult{
+		URL: "https://example.org/#price", Title: "Résumé", Content: "文\nPrice $42", PreviewStart: len("文\n"),
+	})
+	require.NoError(t, err)
+	raw, err := result.contentParts()
+	require.NoError(t, err)
+	require.Len(t, decodeParts(t, raw), 2)
+	require.NotContains(t, string(raw), "preview_start_byte")
+	require.Equal(t, len("# Résumé\n\n文\n"), result.previewStart)
 }
 
 func TestWebFetchToolResultContentPreservesEmptyTextBlock(t *testing.T) {

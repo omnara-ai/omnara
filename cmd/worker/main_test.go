@@ -105,9 +105,9 @@ func TestOutboundClientsKeepGrantsSeparate(t *testing.T) {
 		require.NoError(t, err)
 		return allowlist
 	}
-	mcpAuth, fetcher := newOutboundClients(config.Config{
+	mcpAuth, web := newOutboundClients(config.Config{
 		EndpointAllowlist: listed(endpoint), WebFetchAllowlist: listed(fetched),
-	})
+	}, nil)
 	get := func(client *http.Client, target string) error {
 		response, err := client.Get(target)
 		if err == nil {
@@ -116,7 +116,7 @@ func TestOutboundClientsKeepGrantsSeparate(t *testing.T) {
 		return err
 	}
 	fetch := func(target string) error {
-		_, err := fetcher.Fetch(context.Background(), webaccess.FetchRequest{URL: target})
+		_, err := web.Fetcher.Fetch(context.Background(), webaccess.FetchRequest{URL: target})
 		return err
 	}
 	require.NoError(t, get(mcpAuth.EndpointHTTPClient, endpoint.URL), "MCP endpoint client to its listed address")

@@ -40,6 +40,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/orglifecycle"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/omnara-ai/omnara/internal/webaccess"
+	"github.com/omnara-ai/omnara/internal/webpdf"
 	"github.com/omnara-ai/omnara/observability/metrics"
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
 )
@@ -54,6 +55,7 @@ const (
 )
 
 func main() {
+	webpdf.RunChild()
 	cfg, err := config.Load()
 	if err != nil {
 		log := slog.New(logpkg.NewJSONHandler(os.Stdout, nil))
@@ -459,16 +461,9 @@ func programToolExecutor(
 		),
 		MCPAuthHTTPClient:    mcpAuth.HTTPClient,
 		SigV4CredentialCache: sigV4CredentialCache,
-		WebSearch: webaccess.ExaProvider{
-			APIKey: cfg.ExaAPIKey,
-			HTTPClient: metrics.NewObservedHTTPClient(
-				outboundhttp.NewPublicClient(outboundhttp.PublicClientOptions{}),
-				httpRecorder,
-				metrics.WithHTTPClientPathLabel("/search"),
-			),
-		},
-		WebFetcher: webaccess.NewFetcher(
+		Web: webaccess.NewClients(
 			webaccess.FetcherOptions{AllowLoopback: cfg.AllowInsecureDev, Allowlist: cfg.WebFetchAllowlist},
+			cfg.ExaAPIKey, httpRecorder,
 		),
 		BackgroundRunner: backgroundRunner,
 		Log:              log,

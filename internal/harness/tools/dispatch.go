@@ -7,9 +7,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/omnara-ai/omnara/internal/log/logent"
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
 )
 
@@ -375,6 +377,14 @@ func retryableAsyncToolPersistenceError(ctx context.Context, err error) bool {
 		!errors.Is(err, storeerr.ErrInvalidRequest)
 }
 
+func observeWebCall(ctx context.Context, id uuid.UUID, name string, turn Turn) context.Context {
+	caller := "model"
+	if turn.programCall() {
+		caller = "program"
+	}
+	return logent.WebToolCall(ctx, turn.OrgID, turn.ProjectID, turn.AgentID, id, name, caller)
+}
+
 func (e Executor) startAsyncTool(
 	ctx context.Context,
 	call asyncToolContext,
@@ -382,6 +392,9 @@ func (e Executor) startAsyncTool(
 	reservation *AsyncExecutionReservation,
 ) {
 	reservation.Start()
+	if toolcatalog.IsWebToolName(call.Call.Name) {
+		ctx = observeWebCall(ctx, call.ToolCallID, call.Call.Name, call.Turn)
+	}
 	go func() {
 		var completionErr error
 		defer func() {

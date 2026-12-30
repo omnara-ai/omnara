@@ -69,9 +69,9 @@ var programmaticToolCallsExamples = []struct {
 		tools: []string{toolcatalog.ToolNameWebSearch, toolcatalog.ToolNameWebFetch},
 		example: "# Build inputs with jq so values are escaped, pass them on stdin, and chain calls\n" +
 			"jq -n --arg q \"$TOPIC\" '{query: $q, num_results: 5}' | omnarad call web_search - |\n" +
-			"  jq -c '.results[]? | {url}' |\n" +
-			"  while read -r input; do printf '%s' \"$input\" | omnarad call web_fetch - | " +
-			"jq -r '.title'; done\n",
+			"  jq -c '.results[:2][]? | {url}' |\n" +
+			"  while read -r input; do if page=$(printf '%s' \"$input\" | omnarad call web_fetch -); then " +
+			"printf '%s' \"$page\" | jq -r '.content[:500]'; fi; done\n",
 	},
 	{
 		tools:   []string{toolcatalog.ToolNameStorageList, toolcatalog.ToolNameStorageRead},

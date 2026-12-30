@@ -2,12 +2,14 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/executionpolicy"
 	"github.com/omnara-ai/omnara/internal/jsonschema"
+	"github.com/omnara-ai/omnara/internal/log/logent"
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
@@ -37,7 +39,7 @@ func (e Executor) PrepareRecordedToolCallPermission(
 	}
 	executable := configured && (implemented || toolType == toolcatalog.ToolTypeCustom)
 	if err := toolAvailabilityError(call.Name, toolType, turn.Tools, executable); err != nil {
-		return executionstore.ToolCallRecord{}, e.completeInvalidToolCall(ctx, turn, proposal.ID, "unsupported", err)
+		return executionstore.ToolCallRecord{}, e.completeInvalidToolCall(ctx, turn, &proposal, "unsupported", err)
 	}
 	modeHandler, modeDescriptor, supported, err := permissionModeForTool(
 		toolType,
@@ -61,7 +63,7 @@ func (e Executor) PrepareRecordedToolCallPermission(
 		}
 	}
 	if inputErr != nil {
-		return executionstore.ToolCallRecord{}, e.completeInvalidToolCall(ctx, turn, proposal.ID, "malformed", inputErr)
+		return executionstore.ToolCallRecord{}, e.completeInvalidToolCall(ctx, turn, &proposal, "malformed", inputErr)
 	}
 	if !supported {
 		return executionstore.ToolCallRecord{}, fmt.Errorf(
@@ -113,7 +115,7 @@ func (e Executor) PrepareRecordedToolCallPermission(
 		return executionstore.ToolCallRecord{}, e.completeToolCallPreparationFailure(
 			ctx,
 			turn,
-			proposal.ID,
+			&proposal,
 			preparationErr,
 		)
 	}
@@ -235,10 +237,24 @@ func (e Executor) assertTerminalPermissionInteraction(
 	)
 }
 
+func (e Executor) completeToolCall(
+	ctx context.Context, turn Turn, call *executionstore.ToolCallRecord,
+	outcome executionstore.ToolResultOutcome, parts json.RawMessage, failure string,
+) (executionstore.ToolCallRecord, error) {
+	if call.Type == toolcatalog.ToolTypeBuiltIn && toolcatalog.IsWebToolName(call.Name) {
+		ctx = observeWebCall(ctx, call.ID, call.Name, turn)
+	}
+	record, err := turn.toolAuthority().complete(ctx, e, turn, call.ID, outcome, parts)
+	if err == nil && record.Outcome.IsTerminal() {
+		logent.WebToolResult(ctx, string(record.Outcome), failure)
+	}
+	return record, err
+}
+
 func (e Executor) completeInvalidToolCall(
 	ctx context.Context,
 	turn Turn,
-	toolCallID uuid.UUID,
+	call *executionstore.ToolCallRecord,
 	errorCode string,
 	cause error,
 ) error {
@@ -255,25 +271,21 @@ func (e Executor) completeInvalidToolCall(
 	if err != nil {
 		return fmt.Errorf("marshal invalid tool content parts: %w", err)
 	}
-	_, err = turn.toolAuthority().complete(
-		ctx, e, turn, toolCallID, executionstore.ToolResultOutcomeFailed, contentParts,
-	)
+	_, err = e.completeToolCall(ctx, turn, call, executionstore.ToolResultOutcomeFailed, contentParts, errorCode)
 	return err
 }
 
 func (e Executor) completeToolCallPreparationFailure(
 	ctx context.Context,
 	turn Turn,
-	toolCallID uuid.UUID,
+	call *executionstore.ToolCallRecord,
 	failure *toolCallPreparationError,
 ) error {
 	contentParts, err := failure.content.contentParts()
 	if err != nil {
 		return fmt.Errorf("marshal tool preparation failure content parts: %w", err)
 	}
-	_, err = turn.toolAuthority().complete(
-		ctx, e, turn, toolCallID, executionstore.ToolResultOutcomeFailed, contentParts,
-	)
+	_, err = e.completeToolCall(ctx, turn, call, executionstore.ToolResultOutcomeFailed, contentParts, "")
 	return err
 }
 
@@ -356,8 +368,15 @@ func (e Executor) completeAsyncToolResult(
 	if err != nil {
 		return fmt.Errorf("marshal async tool result: %w", err)
 	}
+	result := executionstore.ToolCallCompletionInput{
+		Outcome: outcome, ResultContentParts: parts, PreviewStart: content.previewStart,
+	}
+	failure := ""
 	persist := func(ctx context.Context) error {
-		_, err := turn.toolAuthority().completeRunning(ctx, e, turn, toolCallID, outcome, parts)
+		record, err := turn.toolAuthority().completeRunning(ctx, e, turn, toolCallID, result)
+		if err == nil && record.Outcome.IsTerminal() {
+			logent.WebToolResult(ctx, string(record.Outcome), failure)
+		}
 		return err
 	}
 	err = retryAsyncToolPersistence(ctx, persist)
@@ -380,6 +399,7 @@ func (e Executor) completeAsyncToolResult(
 	} else {
 		logpkg.LoggerFromContext(ctx).Error("persist async tool result", "tool_call_id", toolCallID, "error", err)
 	}
+	failure = code
 	fallback, fallbackErr := structuredToolResultContent(map[string]any{
 		"error_code": code,
 		"message":    message,
@@ -391,7 +411,9 @@ func (e Executor) completeAsyncToolResult(
 	if fallbackErr != nil {
 		return errors.Join(err, fallbackErr)
 	}
-	outcome = executionstore.ToolResultOutcomeFailed
+	result = executionstore.ToolCallCompletionInput{
+		Outcome: executionstore.ToolResultOutcomeFailed, ResultContentParts: parts,
+	}
 	completionCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), asyncToolCompletionTimeout)
 	defer cancel()
 	if fallbackErr := retryAsyncToolPersistence(completionCtx, persist); fallbackErr != nil {

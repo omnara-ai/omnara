@@ -74,8 +74,7 @@ type Executor struct {
 	IntegrationHTTPClient    *http.Client
 	MCPAuthHTTPClient        *http.Client
 	SigV4CredentialCache     *sigv4.CredentialCache
-	WebSearch                webaccess.SearchProvider
-	WebFetcher               *webaccess.Fetcher
+	Web                      webaccess.Clients
 	MachinePoolManager       machinePoolManager
 	BackgroundRunner         BackgroundRunner
 	MCPInitializationBackoff func(attempt int) time.Duration

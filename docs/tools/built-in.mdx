@@ -30,18 +30,24 @@ A red <span style={{ color: "#c97a7a", fontWeight: 700 }}>*</span> marks require
 
 ### `web_search`
 
-Searches the public web and returns matching URLs, titles, and snippets.
+Searches the public web and returns ranked URLs, titles, publication dates when available, and query-relevant excerpts. Duplicate URLs are removed. A search excerpt is a preview. Use `web_fetch` to verify the source.
 
 | Input | Type | Notes |
 | --- | --- | --- |
 | `query`<span style={{ color: "#c97a7a", fontWeight: 700 }}>*</span> | string | |
 | `num_results` | integer | 1–20; default 5 |
 | `recency` | enum | `day`, `week`, `month`, `year` |
-| `domains` | string[] | Restrict results to these domains |
+| `domains` | string[] | Restrict results to these domains. Prefix a domain with `-` to exclude it. |
 
 ### `web_fetch`
 
-Fetches a public HTTP or HTTPS URL and returns readable content as Markdown or plain text. It cannot access `localhost` or private networks by default. To reach a service on an attached machine, use `run_command` with `curl`.
+Fetches a URL directly and returns Markdown or plain text. By default, the tool prefers Markdown served by the site. For section links such as `#pricing`, it prefers HTML so it can locate the section. It also extracts readable text from PDFs and can read content provided for browsers without JavaScript. It does not run scripts, sign in, or start a web search. Recognized access checks and empty pages return errors. On sites that load content with JavaScript, a successful fetch may contain only navigation or other static text.
+
+Public HTTP URLs are upgraded to HTTPS. Private networks and `localhost` are blocked by default. For a service on an attached machine, use `run_command` with `curl` on that machine.
+
+Omnara keeps the text in reading order. If the result overflows and Omnara can locate the requested section, the model preview starts near it. Ambiguous matches use the normal preview.
+
+Downloads are limited to 5 MiB, or 16 MiB for PDFs identified by their file signature. PDF extraction runs in a separate process for up to 15 seconds and 200 pages. Page numbers are included. Scanned pages have no searchable text unless the file already contains a text layer. The extracted content limit is 2 MiB of UTF-8. For longer documents, the saved portion can be centered on the requested section. Check `truncated` for incomplete extractions, including partially readable PDFs and text where undecodable bytes were replaced.
 
 | Input | Type | Notes |
 | --- | --- | --- |
@@ -385,9 +391,9 @@ Content results are a sequence of match and context records with paths, original
 
 For `web_fetch`, `web_search`, `skill`, MCP tools, and custom tools, results containing text or structured data trigger overflow handling when their serialized content exceeds 50 KiB. Omnara saves the oversized content as a text or JSON artifact and returns its `path`, a preview of up to 8 KiB, `size_bytes`, `content_type`, and `truncated: true`. Saved overflow artifacts are limited to 48 MiB.
 
-The overflow marker's `truncated` field describes the shortened inline preview. In `web_fetch` metadata, `truncated` reports whether the upstream extractor shortened the fetched content; it can be `false` even when the overflow marker is `true`.
+The overflow marker's `truncated` field describes the shortened inline preview. In `web_fetch` metadata, `truncated` reports whether extraction was incomplete; it can be `false` even when the overflow marker is `true`.
 
-For example, a large `web_fetch` result provides an `/artifacts/<artifact_id>` path. The agent can search that path for a phrase with `storage_search`, then read the surrounding lines with `storage_read`. Visible overflow artifacts also appear as downloadable attachments in the conversation. Hidden results remain hidden.
+For example, a large `web_fetch` result provides an `/artifacts/<artifact_id>` path. The agent can search that path for a phrase with `storage_search`, then read the surrounding lines with `storage_read`. For oversized lines, page through the text with `offset_char` and `limit_chars`. Visible overflow artifacts also appear as downloadable attachments in the conversation. Hidden results remain hidden.
 
 Explicitly disabling both retrieval tools does not disable overflow handling. The agent still receives the preview and path, but cannot use these tools to retrieve the saved content.
 

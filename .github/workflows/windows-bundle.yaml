@@ -44,6 +44,15 @@ jobs:
           MCP_REGISTRY_SNAPSHOT: ${{ inputs.mcp-registry-snapshot }}
         run: .\deploy\windows\Build-Windows.ps1 -OutputDirectory "$env:RUNNER_TEMP\omnara-windows-bundle\bin" -McpRegistrySnapshot "$env:MCP_REGISTRY_SNAPSHOT"
 
+      - name: Smoke-test PDF extraction in the Windows executables
+        shell: pwsh
+        run: |
+          foreach ($name in @('api', 'worker')) {
+            $env:OMNARA_TEST_PDF_BINARY = Join-Path $env:RUNNER_TEMP "omnara-windows-bundle\bin\omnara-$name.exe"
+            go test -count=1 -run '^TestChildExtraction$' ./internal/webpdf
+            if ($LASTEXITCODE -ne 0) { throw "PDF extraction failed in $name" }
+          }
+
       - name: Package download
         # Current .NET writes portable ZIP paths; Windows PowerShell uses legacy backslashes.
         shell: pwsh

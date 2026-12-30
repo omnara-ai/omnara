@@ -373,6 +373,12 @@ test-worker-image: ## Test sandboxes inside the built worker and API images
 			-e OMNARA_TEST_SECCOMP_PROBE=/smoke/seccomp-probe \
 			-e OMNARA_TEST_CHROOT_SANDBOX=/usr/local/bin/omnara-chroot-sandbox --entrypoint /smoke/sandbox.test \
 			omnara-api-test -test.v -test.run '^Test(Sandbox|ChrootSandbox)' -test.timeout 60s; \
+		CGO_ENABLED=0 GOOS=linux GOARCH="$$(docker version --format '{{.Server.Arch}}')" $(GO) test -c -o "$$tmp_dir/pdf.test" ./internal/webpdf; \
+		for service in api worker; do \
+			docker run --rm --network none --read-only --mount "type=bind,source=$$tmp_dir,target=/smoke,readonly" \
+				-e "OMNARA_TEST_PDF_BINARY=/usr/local/bin/omnara-$$service" --entrypoint /smoke/pdf.test \
+				"omnara-$$service-test" -test.run '^Test(ChildExtraction|PDFProcessFilter)$$' -test.timeout 45s; \
+		done; \
 		docker run --rm --network none --entrypoint /usr/local/bin/rg omnara-api-test --version
 
 db-up:

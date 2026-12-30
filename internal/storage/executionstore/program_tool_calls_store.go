@@ -235,7 +235,7 @@ func (s *Store) CompleteProgramToolCall(
 	if err := input.validate(); err != nil {
 		return ProgramToolCallRecord{}, err
 	}
-	parts, err := s.prepareToolResult(ctx, input.ProjectID, input.AgentID, input.ToolCallID, input.ResultContentParts)
+	parts, err := s.prepareToolResult(ctx, input.ProjectID, input.AgentID, input.ToolCallID, input.ResultContentParts, 0)
 	if err != nil {
 		return ProgramToolCallRecord{}, err
 	}

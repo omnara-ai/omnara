@@ -17,7 +17,7 @@ func TestExaProviderLiveKeylessSearch(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	response, err := (ExaProvider{}).Search(ctx, SearchRequest{
+	response, err := (&ExaProvider{}).Search(ctx, SearchRequest{
 		Query:      "Go programming language release notes",
 		NumResults: 3,
 		Recency:    "year",
@@ -41,7 +41,7 @@ func TestExaProviderLiveDirectSearch(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	response, err := (ExaProvider{APIKey: apiKey}).Search(ctx, SearchRequest{
+	response, err := (&ExaProvider{APIKey: apiKey}).Search(ctx, SearchRequest{
 		Query:      "Go programming language release notes",
 		NumResults: 3,
 		Recency:    "year",
@@ -56,12 +56,11 @@ func assertLiveExaSearchResponse(t *testing.T, response SearchResponse) {
 	require.Equal(t, "exa", response.Provider, "provider")
 	require.NotEqual(t, 0, len(response.Results), "expected at least one live search result")
 	for _, result := range response.Results {
-		if strings.TrimSpace(result.Title) != "" || strings.TrimSpace(result.Snippet) != "" ||
-			strings.TrimSpace(result.URL) != "" {
+		if strings.TrimSpace(result.Snippet) != "" && strings.TrimSpace(result.URL) != "" {
 			return
 		}
 	}
-	t.Fatalf("live search results had no usable title, snippet, or URL: %+v", response.Results)
+	t.Fatal("live search did not return any URLs with excerpts")
 }
 
 func TestFetcherLiveFetchesOmnaraDocs(t *testing.T) {

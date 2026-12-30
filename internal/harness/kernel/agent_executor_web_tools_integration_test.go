@@ -3,11 +3,14 @@
 package kernel
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,6 +20,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
 	"github.com/omnara-ai/omnara/internal/webaccess"
+	log "github.com/omnara-ai/omnara/observability/wideevent"
 	"github.com/stretchr/testify/require"
 )
 
@@ -68,21 +72,30 @@ func TestAgentExecutorWebToolsAsyncLifecycle(t *testing.T) {
 		Store:         fixture.Store,
 		ModelResolver: liveTestModelResolver(fixture.Store, modelClient),
 		ToolExecutor: tools.Executor{
-			Store:      fixture.Store,
-			WebSearch:  kernelTestExaProvider(t, exaServer),
-			WebFetcher: webaccess.NewFetcher(webaccess.FetcherOptions{AllowLoopback: true}),
+			Store: fixture.Store,
+			Web: webaccess.Clients{
+				Search:  kernelTestExaProvider(t, exaServer),
+				Fetcher: webaccess.NewFetcher(webaccess.FetcherOptions{AllowLoopback: true}),
+			},
 		},
 		Now: func() time.Time { return fixture.Now.Add(2 * time.Second) },
 	}
 	turn := fixture.admitContentInputTurn(t, ctx, agentID, userID, "research go releases", fixture.Now.Add(time.Second))
 	require.NoError(t, executor.ExecuteModelWork(ctx, turn), "persist web tool output")
-	scope := executeNextToolWork(t, ctx, fixture, executor, turn)
+	var events bytes.Buffer
+	observed := log.WithLogger(ctx, slog.New(slog.NewJSONHandler(&events, nil)))
+	scope := executeNextToolWork(t, observed, fixture, executor, turn)
 	select {
 	case <-scope.Done():
 	case <-time.After(15 * time.Second):
 		t.Fatal("web tool work did not finish")
 	}
 	require.NoError(t, scope.Err(), "execute web tool work")
+	require.Equal(t, 2, strings.Count(events.String(), `"web.attempts":1`))
+	require.Equal(t, 2, strings.Count(events.String(), `"event.name":"web_tool.result"`))
+	for _, secret := range []string{kernelTestExaSecret, pageServer.URL, "go release notes", "fetched page body"} {
+		require.NotContains(t, events.String(), secret)
+	}
 	executeNextModelWork(t, ctx, fixture, executor, turn)
 
 	// Both tool calls completed with text content parts.
@@ -139,12 +152,12 @@ WHERE agent.project_id = $1 AND event.agent_id = $2
 	require.Equal(t, 1, finalOutputs, "final outputs")
 }
 
-func kernelTestExaProvider(t *testing.T, server *httptest.Server) webaccess.ExaProvider {
+func kernelTestExaProvider(t *testing.T, server *httptest.Server) *webaccess.ExaProvider {
 	t.Helper()
 	target, err := url.Parse(server.URL)
 	require.NoError(t, err, "parse Exa test server URL")
 	client := server.Client()
-	return webaccess.ExaProvider{
+	return &webaccess.ExaProvider{
 		APIKey:     kernelTestExaSecret,
 		HTTPClient: &http.Client{Transport: kernelExaTransport{target: target, base: client.Transport}},
 	}
@@ -217,7 +230,7 @@ func TestAgentExecutorWebSearchRemovesRunningToolCallFromToolWork(t *testing.T) 
 	executor := AgentExecutor{
 		Store:         fixture.Store,
 		ModelResolver: liveTestModelResolver(fixture.Store, modelClient),
-		ToolExecutor:  tools.Executor{Store: fixture.Store, WebSearch: provider},
+		ToolExecutor:  tools.Executor{Store: fixture.Store, Web: webaccess.Clients{Search: provider}},
 		Now:           func() time.Time { return fixture.Now.Add(2 * time.Second) },
 	}
 	turn := fixture.admitContentInputTurn(t, ctx, agentID, userID, "gated search", fixture.Now.Add(time.Second))

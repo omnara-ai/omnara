@@ -20,6 +20,28 @@ Service-specific event helpers stay in the consuming service. The
 root module builds against this directory through a `replace` directive;
 external consumers pin a version.
 
+## Web tools
+
+The API and worker emit `web_tool.result` after storing a terminal result for
+`web_fetch` or `web_search`. For executed calls, `event.duration` includes
+retrieval and persistence. Count calls by `tool_call.id` and group by
+`tool_call.name`, `tool_call.caller` and `web.provider`.
+
+- Use `web.outcome` for the stored result. Even an HTTP 200 can end in an access
+  check, extraction error or persistence failure. Check `web.failure_stage` and
+  `web.reason`. If storing an error also fails, `web.retrieval_reason` preserves
+  the original failure.
+- `web.attempts` counts retrieval attempts, including retries. Redirects and MCP
+  setup messages do not add attempts. Check `web.retry_reason` and
+  `web.retry_status_code` for the earlier failure. Validation failures and
+  keyless search cooldowns can have zero attempts. Exclude validation and
+  permission failures when measuring retrieval reliability. Permission denials
+  appear in tool history without a web event.
+- For fetches, compare `web.bytes` with `web.extracted_bytes`. For searches,
+  compare `web.result_count` with `web.snippet_count`. The `repaired_text`
+  recovery method indicates a decoding repair. `web.truncated` reports incomplete
+  retrieval or extraction, independently of a shortened inline artifact preview.
+
 ## Event delivery
 
 Workers export `omnara_event_webhook_slots_used`, `omnara_event_webhook_capacity`, and

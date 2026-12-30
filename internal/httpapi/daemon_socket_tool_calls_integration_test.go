@@ -5,9 +5,12 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,6 +28,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/omnara-ai/omnara/internal/toolpermission"
+	"github.com/omnara-ai/omnara/internal/webaccess"
 	"github.com/stretchr/testify/require"
 )
 
@@ -744,4 +748,98 @@ func TestDaemonSocketProgramToolCallReattachesAfterCodeModeIsOff(t *testing.T) {
 	require.Equal(t, daemonprotocol.ProgramToolCallOutcomeFailed, done.Outcome,
 		"the approved call runs under the current config, which no longer allows it: %+v", done.Content)
 	reconnected.toolCallsDone.Wait()
+}
+
+func TestProgramWebFetchWholeResultAndReplay(t *testing.T) {
+	var hits atomic.Int32
+	const suffix = "\n\n## Anchored section\n\nTARGET"
+	prefix := strings.Repeat("x", webaccess.MaxExtractedBytes-len(suffix))
+	body := prefix + suffix
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, "<main><p>"+prefix+"</p><h2 id='section'>Anchored section</h2><p>TARGET</p></main>")
+	}))
+	defer origin.Close()
+	f := newDaemonProgramToolCallFixture(t, func(store *storage.Store) Option {
+		return WithProgramToolExecutor(tools.Executor{
+			Store: store, Web: webaccess.Clients{Fetcher: webaccess.NewFetcher(webaccess.FetcherOptions{AllowLoopback: true})},
+		})
+	})
+	f.acceptProcess(t)
+	f.changeConfig(t, programToolAgentYAML(true, "web_fetch"))
+	input, err := json.Marshal(map[string]string{"url": origin.URL + "#section"})
+	require.NoError(t, err)
+	offer := programToolOffer(f.process.ProcessID, "web-whole", "web_fetch", string(input))
+	for range 2 {
+		socket := f.socket()
+		require.NoError(t, socket.handleToolCallOffer(t.Context(), daemonprotocol.Message{ToolCallOffer: &offer}))
+		var raw []byte
+		for i := 0; ; i++ {
+			report := nextToolCallReport(t, socket)
+			require.Equal(t, daemonprotocol.ProgramToolCallOutcomeSucceeded, report.Outcome)
+			require.NotNil(t, report.ContentChunk)
+			require.Equal(t, i, report.ContentChunk.Index)
+			raw = append(raw, report.ContentChunk.Data...)
+			if report.ContentChunk.Final {
+				break
+			}
+		}
+		socket.toolCallsDone.Wait()
+		var content []daemonprotocol.ProgramToolCallContent
+		require.NoError(t, json.Unmarshal(raw, &content))
+		require.Len(t, content, 1)
+		var page struct {
+			Content   string
+			Truncated bool
+		}
+		require.NoError(t, json.Unmarshal(content[0].Value, &page))
+		require.NotContains(t, string(content[0].Value), "preview_start_byte")
+		require.False(t, page.Truncated)
+		require.Equal(t, body, page.Content)
+	}
+	require.EqualValues(t, 1, hits.Load())
+}
+
+type programSearchTransport struct {
+	hits atomic.Int32
+}
+
+func (s *programSearchTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	s.hits.Add(1)
+	_ = req.Body.Close()
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(strings.NewReader(`{"results":[{"url":"https://example.org","highlights":["Evidence"]}]}`)),
+		Request:    req,
+	}, nil
+}
+
+func TestProgramWebSearchReplay(t *testing.T) {
+	events, logger := newRequestEventCapture()
+	transport := &programSearchTransport{}
+	provider := &webaccess.ExaProvider{APIKey: "fake", HTTPClient: &http.Client{Transport: transport}}
+	f := newDaemonProgramToolCallFixture(t, func(store *storage.Store) Option {
+		return WithProgramToolExecutor(tools.Executor{Store: store, Web: webaccess.Clients{Search: provider}})
+	}, func(*storage.Store) Option {
+		return func(s *Server) { s.log = logger }
+	})
+	f.acceptProcess(t)
+	f.changeConfig(t, programToolAgentYAML(true, "web_search"))
+	offer := programToolOffer(f.process.ProcessID, "search-once", "web_search", `{"query":"test"}`)
+	for range 2 {
+		socket := f.socket()
+		require.NoError(t, socket.handleToolCallOffer(t.Context(), daemonprotocol.Message{ToolCallOffer: &offer}))
+		report := nextToolCallReport(t, socket)
+		require.Equal(t, daemonprotocol.ProgramToolCallOutcomeSucceeded, report.Outcome)
+		require.Len(t, report.Content, 1)
+		require.Contains(t, string(report.Content[0].Value), "Evidence")
+		socket.toolCallsDone.Wait()
+	}
+	require.EqualValues(t, 1, transport.hits.Load())
+	f.server.programToolRuns.running.Wait()
+	require.Equal(t, 1, strings.Count(events.String(), `"event.name":"web_tool.result"`))
+	require.Contains(t, events.String(), `"web.result_count":1`)
+	require.Contains(t, events.String(), `"web.snippet_count":1`)
+	require.NotContains(t, events.String(), "Evidence")
 }
