@@ -162,7 +162,7 @@ func (f *daemonGitCredentialsFixture) launchProcessForTool(
 			Content: modeltest.ResponsePartsForToolCalls([]model.ToolCall{tool})})
 	require.NoError(t, err)
 	_, calls, err := store.Execution().RecordToolCallSourceAndCompleteContext(ctx,
-		executionstore.RecordToolCallSourceAndCompleteContextInput{
+		executionstore.RecordModelOutputAndCompleteContextInput{
 			ProjectID: f.project.ProjectUUID, AgentID: launch.Agent.ID, RuntimeLockID: claim.RuntimeLock.ID,
 			ModelCallContextID: modelCall.Context.ID, ProviderResponse: response,
 			ToolCallBindings: []executionstore.ToolCallBindingInput{

@@ -120,7 +120,7 @@ func TestPublicCustomToolCallLifecycle(t *testing.T) {
 	}}
 	sourceEvent, calls, err := store.Execution().RecordToolCallSourceAndCompleteContext(
 		ctx,
-		executionstore.RecordToolCallSourceAndCompleteContextInput{
+		executionstore.RecordModelOutputAndCompleteContextInput{
 			ProjectID:          project.ProjectUUID,
 			AgentID:            agent.ID,
 			RuntimeLockID:      lock.ID,
@@ -134,7 +134,7 @@ func TestPublicCustomToolCallLifecycle(t *testing.T) {
 	require.Equal(t, preMintedToolCallID, calls[0].ID, "recorded tool call id")
 	replayedSourceEvent, replayedCalls, err := store.Execution().RecordToolCallSourceAndCompleteContext(
 		ctx,
-		executionstore.RecordToolCallSourceAndCompleteContextInput{
+		executionstore.RecordModelOutputAndCompleteContextInput{
 			ProjectID:          project.ProjectUUID,
 			AgentID:            agent.ID,
 			RuntimeLockID:      lock.ID,

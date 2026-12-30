@@ -117,7 +117,7 @@ func newDaemonProgramToolCallFixture(t *testing.T, opts ...programToolFixtureOpt
 			Content: modeltest.ResponsePartsForToolCalls([]model.ToolCall{tool})})
 	require.NoError(t, err)
 	_, calls, err := store.Execution().RecordToolCallSourceAndCompleteContext(ctx,
-		executionstore.RecordToolCallSourceAndCompleteContextInput{
+		executionstore.RecordModelOutputAndCompleteContextInput{
 			ProjectID: project.ProjectUUID, AgentID: launch.Agent.ID, RuntimeLockID: claim.RuntimeLock.ID,
 			ModelCallContextID: modelCall.Context.ID, ProviderResponse: response,
 			ToolCallBindings: []executionstore.ToolCallBindingInput{

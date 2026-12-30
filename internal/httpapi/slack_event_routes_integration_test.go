@@ -2739,7 +2739,7 @@ func createInteractionForAgent(
 	}
 	_, calls, err := store.Execution().RecordToolCallSourceAndCompleteContext(
 		ctx,
-		executionstore.RecordToolCallSourceAndCompleteContextInput{
+		executionstore.RecordModelOutputAndCompleteContextInput{
 			ProjectID:          project.ProjectUUID,
 			AgentID:            agentID,
 			RuntimeLockID:      runtime.ID,

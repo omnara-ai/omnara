@@ -83,7 +83,7 @@ func (u *Unit) CreateAgent(ctx context.Context, input CreateAgentInput) (*Handle
 		return nil, err
 	}
 	h := u.handles[input.ID]
-	h.mutation = &executionMutation{head: ExecutionHead{AgentID: input.ID}, dirty: true, insertHead: true}
+	h.mutation = &executionMutation{orgID: orgID, head: ExecutionHead{AgentID: input.ID}, dirty: true, insertHead: true}
 	return h, nil
 }
 

@@ -774,7 +774,7 @@ func createToolCallBatchForProcessTest(
 	}
 	_, toolCalls, err := fixture.Store.Execution().RecordToolCallSourceAndCompleteContext(
 		ctx,
-		executionstore.RecordToolCallSourceAndCompleteContextInput{
+		executionstore.RecordModelOutputAndCompleteContextInput{
 			ProjectID:          testProjectID,
 			AgentID:            fixture.AgentID,
 			RuntimeLockID:      fixture.Lock.ID,

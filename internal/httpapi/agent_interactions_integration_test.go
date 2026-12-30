@@ -2221,7 +2221,7 @@ func recordHTTPToolCallForAgent(
 	responseToolCall := responseToolCalls[0]
 	source, calls, err := store.Execution().RecordToolCallSourceAndCompleteContext(
 		ctx,
-		executionstore.RecordToolCallSourceAndCompleteContextInput{
+		executionstore.RecordModelOutputAndCompleteContextInput{
 			ProjectID:          projectID,
 			AgentID:            agentID,
 			RuntimeLockID:      runtime.ID,

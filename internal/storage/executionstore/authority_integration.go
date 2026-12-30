@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/omnara-ai/omnara/internal/events"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 )
@@ -43,6 +44,32 @@ type ModelOutputAuthorityRecord struct {
 	ProviderReplay          json.RawMessage
 	Usage                   modelenvelope.Usage
 	CreatedAt               time.Time
+}
+
+// RecordToolCallSourceAndCompleteContext records a model output and returns the
+// tool calls it proposed, in binding order.
+func (s *Store) RecordToolCallSourceAndCompleteContext(
+	ctx context.Context,
+	input RecordModelOutputAndCompleteContextInput,
+) (events.Event, []ToolCallRecord, error) {
+	event, err := s.RecordModelOutputAndCompleteContext(ctx, input)
+	if err != nil {
+		return events.Event{}, nil, err
+	}
+	calls := make([]ToolCallRecord, 0, len(input.ToolCallBindings))
+	for _, binding := range input.ToolCallBindings {
+		call, found, err := s.GetToolCallByProviderCall(
+			ctx, input.ProjectID, input.AgentID, input.ModelCallContextID, binding.ProviderCallID,
+		)
+		if err != nil {
+			return events.Event{}, nil, err
+		}
+		if !found {
+			return events.Event{}, nil, fmt.Errorf("recorded tool call %q is missing", binding.ProviderCallID)
+		}
+		calls = append(calls, call)
+	}
+	return event, calls, nil
 }
 
 func (s *Store) GetModelOutputForContext(
