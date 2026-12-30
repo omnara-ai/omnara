@@ -305,11 +305,6 @@ func (s *Server) mcpOAuthCallbackRoute(w http.ResponseWriter, r *http.Request) {
 		apierror.Write(w, openapi.ErrorCodeInvalidRequest, "state is required")
 		return
 	}
-	principal, ok := principalFromContext(r.Context())
-	if !ok || principal.Type != identitystore.PrincipalTypeUser || principal.BrowserSessionID == uuid.Nil {
-		apierror.Write(w, openapi.ErrorCodeUnauthorized, "browser session required")
-		return
-	}
 	flow, err := mcp.OpenOAuthState(r.Context(), s.secretKeyWrapper, state)
 	if err != nil {
 		apierror.Write(w, openapi.ErrorCodeUnauthorized, "mcp oauth state invalid or expired")
@@ -321,15 +316,11 @@ func (s *Server) mcpOAuthCallbackRoute(w http.ResponseWriter, r *http.Request) {
 		apierror.Write(w, openapi.ErrorCodeInternalError)
 		return
 	}
-	if principal.ID != flowData.CreatedByUserID {
-		apierror.Write(w, openapi.ErrorCodeForbidden, "mcp oauth state belongs to another user")
-		return
-	}
 	if err := s.store.Secrets().AuthorizeSecretOwnerManage(r.Context(), flowData.OrgID, secretstore.SecretOwner{
 		Kind:      flowData.OwnerKind,
 		ProjectID: flowData.OwnerProjectID,
 		UserID:    flowData.OwnerUserID,
-	}, principal); err != nil {
+	}, identitystore.NewUserPrincipal(flowData.CreatedByUserID)); err != nil {
 		apierror.WriteError(w, secretAPIError(r.Context(), err))
 		return
 	}

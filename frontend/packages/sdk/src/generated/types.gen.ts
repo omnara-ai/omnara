@@ -1826,6 +1826,9 @@ export type McpoAuthStartMetadata = {
 
 export type McpoAuthStartResponse = {
     flow_id: McpoAuthFlowId;
+    /**
+     * Anyone who approves this link grants the specified secret owner access to their provider account. No Omnara sign-in is required to approve.
+     */
     authorization_url: string;
     expires_at: Timestamp;
 };

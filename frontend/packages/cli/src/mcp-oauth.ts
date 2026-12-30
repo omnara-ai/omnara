@@ -67,7 +67,7 @@ export async function runMcpOAuth(
       orgId: path.orgID,
       request,
       onAuthorization(url) {
-        openAuthorizationUrl(report, 'Authorize in a browser signed in to Omnara', url, browser)
+        openAuthorizationUrl(report, 'Authorize this MCP server in your browser', url, browser)
         report.start('Waiting for the secret to be created')
       },
     })

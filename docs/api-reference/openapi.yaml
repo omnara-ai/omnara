@@ -13142,6 +13142,9 @@ components:
         flow_id:
           $ref: '#/components/schemas/MCPOAuthFlowID'
         authorization_url:
+          description: >-
+            Anyone who approves this link grants the specified secret owner access to their provider account.
+            No Omnara sign-in is required to approve.
           type: string
           format: uri
         expires_at:

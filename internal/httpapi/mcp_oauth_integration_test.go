@@ -20,7 +20,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
 	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/authz"
-	httpauth "github.com/omnara-ai/omnara/internal/httpapi/auth"
 	"github.com/omnara-ai/omnara/internal/mcp"
 	"github.com/omnara-ai/omnara/internal/resourcemeta"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
@@ -59,7 +58,7 @@ func TestMCPOAuthFlowEndToEndCreatesAndRotatesSecret(t *testing.T) {
 	require.NotEmpty(t, authQuery.Get("code_challenge"), "authorization URL missing state or code_challenge: %s", authURL)
 	fake.setCodeChallenge(authQuery.Get("code_challenge"))
 
-	location := completeMCPOAuthCallback(t, handler, state, project.AdminSession)
+	location := completeMCPOAuthCallback(t, handler, state, http.StatusFound)
 	redirect, err := url.Parse(location)
 	require.NoError(t, err, "parse callback redirect")
 	if redirect.Path != "/settings/secrets" ||
@@ -90,24 +89,33 @@ func TestMCPOAuthFlowEndToEndCreatesAndRotatesSecret(t *testing.T) {
 	require.NotEmpty(t, tokenForm.Get("code_verifier"), "token request missing code/verifier: %v", tokenForm)
 
 	replay := doMCPOAuthRequest(t, handler, http.MethodGet,
-		"/api/mcp-oauth/callback?code=code-123&state="+url.QueryEscape(state), "",
-		browserSessionHeaders(project.AdminSession))
+		"/api/mcp-oauth/callback?code=code-123&state="+url.QueryEscape(state), "", nil)
 	require.Equal(t, http.StatusUnauthorized, replay.Code, "replayed callback status body=%s", replay.Body.String())
 
 	restartBody := `{"owner":{"kind":"org"},"mcp_url":"` + fake.URL + `/mcp","name":"linear-mcp","return_to":"/settings/secrets"}`
 	restart := startMCPOAuthFlow(t, handler, startPath, restartBody, project.AdminToken)
+	flowID := testutil.RequireType[string](t, restart["flow_id"])
+	listByFlow := func() []any {
+		t.Helper()
+		page := requestJSONWithHeaders(t, handler, http.MethodGet,
+			"/api/v1/orgs/"+project.OrgID+"/secrets?mcp_oauth_flow_id="+url.QueryEscape(flowID),
+			"", "", http.StatusOK, authHeaders(project.AdminToken))
+		return testutil.RequireType[[]any](t, page["data"])
+	}
+	require.Empty(t, listByFlow(), "pending flow must not return the existing secret")
+
 	restartURL, err := url.Parse(testutil.RequireType[string](t, restart["authorization_url"]))
 	require.NoError(t, err, "parse second authorization_url")
 	fake.setCodeChallenge(restartURL.Query().Get("code_challenge"))
-	location = completeMCPOAuthCallback(t, handler, restartURL.Query().Get("state"), project.AdminSession)
+	location = completeMCPOAuthCallback(t, handler, restartURL.Query().Get("state"), http.StatusFound)
 	redirect, err = url.Parse(location)
 	require.NoError(t, err, "parse second callback redirect")
 	require.Equal(t, secretID, redirect.Query().Get("secret_id"), "re-auth secret_id")
-	rotated := requestJSONWithHeaders(t, handler, http.MethodGet, "/api/v1/orgs/"+project.OrgID+"/secrets/"+secretID,
-		"", "", http.StatusOK, authHeaders(project.AdminToken))
-	if rotated["current_version_number"] != float64(2) {
-		t.Fatalf("current_version_number = %v, want 2 after re-auth", rotated["current_version_number"])
-	}
+	matches := listByFlow()
+	require.Len(t, matches, 1)
+	rotated := testutil.RequireType[map[string]any](t, matches[0])
+	require.Equal(t, secretID, rotated["id"])
+	require.Equal(t, float64(2), rotated["current_version_number"])
 	rotatedMetadata := testutil.RequireType[map[string]any](t, rotated["metadata"])
 	if len(rotatedMetadata) != 2 || rotatedMetadata["env"] != "prod" ||
 		rotatedMetadata["mcp_url"] != fake.URL+"/mcp" {
@@ -143,7 +151,7 @@ func TestMCPOAuthProjectAndUserScopedFlows(t *testing.T) {
 		authURL, err := url.Parse(testutil.RequireType[string](t, start["authorization_url"]))
 		require.NoError(t, err, "%s: parse authorization_url", tc.name)
 		fake.setCodeChallenge(authURL.Query().Get("code_challenge"))
-		location := completeMCPOAuthCallback(t, handler, authURL.Query().Get("state"), project.AdminSession)
+		location := completeMCPOAuthCallback(t, handler, authURL.Query().Get("state"), http.StatusFound)
 		redirect, err := url.Parse(location)
 		require.NoError(t, err, "%s: parse redirect", tc.name)
 		secretID := redirect.Query().Get("secret_id")
@@ -295,22 +303,21 @@ func TestMCPOAuthCallbackStateAndRedirectSafety(t *testing.T) {
 	require.NoError(t, err, "parse authorization_url")
 	state := authURL.Query().Get("state")
 
-	session := browserSessionHeaders(project.AdminSession)
-	rec := doMCPOAuthRequest(t, handler, http.MethodGet, "/api/mcp-oauth/callback?code=code-123", "", session)
+	rec := doMCPOAuthRequest(t, handler, http.MethodGet, "/api/mcp-oauth/callback?code=code-123", "", nil)
 	require.Equal(t, http.StatusBadRequest, rec.Code, "callback without state status")
 
 	tampered := state[:len(state)-4] + "AAAA"
 	rec = doMCPOAuthRequest(t, handler, http.MethodGet,
-		"/api/mcp-oauth/callback?code=code-123&state="+url.QueryEscape(tampered), "", session)
+		"/api/mcp-oauth/callback?code=code-123&state="+url.QueryEscape(tampered), "", nil)
 	require.Equal(t, http.StatusUnauthorized, rec.Code, "tampered state status")
 
 	expired := expiredTestMCPOAuthState(t)
 	rec = doMCPOAuthRequest(t, handler, http.MethodGet,
-		"/api/mcp-oauth/callback?code=code-123&state="+url.QueryEscape(expired), "", session)
+		"/api/mcp-oauth/callback?code=code-123&state="+url.QueryEscape(expired), "", nil)
 	require.Equal(t, http.StatusUnauthorized, rec.Code, "expired state status")
 
 	rec = doMCPOAuthRequest(t, handler, http.MethodGet,
-		"/api/mcp-oauth/callback?error=access_denied&state="+url.QueryEscape(state), "", session)
+		"/api/mcp-oauth/callback?error=access_denied&state="+url.QueryEscape(state), "", nil)
 	require.Equal(t, http.StatusFound, rec.Code, "denied callback status body=%s", rec.Body.String())
 	redirect, err := url.Parse(rec.Header().Get("Location"))
 	require.NoError(t, err, "parse denied redirect")
@@ -318,63 +325,6 @@ func TestMCPOAuthCallbackStateAndRedirectSafety(t *testing.T) {
 		redirect.Query().Get("mcp_oauth_error") != "access_denied" {
 		t.Fatalf("denied redirect = %q, want absolute app-origin error redirect", rec.Header().Get("Location"))
 	}
-}
-
-func TestMCPOAuthCallbackRequiresInitiatingUserBrowser(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-
-	handler := newMCPOAuthIntegrationServer(pool, "http://omnara.test")
-	project := bootstrapPublicHTTPProject(t, handler, "mcp-oauth-initiator")
-	other := bootstrapPublicHTTPProject(t, handler, "mcp-oauth-approver")
-	_, err := project.Store.Identity().AddOrgMembership(ctx, identitystore.AddOrgMembershipInput{
-		OrgID: project.OrgUUID, UserID: other.AdminUserUUID, Role: authz.OrgRoleAdmin,
-	})
-	require.NoError(t, err, "add org admin")
-	fake := newMCPOAuthFakeServer(t, mcpOAuthFakeConfig{RequireAuth: true, PKCE: true, DCR: true})
-
-	start := startMCPOAuthFlow(t, handler, "/api/v1/orgs/"+project.OrgID+"/secrets/mcp-oauth",
-		`{"owner":{"kind":"org"},"mcp_url":"`+fake.URL+`/mcp","name":"initiator-mcp"}`, project.AdminToken)
-	authURL, err := url.Parse(testutil.RequireType[string](t, start["authorization_url"]))
-	require.NoError(t, err, "parse authorization_url")
-	fake.setCodeChallenge(authURL.Query().Get("code_challenge"))
-	state := authURL.Query().Get("state")
-
-	for _, tc := range []struct {
-		name    string
-		query   string
-		headers map[string]string
-		want    int
-	}{
-		{name: "signed out", query: "code=code-123", want: http.StatusUnauthorized},
-		{
-			name:    "another user",
-			query:   "code=code-123",
-			headers: browserSessionHeaders(other.AdminSession),
-			want:    http.StatusForbidden,
-		},
-		{
-			name:    "another user denies access",
-			query:   "error=access_denied",
-			headers: browserSessionHeaders(other.AdminSession),
-			want:    http.StatusForbidden,
-		},
-		{
-			name:    "initiating user without a browser session",
-			query:   "code=code-123",
-			headers: authHeaders(project.AdminToken),
-			want:    http.StatusUnauthorized,
-		},
-	} {
-		rec := doMCPOAuthRequest(t, handler, http.MethodGet,
-			"/api/mcp-oauth/callback?"+tc.query+"&state="+url.QueryEscape(state), "", tc.headers)
-		require.Equal(t, tc.want, rec.Code, "%s: callback status body=%s", tc.name, rec.Body.String())
-	}
-	require.Zero(t, fake.tokenRequestCount(), "rejected callbacks must not redeem the authorization code")
-
-	location := completeMCPOAuthCallback(t, handler, state, project.AdminSession)
-	require.Contains(t, location, "mcp_oauth=success", "initiating user can still finish the flow")
 }
 
 func TestMCPOAuthCallbackRechecksSecretPermission(t *testing.T) {
@@ -408,8 +358,7 @@ func TestMCPOAuthCallbackRechecksSecretPermission(t *testing.T) {
 	}), "remove project membership")
 
 	rec := doMCPOAuthRequest(t, handler, http.MethodGet,
-		"/api/mcp-oauth/callback?code=code-123&state="+url.QueryEscape(authURL.Query().Get("state")), "",
-		browserSessionHeaders(member.AdminSession))
+		"/api/mcp-oauth/callback?code=code-123&state="+url.QueryEscape(authURL.Query().Get("state")), "", nil)
 	require.Equal(t, http.StatusForbidden, rec.Code, "callback status body=%s", rec.Body.String())
 	require.Zero(t, fake.tokenRequestCount(), "rejected callback must not redeem the authorization code")
 }
@@ -456,8 +405,7 @@ func TestMCPOAuthClientMetadataDocument(t *testing.T) {
 	fake.setCodeChallenge(authURL.Query().Get("code_challenge"))
 	state := authURL.Query().Get("state")
 	callback := doMCPOAuthRequest(t, httpsHandler, http.MethodGet,
-		"https://app.omnara.example/api/mcp-oauth/callback?code=code-123&state="+url.QueryEscape(state), "",
-		map[string]string{"Cookie": httpauth.BrowserSessionHostCookieName + "=" + project.AdminSession})
+		"https://app.omnara.example/api/mcp-oauth/callback?code=code-123&state="+url.QueryEscape(state), "", nil)
 	require.Equal(t, http.StatusFound, callback.Code, "callback status body=%s", callback.Body.String())
 	location, err := url.Parse(callback.Header().Get("Location"))
 	require.NoError(t, err, "parse callback redirect")
@@ -669,17 +617,14 @@ func startMCPOAuthFlow(
 func completeMCPOAuthCallback(
 	t *testing.T,
 	handler http.Handler,
-	state, session string,
+	state string,
+	wantStatus int,
 ) string {
 	t.Helper()
 	rec := doMCPOAuthRequest(t, handler, http.MethodGet,
-		"/api/mcp-oauth/callback?code=code-123&state="+url.QueryEscape(state), "", browserSessionHeaders(session))
-	require.Equal(t, http.StatusFound, rec.Code, "callback status body=%s", rec.Body.String())
+		"/api/mcp-oauth/callback?code=code-123&state="+url.QueryEscape(state), "", nil)
+	require.Equal(t, wantStatus, rec.Code, "callback status body=%s", rec.Body.String())
 	return rec.Header().Get("Location")
-}
-
-func browserSessionHeaders(session string) map[string]string {
-	return map[string]string{"Cookie": httpauth.BrowserSessionCookieName + "=" + session}
 }
 
 func doMCPOAuthRequest(
