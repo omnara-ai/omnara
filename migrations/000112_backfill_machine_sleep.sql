@@ -8,8 +8,12 @@ WHERE m.source_kind = 'pool' AND m.active_started_at <= cutoff.captured_at;
 
 ANALYZE machine_usage_backfill;
 
-INSERT INTO machine_usage_periods
-SELECT usage.*
+INSERT INTO machine_usage_periods(
+    machine_id, period_kind, started_at, ended_at, org_id, project_id,
+    machine_pool_id, agent_id, agent_profile_id, merged_until
+)
+SELECT usage.machine_id, usage.period_kind, usage.started_at, usage.ended_at, usage.org_id, usage.project_id,
+       usage.machine_pool_id, usage.agent_id, usage.agent_profile_id, usage.merged_until
 FROM (
     SELECT online.org_id, online.machine_id, online.ended_at, online.end_reason_code,
            lead(online.started_at) OVER (

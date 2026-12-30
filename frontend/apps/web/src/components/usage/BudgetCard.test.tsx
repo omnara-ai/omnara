@@ -17,6 +17,8 @@ import { expect, it } from 'vitest'
 
 import { ActiveOrgProvider } from '@/components/active-org/ActiveOrgProvider'
 import { BudgetCard } from '@/components/usage/BudgetCard'
+import { allTimeUsageRange, defaultUsageRange } from '@/components/usage/usage-date-range'
+import { updateUsageViewState } from '@/components/usage/usage-view-state'
 import { ActiveOrgContext } from '@/lib/active-org-context'
 import { OrganizationUsagePage } from '@/routes/OrganizationUsagePage'
 import {
@@ -301,10 +303,12 @@ const tokenChart = {
 
 async function renderUsagePage(
   role: 'owner' | 'member',
-  usageResponse: () => Response = () => jsonResponse(usage),
+  usageResponse: FakeRoute['respond'] = () => jsonResponse(usage),
   machineResponse: FakeRoute['respond'] = () =>
     jsonResponse({ totals: { awake_ms: 0, asleep_ms: 0 }, by_machine_pool: [] }),
   modelChartResponse: FakeRoute['respond'] = () => jsonResponse(tokenChart),
+  machineChartResponse: FakeRoute['respond'] = () =>
+    jsonResponse({ code: 'invalid_request', error: 'chart unavailable' }, 400),
 ) {
   const api = budgetApi(
     [budget('month', '10')],
@@ -318,7 +322,7 @@ async function renderUsagePage(
       {
         method: 'GET',
         path: `/api/v1/orgs/${orgId}/machine-usage/timeseries`,
-        respond: () => jsonResponse({ code: 'invalid_request', error: 'chart unavailable' }, 400),
+        respond: machineChartResponse,
       },
       {
         method: 'GET',
@@ -484,4 +488,174 @@ it('holds chart labels during a measure change and reserves space for machine ti
   act(() => {
     button('Tokens').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
   })
+})
+
+it('uses machine totals when the pool breakdown is absent', async () => {
+  await renderUsagePage(
+    'member',
+    () => jsonResponse({ ...usage, totals: { ...usage.totals, model_calls: 0 } }),
+    () => jsonResponse({ totals: { awake_ms: 0, asleep_ms: 3600000 } }),
+  )
+  await waitForUI(() => {
+    expect(dom.container.textContent).toContain('Machines asleep')
+    expect(dom.container.textContent).not.toContain('No usage')
+  })
+})
+
+it.each([
+  { initial: 'machine pending', failure: 'neither' },
+  { initial: 'model failed', failure: 'neither' },
+  { initial: 'model failed', failure: 'model' },
+  { initial: 'both loaded', failure: 'model' },
+  { initial: 'both loaded', failure: 'machine' },
+])(
+  'retains pending usage across date changes ($initial, next failure: $failure)',
+  async ({ initial, failure }) => {
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const unavailable = () => jsonResponse({ code: 'invalid_request', error: 'unavailable' }, 400)
+    const respond =
+      (source: 'model' | 'machine'): FakeRoute['respond'] =>
+      async ({ url }) => {
+        if (url.searchParams.has('since')) {
+          if (source === 'model' && initial === 'model failed') return unavailable()
+          if (source === 'machine' && initial === 'machine pending') await pending
+        } else {
+          if (source === failure) return unavailable()
+          await pending
+        }
+        return source === 'model'
+          ? jsonResponse(usage)
+          : jsonResponse({ totals: { awake_ms: 3600000, asleep_ms: 0 } })
+      }
+    const api = await renderUsagePage('member', respond('model'), respond('machine'))
+    const label =
+      initial === 'model failed' || failure === 'model' ? 'Machines awake' : 'Model calls'
+    await waitForUI(() => {
+      expect(dom.container.querySelector('dl')?.textContent).toContain(label)
+      if (initial === 'model failed')
+        expect(dom.container.querySelector('[role="alert"]')).toBeTruthy()
+      if (initial === 'both loaded')
+        expect(dom.container.querySelector('dl[aria-busy="false"]')).toBeTruthy()
+    })
+    try {
+      act(() => {
+        updateUsageViewState({ range: allTimeUsageRange })
+      })
+      await waitForUI(() => {
+        expect(api.requestsTo('GET', `/api/v1/orgs/${orgId}/usage`)).toHaveLength(2)
+        const tiles = dom.container.querySelector('dl[aria-busy="true"]')
+        expect(tiles?.textContent).toContain(label)
+        if (failure !== 'neither') {
+          expect(dom.container.querySelector('[role="alert"]')).toBeTruthy()
+          expect(tiles?.textContent).not.toContain(
+            failure === 'model' ? 'Model calls' : 'Machines awake',
+          )
+        }
+      })
+      act(release)
+      await waitForUI(() => {
+        const tiles = dom.container.querySelector('dl[aria-busy="false"]')
+        if (failure !== 'model') expect(tiles?.textContent).toContain('Model calls')
+        if (failure !== 'machine') expect(tiles?.textContent).toContain('Machines awake')
+      })
+    } finally {
+      act(() => {
+        updateUsageViewState({ range: defaultUsageRange() })
+      })
+    }
+  },
+)
+
+it('keeps the reports together while the chart loads independently', async () => {
+  let finishMachines!: (response: Response) => void
+  const machines = new Promise<Response>((resolve) => {
+    finishMachines = resolve
+  })
+  let finishChart!: (response: Response) => void
+  const chart = new Promise<Response>((resolve) => {
+    finishChart = resolve
+  })
+  const poolReport = (name: string) => {
+    const totals = { awake_ms: 3600000, asleep_ms: 0 }
+    return jsonResponse({
+      totals,
+      by_machine_pool: [{ machine_pool: { machine_pool_id: fakeId('mpo'), name }, totals }],
+    })
+  }
+  const api = await renderUsagePage(
+    'member',
+    ({ url }) =>
+      jsonResponse({
+        ...usage,
+        totals: { ...usage.totals, model_calls: url.searchParams.has('since') ? 1 : 123 },
+      }),
+    ({ url }) => (url.searchParams.has('since') ? poolReport('Recent pool') : machines),
+    ({ url }) => (url.searchParams.has('since') ? jsonResponse(tokenChart) : chart),
+  )
+  await waitForUI(() => {
+    expect(dom.container.textContent).toContain('Recent pool')
+    expect(dom.container.querySelector('[aria-label="Tokens per day by model"]')).toBeTruthy()
+  })
+  try {
+    act(() => {
+      updateUsageViewState({ range: allTimeUsageRange })
+    })
+    await waitForUI(() => {
+      expect(api.requestsTo('GET', `/api/v1/orgs/${orgId}/usage/timeseries`)).toHaveLength(2)
+      expect(dom.container.querySelector('dl[aria-busy="true"]')).toBeTruthy()
+      expect(dom.container.querySelector('table')?.textContent).toContain('Recent pool')
+      expect(dom.container.querySelector('dl')?.textContent).not.toContain('123')
+      expect(dom.container.querySelector('[aria-label="Tokens per day by model"]')).toBeTruthy()
+    })
+    act(() => {
+      finishMachines(poolReport('All-time pool'))
+    })
+    await waitForUI(() => {
+      expect(dom.container.querySelector('dl[aria-busy="false"]')?.textContent).toContain('123')
+      expect(dom.container.querySelector('table')?.textContent).toContain('All-time pool')
+      const oldChart = dom.container.querySelector('[aria-label="Tokens per day by model"]')
+      expect(oldChart?.closest('[aria-busy="true"]')).toBeTruthy()
+    })
+    act(() => {
+      finishChart(jsonResponse({ ...tokenChart, interval: 'month' }))
+    })
+    await waitForUI(() => {
+      expect(dom.container.querySelector('[aria-label="Tokens per month by model"]')).toBeTruthy()
+    })
+  } finally {
+    act(() => {
+      updateUsageViewState({ range: defaultUsageRange() })
+    })
+  }
+})
+
+it('keeps loaded totals current when switching to a machine chart', async () => {
+  let finish!: (response: Response) => void
+  const chart = new Promise<Response>((resolve) => {
+    finish = resolve
+  })
+  const api = await renderUsagePage('member', undefined, undefined, undefined, () => chart)
+  await waitForUI(() => {
+    expect(dom.container.querySelector('dl[aria-busy="false"]')).toBeTruthy()
+    expect(dom.container.querySelector('[aria-label="Tokens per day by model"]')).toBeTruthy()
+  })
+  try {
+    act(() => {
+      button('Awake hours').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
+    })
+    await waitForUI(() => {
+      expect(api.requestsTo('GET', `/api/v1/orgs/${orgId}/machine-usage/timeseries`)).toHaveLength(
+        1,
+      )
+      expect(dom.container.querySelector('dl[aria-busy="false"]')).toBeTruthy()
+    })
+  } finally {
+    act(() => {
+      finish(jsonResponse({ code: 'invalid_request', error: 'chart unavailable' }, 400))
+      updateUsageViewState({ measure: 'tokens' })
+    })
+  }
 })

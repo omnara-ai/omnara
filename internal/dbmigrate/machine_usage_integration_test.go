@@ -214,6 +214,7 @@ func TestMachineUsageMigration(t *testing.T) {
 	}, stamps(), "capture leaves existing machines for the batched backfill")
 	require.Empty(t, queued(), "capture commits before historical sleeps are queued")
 
+	exec(`ALTER TABLE machine_usage_periods ADD COLUMN extra text`)
 	exec(`UPDATE machines SET asleep_since = NULL, wake_attempt_expires_at = NULL, updated_at = statement_timestamp()
 		WHERE org_id = $1 AND id IN ($2, $3)`, ids.OrgID, napping, earlyWake)
 	exec(`UPDATE machines SET lifecycle_state = 'deleting', lifecycle_changed_at = now(), next_reconcile_after = now(),

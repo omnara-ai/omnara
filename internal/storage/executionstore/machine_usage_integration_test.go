@@ -5,6 +5,8 @@ package executionstore_test
 import (
 	"context"
 	"fmt"
+	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
+	"github.com/omnara-ai/omnara/internal/testutil/storagefixture"
 	"github.com/stretchr/testify/require"
 )
 
@@ -245,7 +248,10 @@ func TestMachineUsageMergeSplitsPeriodsIntoHours(t *testing.T) {
 	record := func() {
 		t.Helper()
 		_, err := store.pool.Exec(ctx, `
-INSERT INTO machine_usage_periods
+INSERT INTO machine_usage_periods(
+    machine_id, period_kind, started_at, ended_at, org_id, project_id,
+    machine_pool_id, agent_id, agent_profile_id, merged_until
+)
 SELECT * FROM machine_usage_rows($1, $2, $3, $4, $5, $6, $7)
 UNION ALL
 SELECT * FROM machine_usage_rows($1, $2, $3, NULL, NULL, $8, $5)
@@ -525,6 +531,20 @@ func TestFirstMachineUsageAt(t *testing.T) {
 		first([]uuid.UUID{testProjectID}, profiles, false, until, parentHour)
 		first(nil, profiles, false, parentHour, time.Time{})
 		first(nil, profiles, true, childHour, time.Time{})
+		for _, group := range []string{"", "machine_pool", "profile"} {
+			for _, include := range []bool{false, true} {
+				series, err := store.Execution().SumMachineUsageSeries(ctx, executionstore.UsageSeriesFilter{
+					OrgID: fixture.OrgID, AllProjects: true, AgentProfileIDs: profiles,
+					IncludeProfileSubagents: include, GroupBy: group, Until: until,
+				}, []time.Time{childHour})
+				require.NoError(t, err)
+				want := time.Hour
+				if include {
+					want += until.Sub(childHour.Add(15 * time.Minute))
+				}
+				require.Equal(t, want.Milliseconds(), series.Totals.ActiveMs, "group %q, subagents %t", group, include)
+			}
+		}
 	}
 	check()
 	markMachineDeletingForTest(t, ctx, fixture)
@@ -599,7 +619,10 @@ func TestMachineUsageSeriesSumsMachinesSharingAnHour(t *testing.T) {
 	for _, asleepFrom := range []*time.Time{nil, new(hour.Add(30 * time.Minute))} {
 		machine := addUsageMachine(t, ctx, fixture, hour, &end)
 		_, err := store.pool.Exec(ctx, `
-INSERT INTO machine_usage_periods
+INSERT INTO machine_usage_periods(
+    machine_id, period_kind, started_at, ended_at, org_id, project_id,
+    machine_pool_id, agent_id, agent_profile_id, merged_until
+)
 SELECT * FROM machine_usage_rows($1, $2, $3, $4, $5, $6, $5)`,
 			fixture.OrgID, machine, fixture.PoolID, hour, end, asleepFrom)
 		require.NoError(t, err)
@@ -740,11 +763,17 @@ func TestScopedMachineUsagePlans(t *testing.T) {
 	fixture := newIdlePoolMachineFixture(t, ctx, "machine_usage_plans", idlePoolMachinePolicy{})
 	store := fixture.Store
 	profile := machineProfileForTest(t, ctx, fixture)
+	otherProfile := mustCreateConfigAndProfileBookmarkFromYAML(t, ctx, store, "other", "Other", testAgentConfigYAML())
 	root, child := fixture.AgentID, uuid.New()
 	emptyProject := seedAdditionalProjectForTest(t, ctx, store.pool, "empty-usage")
 	sparseProject := seedAdditionalProjectForTest(t, ctx, store.pool, "sparse-usage")
 	sparseConfig := mustCreateAgentConfig(t, ctx, store, sparseProject)
+	otherOrg, otherProject := uuid.New(), uuid.New()
 	_, err := store.pool.Exec(ctx, `
+INSERT INTO orgs(id, name, created_at, updated_at) VALUES ($1, 'Other org', now(), now())`, otherOrg)
+	require.NoError(t, err)
+	storagefixture.InsertProject(t, ctx, store.pool, otherOrg, otherProject, "Other project", "other-project", time.Now())
+	_, err = store.pool.Exec(ctx, `
 INSERT INTO agents(id, root_agent_id, parent_agent_id, subagent_key, org_id, project_id, state, current_config_id,
                    created_at, updated_at)
 SELECT $1, id, id, 'fork', org_id, project_id, 'active', current_config_id, now(), now() FROM agents WHERE id = $2`,
@@ -755,8 +784,10 @@ SELECT $1, id, id, 'fork', org_id, project_id, 'active', current_config_id, now(
 	defer func() { _ = tx.Rollback(ctx) }()
 	_, err = tx.Exec(ctx, `
 WITH ids AS (SELECT gen_random_uuid() AS id FROM generate_series(1, 2000)),
-other AS (INSERT INTO agents(id, root_agent_id, org_id, project_id, state, current_config_id, created_at, updated_at)
-  SELECT id, id, $1, $2, 'active', (SELECT current_config_id FROM agents WHERE id = $3), now(), now() FROM ids
+other AS (
+  INSERT INTO agents(id, root_agent_id, org_id, project_id, state, current_config_id, agent_profile_id,
+                     created_at, updated_at)
+  SELECT id, id, $1, $2, 'active', $3, $7, now(), now() FROM ids
   RETURNING id),
 hours AS (SELECT hour FROM generate_series(date_trunc('hour', now(), 'UTC') - interval '23 hours',
   date_trunc('hour', now(), 'UTC'), interval '1 hour') hour)
@@ -767,8 +798,9 @@ CROSS JOIN (SELECT id FROM other UNION ALL SELECT unnest($4::uuid[])) a(agent)
 UNION ALL
 SELECT $1, $2, $6, NULL::uuid, NULL::uuid, hour, 2000, 0 FROM hours
 UNION ALL
-SELECT $1, $2, NULL::uuid, NULL::uuid, NULL::uuid, hour, 2000000, 0 FROM hours`,
-		fixture.OrgID, testProjectID, root, []uuid.UUID{root, child}, fixture.PoolID, profile)
+SELECT $1, $2, $7, NULL::uuid, NULL::uuid, hour, 2000000, 0 FROM hours`,
+		fixture.OrgID, testProjectID, otherProfile.CurrentConfigID, []uuid.UUID{root, child},
+		fixture.PoolID, profile, otherProfile.ID)
 	require.NoError(t, err)
 	_, err = tx.Exec(ctx, `
 WITH retired AS (
@@ -778,7 +810,7 @@ WITH retired AS (
   SELECT $1, pool.id, 'pool', 'retired', pool.provider, 'deleted', now(), '{}',
          date_trunc('hour', now(), 'UTC') - interval '3 hours', date_trunc('hour', now(), 'UTC') - interval '2 hours',
          now(), now() - interval '3 hours', now()
-  FROM machine_pools pool CROSS JOIN generate_series(1, 4000)
+  FROM machine_pools pool CROSS JOIN generate_series(1, 8000)
   WHERE pool.id = $2
   RETURNING id, org_id, active_started_at, active_ended_at
 ), bound AS (
@@ -792,9 +824,9 @@ INSERT INTO machine_usage_periods(machine_id, period_kind, started_at, ended_at,
 SELECT id, 'active', active_started_at, active_ended_at, org_id, $3, $2, $4, $5, active_started_at FROM retired`,
 		fixture.OrgID, fixture.PoolID, testProjectID, root, profile)
 	require.NoError(t, err)
-	merged, err := dbsqlc.New(tx).MergeHourlyMachineUsage(ctx, dbsqlc.MergeHourlyMachineUsageParams{HourLimit: 4000})
+	merged, err := dbsqlc.New(tx).MergeHourlyMachineUsage(ctx, dbsqlc.MergeHourlyMachineUsageParams{HourLimit: 8000})
 	require.NoError(t, err)
-	require.Equal(t, int64(4000), merged)
+	require.Equal(t, int64(8000), merged)
 	_, err = tx.Exec(ctx, "ANALYZE machine_usage_periods")
 	require.NoError(t, err)
 	totals := integrationdb.GeneratedQuery(t, "../internal/dbsqlc/machine_usage.sql.go", "SumMachineUsage")
@@ -811,11 +843,10 @@ SELECT id, 'active', active_started_at, active_ended_at, org_id, $3, $2, $4, $5,
 	_, err = tx.Exec(ctx, `
 WITH bystanders AS (
   SELECT id, row_number() OVER (ORDER BY id) AS n FROM agents
-  WHERE project_id = $2 AND id <> ALL($3::uuid[]) AND parent_agent_id IS NULL AND agent_profile_id IS NULL
-  ORDER BY id LIMIT 2000
+  WHERE project_id = $2 AND agent_profile_id = $6
 ), owners AS (
-  SELECT id, n, false AS family FROM bystanders
-  UNION ALL SELECT owner, 0, true FROM unnest($3::uuid[]) owner
+  SELECT id, n, $6::uuid AS profile FROM bystanders
+  UNION ALL SELECT owner, 0, $5::uuid FROM unnest($3::uuid[]) owner
 ), machine AS (
   INSERT INTO machines(id, org_id, machine_pool_id, source_kind, display_name, provider, lifecycle_state,
                        lifecycle_changed_at, provider_resource_id, provider_options, active_started_at,
@@ -837,10 +868,19 @@ INSERT INTO machine_usage_periods(machine_id, period_kind, started_at, ended_at,
                                   agent_id, agent_profile_id, merged_until)
 SELECT machine.id, 'active', date_trunc('milliseconds', machine.active_started_at),
        date_trunc('milliseconds', machine.active_ended_at), $1, $2, $4, owners.id,
-       CASE WHEN owners.family THEN $5::uuid END, date_trunc('milliseconds', machine.active_started_at)
+       owners.profile, date_trunc('milliseconds', machine.active_started_at)
 FROM machine JOIN owners ON 'plan-' || owners.id = machine.provider_resource_id
 WHERE machine.lifecycle_state = 'deleting'`,
-		fixture.OrgID, testProjectID, []uuid.UUID{root, child}, fixture.PoolID, profile)
+		fixture.OrgID, testProjectID, []uuid.UUID{root, child}, fixture.PoolID, profile, otherProfile.ID)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `
+INSERT INTO hourly_machine_usage(org_id, project_id, hour, active_ms, asleep_ms)
+SELECT $1::uuid, $2::uuid, date_trunc('hour', now(), 'UTC') - n * interval '1 hour', 1000, 0
+FROM generate_series(97, 2000) n
+UNION ALL
+SELECT $3, $4, date_trunc('hour', now(), 'UTC') - n * interval '1 hour', 1000, 0
+FROM generate_series(0, 2000) n`,
+		fixture.OrgID, sparseProject, otherOrg, otherProject)
 	require.NoError(t, err)
 	_, err = tx.Exec(ctx, `ANALYZE agents, hourly_machine_usage, machine_usage_periods, machines,
 agent_machine_bindings, machine_pools, projects, agent_profiles`)
@@ -869,19 +909,25 @@ SELECT (SELECT count(*) FROM machines WHERE org_id = $1),
 				require.LessOrEqual(t, node.JoinRemoved*node.Loops, float64(100*(want+queued+machines)),
 					"chart joins should not compare every bucket with every agent: %s", raw)
 			}
+			rows := int(math.Round(node.Rows * node.Loops))
+			minFiltered := max(0, int(math.Ceil((node.Removed-0.5)*node.Loops)))
 			switch node.Relation {
 			case "hourly_machine_usage":
-				scans += int(node.Loops)
+				if node.Parallel {
+					scans++
+				} else {
+					scans += int(node.Loops)
+				}
 				require.Zero(t, node.Removed, "%s %s", name, raw)
-				read += int(node.Rows * node.Loops)
+				read += rows
 			case "machine_usage_periods":
-				examined += int((node.Rows + node.Removed) * node.Loops)
+				examined += rows + minFiltered
 			case "machines":
-				visited += int((node.Rows + node.Removed) * node.Loops)
+				visited += rows + minFiltered
 			case "agent_machine_bindings":
-				bindings += int((node.Rows + node.Removed) * node.Loops)
+				bindings += rows + minFiltered
 			case "agents":
-				agentRows += int((node.Rows + node.Removed) * node.Loops)
+				agentRows += rows + minFiltered
 			case "machine_pools", "agent_profiles":
 				if name == "SumMachineUsageByBucket" || name == "SumMachineUsageByProfileBucket" {
 					require.Equal(t, float64(1), node.Loops, "%s looks up %s once: %s", name, node.Relation, raw)
@@ -905,8 +951,9 @@ SELECT (SELECT count(*) FROM machines WHERE org_id = $1),
 	for _, mode := range modes {
 		_, err = tx.Exec(ctx, "SET LOCAL plan_cache_mode="+mode)
 		require.NoError(t, err)
-		plan("SumMachineUsage", fmt.Sprintf("%s,true,NULL,NULL,%s,ARRAY['%s']::uuid[],true,NULL,NULL",
+		poolFamilyReads := plan("SumMachineUsage", fmt.Sprintf("%s,true,NULL,NULL,%s,ARRAY['%s']::uuid[],true,NULL,NULL",
 			org, projects, profile), 2*24, 2, familyMachines, 1)
+		require.LessOrEqual(t, poolFamilyReads, 3, "%s: pool reports should only visit the family", mode)
 		poolRootReads := plan("SumMachineUsage", fmt.Sprintf("%s,true,NULL,NULL,%s,ARRAY['%s']::uuid[],false,NULL,NULL",
 			org, projects, profile), 24, 1, familyMachines, 1)
 		require.LessOrEqual(t, poolRootReads, 1, "%s: root-only pool reports should skip the member join", mode)
@@ -927,17 +974,29 @@ SELECT (SELECT count(*) FROM machines WHERE org_id = $1),
 				"%s,%s,%s,%s,NULL,false,ARRAY[%s,date_trunc('hour', now(), 'UTC')],true",
 				org, lastHours, until, scope, lastHours), 2*2002, queuedMachines, orgMachines, 1)
 			require.Zero(t, poolReads, "%s: unfiltered pool charts should skip agents", mode)
+			plan("SumMachineUsageByProfileBucket", fmt.Sprintf("%s,%s,%s,%s,NULL,false,ARRAY[%s]",
+				org, lastHours, until, scope, lastHours), 4, queuedMachines, orgMachines, 1)
+			plan("SumMachineUsageByBucket", fmt.Sprintf("%s,%s,%s,%s,NULL,false,ARRAY[%s],false",
+				org, lastHours, until, scope, lastHours), 4, queuedMachines, orgMachines, 1)
+			for _, subagents := range []bool{false, true} {
+				agents := 1
+				if subagents {
+					agents = 2
+				}
+				args := fmt.Sprintf("%s,%s,%s,%s,ARRAY['%s']::uuid[],%t,ARRAY[%s]",
+					org, lastDay, until, scope, profile, subagents, lastDay)
+				profileReads := plan("SumMachineUsageByProfileBucket", args, 24, agents, familyMachines, 1)
+				require.LessOrEqual(t, profileReads, 3, "%s: profile chart should only visit the family", mode)
+				poolReads := plan("SumMachineUsageByBucket", args+",true", agents*24, agents, familyMachines, 1)
+				require.LessOrEqual(t, poolReads, 3, "%s: pool chart should only visit the family", mode)
+				chartReads := plan("SumMachineUsageByBucket", args+",false", 24, agents, familyMachines, 1)
+				require.LessOrEqual(t, chartReads, 3, "%s: ungrouped charts should only visit the family", mode)
+				reportReads := plan("SumMachineUsage", fmt.Sprintf(
+					"%s,false,%s,%s,%s,ARRAY['%s']::uuid[],%t,NULL,NULL",
+					org, lastDay, until, scope, profile, subagents), 24, agents, familyMachines, 1)
+				require.LessOrEqual(t, reportReads, 3, "%s: ungrouped reports should only visit the family", mode)
+			}
 		}
-		profileReads := plan("SumMachineUsageByProfileBucket", fmt.Sprintf(
-			"%s,%s,%s,%s,ARRAY['%s']::uuid[],true,ARRAY[%s]",
-			org, lastDay, until, projects, profile, lastDay), 24, 2, familyMachines, 1)
-		require.LessOrEqual(t, profileReads, 3, "%s: one root lookup and two family member lookups", mode)
-		plan("SumMachineUsageByProfileBucket", fmt.Sprintf(
-			"%s,%s,%s,%s,ARRAY['%s']::uuid[],false,ARRAY[%s]",
-			org, lastDay, until, projects, profile, lastDay), 24, 1, familyMachines, 1)
-		plan("SumMachineUsage", fmt.Sprintf(
-			"%s,false,%s,%s,%s,ARRAY['%s']::uuid[],true,NULL,NULL",
-			org, lastDay, until, projects, profile), 2*24, 2, familyMachines, 2)
 		emptyReads := plan("SumMachineUsageByProfileBucket", fmt.Sprintf(
 			"%s,%s,%s,%s,ARRAY['%s']::uuid[],true,ARRAY[%s]",
 			org, lastDay, until, projects, uuid.New(), lastDay), 0, 0, 0, 1)
@@ -997,9 +1056,7 @@ FROM generate_series(25, 96) n`,
 						require.Zero(t, node.Rows+node.Removed, "%s enumerated unrelated agents: %s", mode, raw)
 					}
 				case "machine_usage_periods", "machines", "agent_machine_bindings":
-					if mode == "force_custom_plan" || name == "SumMachineUsageByProfileBucket" {
-						require.Zero(t, node.Rows+node.Removed, "%s read unrelated %s: %s", name, node.Relation, raw)
-					}
+					require.Zero(t, node.Rows+node.Removed, "%s read unrelated %s: %s", name, node.Relation, raw)
 				}
 			})
 			require.Equal(t, want, rows, "%s %s hourly rows: %s", mode, name, raw)
@@ -1025,6 +1082,41 @@ FROM generate_series(25, 96) n`,
 		checkProjectPlan("SumMachineUsageByProfileBucket", tc.want, fixture.OrgID, since, end, tc.ids, nil, false,
 			[]time.Time{since})
 		checkProjectPlan("FirstMachineUsageAt", tc.want, fixture.OrgID, end, tc.ids, nil, false)
+	}
+
+	profileIDs := []string{profile.String()}
+	for i := range 10 {
+		projectID := seedAdditionalProjectForTest(t, ctx, store.pool, fmt.Sprintf("profile-usage-%d", i))
+		configID := mustCreateAgentConfig(t, ctx, store, projectID)
+		p, err := store.Execution().CreateAgentProfile(ctx, executionstore.CreateAgentProfileInput{
+			ProjectID: projectID, Name: "Profile", CurrentConfigID: configID,
+		})
+		require.NoError(t, err)
+		profileIDs = append(profileIDs, p.ID.String())
+		_, err = tx.Exec(ctx, `
+WITH owner AS (
+  INSERT INTO agents(id, root_agent_id, org_id, project_id, state, current_config_id, agent_profile_id,
+                     created_at, updated_at)
+  VALUES ($1, $1, $2, $3, 'active', $4, $5, now(), now())
+  RETURNING org_id, project_id, agent_profile_id, id
+)
+INSERT INTO hourly_machine_usage(org_id, project_id, agent_profile_id, agent_id, machine_pool_id, hour,
+                                 active_ms, asleep_ms)
+SELECT org_id, project_id, scope.profile, scope.agent, scope.pool,
+       date_trunc('hour', now(), 'UTC') - n * interval '1 hour', 1000, 0
+FROM owner CROSS JOIN generate_series(0, 23) n
+CROSS JOIN LATERAL (VALUES (NULL::uuid, id, $6::uuid), (agent_profile_id, NULL, NULL)) scope(profile, agent, pool)`,
+			uuid.New(), fixture.OrgID, projectID, configID, p.ID, fixture.PoolID)
+		require.NoError(t, err)
+	}
+	_, err = tx.Exec(ctx, "ANALYZE agents, hourly_machine_usage, projects, agent_profiles")
+	require.NoError(t, err)
+	for _, mode := range modes {
+		_, err = tx.Exec(ctx, "SET LOCAL plan_cache_mode="+mode)
+		require.NoError(t, err)
+		plan("SumMachineUsageByProfileBucket", fmt.Sprintf(
+			"%s,%s,%s,NULL,'{%s}'::uuid[],false,ARRAY[%s]", org, lastDay, until, strings.Join(profileIDs, ","), lastDay),
+			24*len(profileIDs), 1, familyMachines, len(profileIDs))
 	}
 }
 
@@ -1056,7 +1148,10 @@ SELECT m.org_id, owners.project_id, owners.id, m.id, 'pool', now(), now()
 FROM machines_created m JOIN owners ON owners.id=m.provider_resource_id::uuid`, count, f.AgentID, f.PoolID)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `
-INSERT INTO machine_usage_periods
+INSERT INTO machine_usage_periods(
+    machine_id, period_kind, started_at, ended_at, org_id, project_id,
+    machine_pool_id, agent_id, agent_profile_id, merged_until
+)
 SELECT u.* FROM machines m CROSS JOIN LATERAL machine_usage_rows(
   m.org_id, m.id, m.machine_pool_id, NULL, NULL,
   date_trunc('hour',now(),'UTC') - interval '30 minutes', date_trunc('hour',now(),'UTC')

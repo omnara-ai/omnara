@@ -45,7 +45,6 @@ export function UsageOverview({
     metric: 'sum_tokens',
   })
   const machine = useOrgMachineUsage(orgId, { ...usageWindow, includeProjectIDs: projectIDs })
-  const pendingEmpty = model.data?.totals.model_calls === 0 && machine.isPending
   // Drawn in a panel lit by the page's backdrop, under a quiet label.
   return (
     <section className="flex flex-col gap-3">
@@ -70,7 +69,7 @@ export function UsageOverview({
               stats={
                 model.isError && !model.data
                   ? []
-                  : overviewStats(pendingEmpty ? undefined : model.data)
+                  : overviewStats(model.isPlaceholderData ? undefined : model.data)
               }
               machines={machine.data?.totals}
               machineLoading={machine.isPending}

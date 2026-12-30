@@ -65,7 +65,8 @@ WITH scoped AS (
     SELECT usage.machine_pool_id, usage.active_ms, usage.asleep_ms
     FROM machine_usage_for_series(
         sqlc.arg(org_id)::uuid, sqlc.narg(since)::timestamptz, sqlc.narg(until)::timestamptz,
-        sqlc.narg(project_ids)::uuid[], sqlc.narg(agent_profile_ids)::uuid[], sqlc.arg(include_profile_subagents)::boolean
+        sqlc.narg(project_ids)::uuid[], sqlc.narg(agent_profile_ids)::uuid[], sqlc.arg(include_profile_subagents)::boolean,
+        sqlc.arg(by_pool)::boolean
     ) usage
     WHERE (sqlc.narg(exclude_project_ids)::uuid[] IS NULL OR usage.project_id <> ALL(sqlc.narg(exclude_project_ids)::uuid[]))
       AND sqlc.narg(agent_ids)::uuid[] IS NULL
@@ -151,7 +152,8 @@ FROM (
     SELECT CASE WHEN sqlc.arg(include_profile_subagents)::boolean OR EXISTS (
         SELECT 1 FROM hourly_machine_usage h
         WHERE h.org_id = sqlc.arg(org_id)::uuid AND h.project_id = profile.project_id
-          AND h.agent_profile_id IS NULL AND h.agent_id = ANY(roots.ids) AND h.hour = first_profile.hour
+          AND h.agent_profile_id IS NULL AND h.agent_id = ANY(roots.ids)
+          AND h.hour >= first_profile.hour AND h.hour < first_profile.hour + interval '1 hour'
     ) THEN first_profile.hour ELSE (
         SELECT min(first_root.hour)
         FROM unnest(roots.ids) AS root(id)
@@ -175,6 +177,8 @@ FROM (
         WHERE NOT sqlc.arg(include_profile_subagents)::boolean
           AND root.org_id = sqlc.arg(org_id)::uuid AND root.project_id = profile.project_id
           AND root.parent_agent_id IS NULL AND root.agent_profile_id = profile.id
+          AND root.agent_profile_id BETWEEN (array_sort(sqlc.narg(agent_profile_ids)::uuid[]))[1]
+              AND (array_sort(sqlc.narg(agent_profile_ids)::uuid[], true, false))[1]
     ) roots
     WHERE profile.id = ANY(sqlc.narg(agent_profile_ids)::uuid[])
       AND (sqlc.narg(project_ids)::uuid[] IS NULL OR profile.project_id = ANY(sqlc.narg(project_ids)::uuid[]))
@@ -183,7 +187,7 @@ FROM (
     FROM machine_usage_for_series(
         sqlc.arg(org_id)::uuid, NULL::timestamptz, sqlc.arg(until)::timestamptz,
         sqlc.narg(project_ids)::uuid[], sqlc.narg(agent_profile_ids)::uuid[], sqlc.arg(include_profile_subagents)::boolean,
-        p_include_hourly => false
+        p_by_pool => false, p_include_hourly => false
     ) usage
     ORDER BY started_at
     LIMIT 1

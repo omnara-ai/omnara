@@ -32,6 +32,7 @@ export function OrganizationUsagePage() {
           />
         </div>
         <UsageReportView
+          key={activeOrg.id}
           machineQuery={machines}
           query={query}
           chart={

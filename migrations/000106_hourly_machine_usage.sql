@@ -29,3 +29,6 @@ CREATE INDEX hourly_machine_usage_project_hour_idx
 
 CREATE INDEX hourly_machine_usage_profile_hour_idx
     ON hourly_machine_usage(org_id, project_id, hour) WHERE machine_pool_id IS NULL;
+
+CREATE INDEX hourly_machine_usage_org_profile_hour_idx
+    ON hourly_machine_usage(org_id, hour) WHERE machine_pool_id IS NULL;

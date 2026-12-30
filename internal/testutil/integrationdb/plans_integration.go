@@ -90,6 +90,7 @@ type PlanNode struct {
 	Relation    string     `json:"Relation Name"`
 	Index       string     `json:"Index Name"`
 	Type        string     `json:"Node Type"`
+	Parallel    bool       `json:"Parallel Aware"`
 	PlanRows    float64    `json:"Plan Rows"`
 	Rows        float64    `json:"Actual Rows"`
 	Removed     float64    `json:"Rows Removed by Filter"`

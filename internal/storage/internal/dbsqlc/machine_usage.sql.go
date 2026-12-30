@@ -52,7 +52,8 @@ FROM (
     SELECT CASE WHEN $5::boolean OR EXISTS (
         SELECT 1 FROM hourly_machine_usage h
         WHERE h.org_id = $1::uuid AND h.project_id = profile.project_id
-          AND h.agent_profile_id IS NULL AND h.agent_id = ANY(roots.ids) AND h.hour = first_profile.hour
+          AND h.agent_profile_id IS NULL AND h.agent_id = ANY(roots.ids)
+          AND h.hour >= first_profile.hour AND h.hour < first_profile.hour + interval '1 hour'
     ) THEN first_profile.hour ELSE (
         SELECT min(first_root.hour)
         FROM unnest(roots.ids) AS root(id)
@@ -76,6 +77,8 @@ FROM (
         WHERE NOT $5::boolean
           AND root.org_id = $1::uuid AND root.project_id = profile.project_id
           AND root.parent_agent_id IS NULL AND root.agent_profile_id = profile.id
+          AND root.agent_profile_id BETWEEN (array_sort($4::uuid[]))[1]
+              AND (array_sort($4::uuid[], true, false))[1]
     ) roots
     WHERE profile.id = ANY($4::uuid[])
       AND ($3::uuid[] IS NULL OR profile.project_id = ANY($3::uuid[]))
@@ -84,7 +87,7 @@ FROM (
     FROM machine_usage_for_series(
         $1::uuid, NULL::timestamptz, $2::timestamptz,
         $3::uuid[], $4::uuid[], $5::boolean,
-        p_include_hourly => false
+        p_by_pool => false, p_include_hourly => false
     ) usage
     ORDER BY started_at
     LIMIT 1
@@ -187,7 +190,8 @@ WITH scoped AS (
     SELECT usage.machine_pool_id, usage.active_ms, usage.asleep_ms
     FROM machine_usage_for_series(
         $1::uuid, $3::timestamptz, $4::timestamptz,
-        $5::uuid[], $6::uuid[], $7::boolean
+        $5::uuid[], $6::uuid[], $7::boolean,
+        $2::boolean
     ) usage
     WHERE ($8::uuid[] IS NULL OR usage.project_id <> ALL($8::uuid[]))
       AND $9::uuid[] IS NULL

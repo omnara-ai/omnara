@@ -212,7 +212,16 @@ function chartQuery(filters: ChartFilters) {
 }
 
 function chartScope(key: { query?: object }) {
-  return hashKey([{ ...key, query: { ...key.query, metric: undefined, group_by: undefined } }])
+  const query = {
+    ...key.query,
+    metric: undefined,
+    group_by: undefined,
+    since: undefined,
+    until: undefined,
+    interval: undefined,
+    include_subagents: undefined,
+  }
+  return hashKey([{ ...key, query }])
 }
 
 export function useUsageTimeseries(orgID: string, filters: UsageTimeseriesFilters = {}) {

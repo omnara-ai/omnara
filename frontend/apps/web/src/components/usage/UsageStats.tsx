@@ -20,11 +20,13 @@ export function UsageStats({
   stats: modelStats,
   machines,
   machineLoading,
+  stale = false,
   plain = false,
 }: {
   stats: UsageStat[]
   machines?: MachineUsageTotals
   machineLoading: boolean
+  stale?: boolean
   plain?: boolean
 }) {
   const stats: UsageStat[] = [
@@ -39,9 +41,10 @@ export function UsageStats({
   if (stats.length === 0) return null
   return (
     <dl
-      aria-busy={stats.some((stat) => stat.value === null)}
+      aria-busy={stale || stats.some((stat) => stat.value === null)}
       className={cn(
         'grid grid-cols-2',
+        stale && 'opacity-50',
         stats.length > 4 ? 'sm:grid-cols-3' : 'sm:grid-cols-4',
         plain
           ? 'border-foreground/[0.06] gap-x-6 gap-y-4 border-t pt-5'

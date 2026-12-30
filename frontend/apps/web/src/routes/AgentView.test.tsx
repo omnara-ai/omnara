@@ -31,7 +31,7 @@ import {
   writeAgentViewMode,
 } from '@/lib/agent-view-mode'
 import { AgentView } from '@/routes/AgentView'
-import { fakeApi, jsonResponse, type RecordedRequest } from '@/test/fake-api'
+import { fakeApi, type FakeRoute, jsonResponse, type RecordedRequest } from '@/test/fake-api'
 import { currentUser, currentUserOrg, fakeId } from '@/test/fixtures'
 import { setupTestRoot } from '@/test/react-act'
 import { waitForUI } from '@/test/secret-editor'
@@ -121,7 +121,11 @@ const idleActivity: AgentActivity = {
   working_subagents: { count: 0, agent_ids: [] },
 }
 
-function buildApi(agents: Map<string, Agent>, usage: UsageReport = emptyUsage) {
+function buildApi(
+  agents: Map<string, Agent>,
+  usage: UsageReport = emptyUsage,
+  machineUsage?: FakeRoute['respond'],
+) {
   const emptyEvents = jsonResponse({
     data: [],
     has_more: false,
@@ -251,7 +255,8 @@ function buildApi(agents: Map<string, Agent>, usage: UsageReport = emptyUsage) {
       {
         method: 'GET',
         path: `/api/v1/orgs/${orgId}/projects/${projectId}/agents/${agentId}/machine-usage`,
-        respond: () => jsonResponse({ totals: { awake_ms: 3600000, asleep_ms: 0 } }),
+        respond:
+          machineUsage ?? (() => jsonResponse({ totals: { awake_ms: 3600000, asleep_ms: 0 } })),
       },
       {
         method: 'GET',
@@ -265,14 +270,14 @@ function buildApi(agents: Map<string, Agent>, usage: UsageReport = emptyUsage) {
 function mountAgentView(
   initialEntry: string,
   extraAgents: Agent[] = [],
-  options: { staleTime?: number; usage?: UsageReport } = {},
+  options: { staleTime?: number; usage?: UsageReport; machineUsage?: FakeRoute['respond'] } = {},
 ) {
   const agents = new Map<string, Agent>([
     [parentId, parentAgent],
     [childId, childAgent],
     ...extraAgents.map((agent): [string, Agent] => [agent.id, agent]),
   ])
-  const api = buildApi(agents, options.usage)
+  const api = buildApi(agents, options.usage, options.machineUsage)
   const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', fetch: api.fetch })
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: options.staleTime ?? 0 } },
@@ -605,7 +610,12 @@ it('revalidates a cached active agent when its parent list reports it archived a
 
 it('loads machine totals only when expanded if the agent has model calls', async () => {
   const path = `/projects/${projectId}/agents/${parentId}`
+  let finish!: (response: Response) => void
+  const pending = new Promise<Response>((resolve) => {
+    finish = resolve
+  })
   const { api } = mountAgentView(path, [], {
+    machineUsage: () => pending,
     usage: { ...emptyUsage, totals: { ...emptyUsage.totals, model_calls: 1 } },
   })
   const machinesPath = `/api/v1/orgs/${orgId}${path}/machine-usage`
@@ -616,6 +626,12 @@ it('loads machine totals only when expanded if the agent has model calls', async
   })
   expect(api.requestsTo('GET', machinesPath)).toHaveLength(0)
   act(() => details()?.click())
+  await waitForUI(() => {
+    expect(dom.container.textContent).toContain('Loading machine time…')
+  })
+  act(() => {
+    finish(jsonResponse({ totals: { awake_ms: 3600000, asleep_ms: 0 } }))
+  })
   await waitForUI(() => {
     expect(dom.container.textContent).toContain('Machines awake')
   })
@@ -628,5 +644,38 @@ it('shows machine time in the collapsed sidebar when there are no model calls', 
   mountAgentView(`/projects/${projectId}/agents/${parentId}`)
   await waitForUI(() => {
     expect(dom.container.textContent).toContain('1 hr awake')
+  })
+})
+
+it('keeps agent usage visible during a subagent toggle and clears it on failure', async () => {
+  let finish!: (response: Response) => void
+  const next = new Promise<Response>((resolve) => {
+    finish = resolve
+  })
+  mountAgentView(`/projects/${projectId}/agents/${parentId}`, [], {
+    machineUsage: ({ url }) =>
+      url.searchParams.get('include_subagents') === 'true'
+        ? jsonResponse({ totals: { awake_ms: 3600000, asleep_ms: 0 } })
+        : next,
+  })
+  const details = () => dom.container.querySelector('button[aria-label="Show usage details"]')
+  await waitForUI(() => {
+    expect(details()?.textContent).toContain('1 hr awake')
+  })
+  act(() => {
+    dom.container
+      .querySelector<HTMLButtonElement>('button[aria-label="Exclude subagents"]')
+      ?.click()
+  })
+  await waitForUI(() => {
+    expect(details()?.closest('[aria-busy="true"]')).toBeTruthy()
+    expect(details()?.textContent).toContain('1 hr awake')
+  })
+  act(() => {
+    finish(jsonResponse({ code: 'invalid_request', error: 'machine usage unavailable' }, 400))
+  })
+  await waitForUI(() => {
+    expect(dom.container.querySelector('[role="alert"]')).toBeTruthy()
+    expect(details()).toBeNull()
   })
 })

@@ -21,6 +21,7 @@ import { CostInfo } from '@/components/usage/CostInfo'
 import { duplicateUsageNames, poolIdSuffix } from '@/components/usage/usage-chart-data'
 import { UsageCost } from '@/components/usage/UsageCost'
 import { UsageError, type UsageStat, UsageStats } from '@/components/usage/UsageStats'
+import { useUsageSnapshot } from '@/components/usage/use-usage-snapshot'
 import { formatCount, formatDurationMs } from '@/lib/format'
 
 export function UsageReportView({
@@ -41,17 +42,10 @@ export function UsageReportView({
   chart?: ReactNode
   budget?: ReactNode
 }) {
-  const report = query.data
-  const machines = machineQuery.data
-  const pendingEmpty = report?.totals.model_calls === 0 && machineQuery.isPending
-  const pools = machines?.by_machine_pool ?? []
-  const models = report?.by_model ?? []
-  if (
-    query.isSuccess &&
-    machineQuery.isSuccess &&
-    query.data.totals.model_calls === 0 &&
-    pools.length === 0
-  ) {
+  const { report, machines, stale, empty } = useUsageSnapshot(query, machineQuery)
+  const machineLoading = machineQuery.isPending && !stale
+  const pendingEmpty = report?.totals.model_calls === 0 && machineLoading
+  if (empty) {
     return (
       <div className="flex flex-col gap-6">
         <Empty className="rounded-xl border">
@@ -70,15 +64,33 @@ export function UsageReportView({
       <UsageError source="model" error={query.error} />
       <UsageError source="machine" error={machineQuery.error} />
       <UsageStats
+        stale={stale}
         stats={
           query.isError && !report
             ? []
             : usageSummaryStats(pendingEmpty ? undefined : report?.totals)
         }
         machines={machines?.totals}
-        machineLoading={machineQuery.isPending}
+        machineLoading={machineLoading}
       />
       {budget}
+      <UsageTables models={report?.by_model} pools={machines?.by_machine_pool} stale={stale} />
+    </div>
+  )
+}
+
+function UsageTables({
+  models = [],
+  pools = [],
+  stale,
+}: {
+  models?: ModelUsageTotals[]
+  pools?: MachinePoolUsageTotals[]
+  stale: boolean
+}) {
+  if (!models.length && !pools.length) return null
+  return (
+    <div aria-busy={stale} className="flex flex-col gap-6 aria-busy:opacity-50">
       {models.length > 0 && <UsageByModelTable rows={models} />}
       {pools.length > 0 && <UsageByMachinePoolTable rows={pools} />}
     </div>

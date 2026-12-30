@@ -80,10 +80,14 @@ export function usageMeasureValue(
   return totals.tokens.input_tokens_total + totals.tokens.output_tokens_total
 }
 
+export function hasMachineUsage(machines: MachineUsageTotals) {
+  return machines.awake_ms > 0 || machines.asleep_ms > 0
+}
+
 export function machineUsageStats(
   machines: MachineUsageTotals | undefined,
 ): { label: string; value: string }[] {
-  if (!machines || machines.awake_ms + machines.asleep_ms === 0) return []
+  if (!machines || !hasMachineUsage(machines)) return []
   return [
     { label: 'Machines awake', value: formatDurationMs(machines.awake_ms) },
     { label: 'Machines asleep', value: formatDurationMs(machines.asleep_ms) },

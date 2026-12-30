@@ -128,7 +128,10 @@ CREATE FUNCTION machine_usage_rows(
     p_org_id uuid, p_machine_id uuid, p_machine_pool_id uuid, p_active_started_at timestamptz,
     p_active_ended_at timestamptz, p_asleep_started_at timestamptz, p_asleep_ended_at timestamptz
 )
-RETURNS SETOF machine_usage_periods
+RETURNS TABLE (
+    machine_id uuid, period_kind text, started_at timestamptz, ended_at timestamptz, org_id uuid, project_id uuid,
+    machine_pool_id uuid, agent_id uuid, agent_profile_id uuid, merged_until timestamptz
+)
 LANGUAGE sql STABLE PARALLEL SAFE
 AS $$
     SELECT p_machine_id, span.period_kind, span.started_at, span.ended_at, p_org_id, owner.project_id,
@@ -167,12 +170,17 @@ CREATE TRIGGER machines_stamp_active_period
 -- +goose StatementBegin
 CREATE FUNCTION machines_queue_usage() RETURNS trigger AS $$
 BEGIN
-    INSERT INTO machine_usage_periods
-    SELECT * FROM machine_usage_rows(
+    INSERT INTO machine_usage_periods(
+        machine_id, period_kind, started_at, ended_at, org_id, project_id,
+        machine_pool_id, agent_id, agent_profile_id, merged_until
+    )
+    SELECT usage.machine_id, usage.period_kind, usage.started_at, usage.ended_at, usage.org_id, usage.project_id,
+           usage.machine_pool_id, usage.agent_id, usage.agent_profile_id, usage.merged_until
+    FROM machine_usage_rows(
         NEW.org_id, NEW.id, NEW.machine_pool_id,
         NEW.active_started_at, NEW.active_ended_at,
         OLD.asleep_since, coalesce(NEW.active_ended_at, statement_timestamp())
-    );
+    ) usage;
     RETURN NULL;
 END;
 $$ LANGUAGE plpgsql;
@@ -248,40 +256,98 @@ $$;
 -- +goose StatementEnd
 
 -- +goose StatementBegin
-CREATE FUNCTION machine_usage_for_series(
-    p_org_id uuid, p_since timestamptz, p_until timestamptz, p_projects uuid[], p_profiles uuid[],
-    p_subagents boolean, p_include_hourly boolean DEFAULT true
+CREATE FUNCTION machine_usage_profiles(p_org_id uuid, p_projects uuid[], p_profiles uuid[])
+RETURNS TABLE (project_id uuid, id uuid)
+LANGUAGE sql STABLE PARALLEL SAFE
+AS $$
+    SELECT profile.project_id, profile.id
+    FROM agent_profiles profile JOIN projects project ON project.id = profile.project_id
+    WHERE project.org_id = p_org_id AND profile.id = ANY(p_profiles)
+      AND (p_projects IS NULL OR profile.project_id = ANY(p_projects))
+$$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+CREATE FUNCTION machine_usage_profile_hours(
+    p_org_id uuid, p_since timestamptz, p_until timestamptz, p_projects uuid[], p_profiles uuid[]
 )
 RETURNS SETOF machine_usage_spans
 LANGUAGE sql STABLE PARALLEL SAFE
 AS $$
-    WITH roots AS NOT MATERIALIZED (
-        SELECT root.project_id, root.id FROM agents root
-        WHERE root.org_id = p_org_id AND root.parent_agent_id IS NULL
-          AND root.agent_profile_id = ANY(p_profiles)
-          AND (p_projects IS NULL OR root.project_id = ANY(p_projects))
-    ), candidates AS NOT MATERIALIZED (
+    WITH summaries AS NOT MATERIALIZED (
+        SELECT h.org_id, h.project_id, h.agent_profile_id, h.agent_id, h.machine_pool_id,
+               h.hour AS started_at, h.hour + interval '1 hour' AS ended_at, h.active_ms, h.asleep_ms
+        FROM hourly_machine_usage h
+        WHERE h.org_id = p_org_id AND h.agent_id IS NULL
+          AND h.hour >= coalesce(p_since, '-infinity') AND h.hour < coalesce(p_until, 'infinity')
+    )
+    SELECT s.* FROM summaries s
+    WHERE p_profiles IS NULL AND p_projects IS NULL AND s.machine_pool_id IS NULL
+    UNION ALL
+    SELECT usage.* FROM (SELECT DISTINCT unnest(p_projects) AS id) project
+    CROSS JOIN LATERAL (
+        SELECT s.* FROM summaries s
+        WHERE s.project_id = project.id AND s.machine_pool_id IS NULL
+        ORDER BY s.started_at
+    ) usage
+    WHERE p_profiles IS NULL AND p_projects IS NOT NULL
+    UNION ALL
+    SELECT usage.* FROM machine_usage_profiles(p_org_id, p_projects, p_profiles) profile
+    CROSS JOIN LATERAL (
+        SELECT s.* FROM summaries s
+        WHERE s.project_id = profile.project_id AND s.agent_profile_id = profile.id
+        ORDER BY s.started_at
+    ) usage
+    WHERE p_profiles IS NOT NULL
+$$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+CREATE FUNCTION machine_usage_for_series(
+    p_org_id uuid, p_since timestamptz, p_until timestamptz, p_projects uuid[], p_profiles uuid[],
+    p_subagents boolean, p_by_pool boolean, p_include_hourly boolean DEFAULT true
+)
+RETURNS SETOF machine_usage_spans
+LANGUAGE sql STABLE PARALLEL SAFE
+AS $$
+    WITH candidates AS NOT MATERIALIZED (
         SELECT u.*
-        FROM machine_usage_with_pending(p_org_id, p_since, p_until, p_include_hourly) u
+        FROM machine_usage_with_pending(
+            p_org_id, p_since, p_until, p_include_hourly AND (p_by_pool OR (p_profiles IS NOT NULL AND NOT p_subagents))
+        ) u
         WHERE u.agent_profile_id IS NULL
     )
+    SELECT * FROM machine_usage_profile_hours(p_org_id, p_since, p_until, p_projects, p_profiles)
+    WHERE p_include_hourly AND NOT p_by_pool AND (p_profiles IS NULL OR p_subagents)
+    UNION ALL
     SELECT c.* FROM candidates c
     WHERE p_profiles IS NULL AND p_projects IS NULL AND c.agent_id IS NOT NULL
     UNION ALL
     SELECT c.* FROM candidates c
     WHERE p_profiles IS NULL AND p_projects IS NOT NULL
       AND c.machine_pool_id IS NOT NULL AND c.project_id = ANY(p_projects)
+      AND c.project_id BETWEEN (array_sort(p_projects))[1] AND (array_sort(p_projects, true, false))[1]
     UNION ALL
-    SELECT c.* FROM candidates c
-    WHERE p_profiles IS NOT NULL AND c.agent_id IS NOT NULL
-      AND (p_projects IS NULL OR c.project_id = ANY(p_projects))
-      AND c.agent_id = ANY(ARRAY(
-          SELECT id FROM roots WHERE NOT p_subagents
-          UNION ALL
-          SELECT member.id FROM roots root
-          JOIN agents member ON member.project_id = root.project_id AND member.root_agent_id = root.id
-          WHERE p_subagents
-      ))
+    SELECT usage.*
+    FROM (SELECT DISTINCT project_id FROM machine_usage_profiles(p_org_id, p_projects, p_profiles)) project
+    CROSS JOIN LATERAL (
+        WITH roots AS NOT MATERIALIZED (
+            SELECT root.id FROM agents root
+            WHERE root.org_id = p_org_id AND root.project_id = project.project_id AND root.parent_agent_id IS NULL
+              AND root.agent_profile_id = ANY(p_profiles)
+              AND root.agent_profile_id BETWEEN (array_sort(p_profiles))[1] AND (array_sort(p_profiles, true, false))[1]
+        )
+        SELECT c.* FROM candidates c
+        WHERE c.project_id = project.project_id AND c.agent_id IS NOT NULL
+          AND c.agent_id = ANY(ARRAY(
+              SELECT id FROM roots WHERE NOT p_subagents
+              UNION ALL
+              SELECT member.id FROM agents member
+              WHERE p_subagents AND member.project_id = project.project_id
+                AND member.root_agent_id = ANY(ARRAY(SELECT id FROM roots))
+          ))
+    ) usage
+    WHERE p_profiles IS NOT NULL
 $$;
 -- +goose StatementEnd
 
@@ -293,37 +359,44 @@ CREATE FUNCTION machine_usage_for_profile_chart(
 RETURNS SETOF machine_usage_spans
 LANGUAGE sql STABLE PARALLEL SAFE
 AS $$
-    WITH roots AS MATERIALIZED (
-        SELECT root.id, root.agent_profile_id
-        FROM agents root
-        WHERE p_profiles IS NOT NULL AND NOT p_subagents
-          AND root.org_id = p_org_id AND root.parent_agent_id IS NULL
-          AND root.agent_profile_id = ANY(p_profiles)
-          AND (p_projects IS NULL OR root.project_id = ANY(p_projects))
-    ), scoped AS NOT MATERIALIZED (
-        SELECT u.* FROM machine_usage_with_pending(p_org_id, p_since, p_until) u
+    WITH scoped AS NOT MATERIALIZED (
+        SELECT u.* FROM machine_usage_with_pending(
+            p_org_id, p_since, p_until, p_profiles IS NOT NULL AND NOT p_subagents
+        ) u
     )
+    SELECT * FROM machine_usage_profile_hours(p_org_id, p_since, p_until, p_projects, p_profiles)
+    WHERE p_profiles IS NULL OR p_subagents
+    UNION ALL
     SELECT u.* FROM scoped u
     WHERE p_profiles IS NULL AND p_projects IS NULL AND u.machine_pool_id IS NULL
     UNION ALL
     SELECT u.* FROM scoped u
     WHERE p_profiles IS NULL AND p_projects IS NOT NULL AND u.machine_pool_id IS NULL
       AND u.project_id = ANY(p_projects)
-      AND u.project_id BETWEEN
-          (SELECT id FROM unnest(p_projects) AS project(id) ORDER BY id LIMIT 1)
-          AND (SELECT id FROM unnest(p_projects) AS project(id) ORDER BY id DESC NULLS LAST LIMIT 1)
+      AND u.project_id BETWEEN (array_sort(p_projects))[1] AND (array_sort(p_projects, true, false))[1]
     UNION ALL
-    SELECT u.* FROM scoped u
-    WHERE p_profiles IS NOT NULL AND p_subagents AND u.agent_id IS NULL AND u.agent_profile_id IS NOT NULL
-      AND u.agent_profile_id = ANY(p_profiles)
-      AND (p_projects IS NULL OR u.project_id = ANY(p_projects))
-    UNION ALL
-    SELECT u.org_id, u.project_id, r.agent_profile_id, u.agent_id, u.machine_pool_id,
+    SELECT u.org_id, u.project_id, profile.id, u.agent_id, u.machine_pool_id,
            u.started_at, u.ended_at, u.active_ms, u.asleep_ms
-    FROM scoped u JOIN roots r ON r.id = u.agent_id
-    WHERE p_profiles IS NOT NULL AND NOT p_subagents AND u.agent_id IS NOT NULL AND u.agent_profile_id IS NULL
-      AND (p_projects IS NULL OR u.project_id = ANY(p_projects))
-      AND u.agent_id = ANY(ARRAY(SELECT id FROM roots))
+    FROM machine_usage_profiles(p_org_id, p_projects, p_profiles) profile
+    CROSS JOIN LATERAL (
+        WITH roots AS (
+            SELECT root.id FROM agents root
+            WHERE root.org_id = p_org_id AND root.project_id = profile.project_id
+              AND root.parent_agent_id IS NULL AND root.agent_profile_id = profile.id
+              AND root.agent_profile_id BETWEEN (array_sort(p_profiles))[1] AND (array_sort(p_profiles, true, false))[1]
+        )
+        SELECT s.* FROM scoped s
+        WHERE p_subagents AND s.agent_id IS NULL AND s.agent_profile_id IS NOT NULL
+          AND s.project_id = CASE WHEN cardinality(p_projects) = 1 THEN p_projects[1] ELSE profile.project_id END
+          AND s.agent_profile_id = CASE WHEN cardinality(p_profiles) = 1 THEN p_profiles[1] ELSE profile.id END
+          AND s.agent_profile_id BETWEEN (array_sort(p_profiles))[1] AND (array_sort(p_profiles, true, false))[1]
+        UNION ALL
+        SELECT s.* FROM scoped s
+        WHERE NOT p_subagents AND s.agent_id IS NOT NULL AND s.agent_profile_id IS NULL
+          AND s.project_id = CASE WHEN cardinality(p_projects) = 1 THEN p_projects[1] ELSE profile.project_id END
+          AND s.agent_id = ANY(ARRAY(SELECT id FROM roots))
+    ) u
+    WHERE p_profiles IS NOT NULL
 $$;
 -- +goose StatementEnd
 
@@ -338,7 +411,7 @@ AS $$
     WITH scoped AS (
         SELECT CASE WHEN p_by_pool THEN u.machine_pool_id END AS group_id,
                u.started_at, u.ended_at, u.active_ms, u.asleep_ms
-        FROM machine_usage_for_series(p_org_id, p_since, p_until, p_projects, p_profiles, p_subagents) u
+        FROM machine_usage_for_series(p_org_id, p_since, p_until, p_projects, p_profiles, p_subagents, p_by_pool) u
         WHERE NOT p_by_profile
         UNION ALL
         SELECT u.agent_profile_id, u.started_at, u.ended_at, u.active_ms, u.asleep_ms

@@ -18,6 +18,7 @@ import { CostInfo } from '@/components/usage/CostInfo'
 import { machineUsageStats } from '@/components/usage/usage-chart-data'
 import { UsageCost } from '@/components/usage/UsageCost'
 import { UsageError } from '@/components/usage/UsageStats'
+import { useUsageSnapshot } from '@/components/usage/use-usage-snapshot'
 import { formatCompactCount, formatCount, formatDurationMs } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
@@ -34,14 +35,12 @@ export function AgentUsageGroup({
   const [includeSubagents, setIncludeSubagents] = useState(true)
   const query = useAgentUsage(orgId, projectId, agentId, includeSubagents)
   const [expanded, setExpanded] = useState(false)
-  const model = query.data
-  const hasCalls = Boolean(model?.totals.model_calls)
-  const showTime = expanded || !hasCalls
   const machines = useAgentMachineUsage(orgId, projectId, agentId, includeSubagents, {
-    enabled: showTime && (expanded || !query.isPending),
+    enabled: expanded || (!query.isPending && !query.data?.totals.model_calls),
   })
-  const time = machines.data?.totals
-  const hasUsage = hasCalls || machineUsageStats(time).length > 0
+  const { report, machines: usage, hasUsage, stale, empty } = useUsageSnapshot(query, machines)
+  const time = usage?.totals
+  const machineLoading = machines.isEnabled && machines.isPending
   return (
     <SidebarGroup>
       <div className="flex items-center justify-between gap-2">
@@ -56,21 +55,21 @@ export function AgentUsageGroup({
           }}
         />
       </div>
-      <SidebarGroupContent>
+      <SidebarGroupContent aria-busy={stale} className="aria-busy:opacity-50">
         <UsageError source="model" error={query.error} />
-        {showTime && <UsageError source="machine" error={machines.error} />}
+        {machines.isEnabled && <UsageError source="machine" error={machines.error} />}
         {hasUsage ? (
           <AgentUsageDetails
-            report={model}
+            report={report}
+            machineLoading={machineLoading && !time}
             time={time}
             expanded={expanded}
             onExpandedChange={setExpanded}
           />
-        ) : query.isPending || machines.isLoading ? (
+        ) : query.isPending || machineLoading ? (
           <p className="text-muted-foreground truncate py-1.5 text-sm">Loading…</p>
         ) : (
-          query.isSuccess &&
-          machines.isSuccess && (
+          empty && (
             <p className="text-muted-foreground py-1.5 text-sm">
               {includeSubagents
                 ? 'No usage yet for this agent or its subagents.'
@@ -107,11 +106,13 @@ function SubagentsToggle({ checked, onToggle }: { checked: boolean; onToggle: ()
 function AgentUsageDetails({
   report,
   time,
+  machineLoading,
   expanded,
   onExpandedChange,
 }: {
   report: UsageReport | undefined
   time: MachineUsageTotals | undefined
+  machineLoading: boolean
   expanded: boolean
   onExpandedChange: (open: boolean) => void
 }) {
@@ -156,6 +157,11 @@ function AgentUsageDetails({
       </CollapsibleTrigger>
       <CollapsibleContent className="flex flex-col gap-3 pb-1">
         <DetailList items={[...modelDetails(report), ...machineUsageStats(time)]} />
+        {machineLoading && (
+          <p role="status" className="text-muted-foreground text-xs">
+            Loading machine time…
+          </p>
+        )}
         {report && report.by_model.length > 1 && (
           <SidebarMenu>
             {report.by_model.map((row) => (
