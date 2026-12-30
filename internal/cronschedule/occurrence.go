@@ -10,6 +10,6 @@ type Occurrence struct {
 	Timezone    string     `json:"timezone"`
 }
 
-func (o Occurrence) MessageData() (map[string]any, error) {
+func (o Occurrence) MessageData() (map[string]string, error) {
 	return OccurrenceMessageData(o.Name, o.FiredAt, o.LastFiredAt, o.DueAt, o.Timezone)
 }
