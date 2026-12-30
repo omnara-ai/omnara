@@ -1,9 +1,14 @@
-import type { ModelUsageTotals, UsageReport as UsageReportData, UsageTotals } from '@omnara/sdk'
+import type {
+  MachinePoolUsageTotals,
+  MachineUsageReport,
+  ModelUsageTotals,
+  UsageReport as UsageReportData,
+  UsageTotals,
+} from '@omnara/sdk'
 import type { UseQueryResult } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader } from '@/components/ui/empty'
-import { Skeleton } from '@/components/ui/skeleton'
 import {
   Table,
   TableBody,
@@ -13,19 +18,22 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { CostInfo } from '@/components/usage/CostInfo'
+import { duplicateUsageNames, poolIdSuffix } from '@/components/usage/usage-chart-data'
 import { UsageCost } from '@/components/usage/UsageCost'
-import { type UsageStat, UsageStats, UsageStatsSkeleton } from '@/components/usage/UsageStats'
-import { formatCount } from '@/lib/format'
-import { errorMessage } from '@/lib/submit-status'
+import { UsageError, type UsageStat, UsageStats } from '@/components/usage/UsageStats'
+import { useUsageSnapshot } from '@/components/usage/use-usage-snapshot'
+import { formatCount, formatDurationMs } from '@/lib/format'
 
 export function UsageReportView({
   query,
+  machineQuery,
   emptyMessage,
   emptyAction,
   chart,
   budget,
 }: {
   query: UseQueryResult<UsageReportData, unknown>
+  machineQuery: UseQueryResult<MachineUsageReport, unknown>
   /** Says which window is empty; usage pages default to the last 30 days, not all time. */
   emptyMessage: string
   /** Call to action shown under the empty message when no usage is recorded. */
@@ -34,27 +42,10 @@ export function UsageReportView({
   chart?: ReactNode
   budget?: ReactNode
 }) {
-  if (query.isPending) {
-    return (
-      <div className="flex flex-col gap-4">
-        <Skeleton className="h-56 sm:h-72" />
-        <UsageStatsSkeleton />
-        <Skeleton className="h-40" />
-      </div>
-    )
-  }
-  if (query.isError) {
-    return (
-      <div className="flex flex-col gap-6">
-        <p className="text-destructive text-sm" role="alert">
-          {errorMessage(query.error, 'Could not load usage.')}
-        </p>
-        {budget}
-      </div>
-    )
-  }
-  const report = query.data
-  if (report.totals.model_calls === 0) {
+  const { report, machines, stale, empty } = useUsageSnapshot(query, machineQuery)
+  const machineLoading = machineQuery.isPending && !stale
+  const pendingEmpty = report?.totals.model_calls === 0 && machineLoading
+  if (empty) {
     return (
       <div className="flex flex-col gap-6">
         <Empty className="rounded-xl border">
@@ -70,24 +61,98 @@ export function UsageReportView({
   return (
     <div className="flex flex-col gap-6">
       {chart}
-      <UsageStats stats={usageSummaryStats(report.totals)} />
+      <UsageError source="model" error={query.error} />
+      <UsageError source="machine" error={machineQuery.error} />
+      <UsageStats
+        stale={stale}
+        stats={
+          query.isError && !report
+            ? []
+            : usageSummaryStats(pendingEmpty ? undefined : report?.totals)
+        }
+        machines={machines?.totals}
+        machineLoading={machineLoading}
+      />
       {budget}
-      <UsageByModelTable rows={report.by_model} />
+      <UsageTables models={report?.by_model} pools={machines?.by_machine_pool} stale={stale} />
     </div>
   )
 }
 
-function usageSummaryStats(totals: UsageTotals): UsageStat[] {
+function UsageTables({
+  models = [],
+  pools = [],
+  stale,
+}: {
+  models?: ModelUsageTotals[]
+  pools?: MachinePoolUsageTotals[]
+  stale: boolean
+}) {
+  if (!models.length && !pools.length) return null
+  return (
+    <div aria-busy={stale} className="flex flex-col gap-6 aria-busy:opacity-50">
+      {models.length > 0 && <UsageByModelTable rows={models} />}
+      {pools.length > 0 && <UsageByMachinePoolTable rows={pools} />}
+    </div>
+  )
+}
+
+function usageSummaryStats(totals?: UsageTotals): UsageStat[] {
   return [
     {
-      label: 'Cost',
-      info: <CostInfo />,
-      value: <UsageCost modelCalls={totals.model_calls} cost={totals.cost} />,
+      label: 'Model cost',
+      info: totals && <CostInfo />,
+      value: totals ? <UsageCost modelCalls={totals.model_calls} cost={totals.cost} /> : null,
     },
-    { label: 'Input tokens', value: formatCount(totals.tokens.input_tokens_total) },
-    { label: 'Output tokens', value: formatCount(totals.tokens.output_tokens_total) },
-    { label: 'Model calls', value: formatCount(totals.model_calls) },
+    { label: 'Input tokens', value: totals ? formatCount(totals.tokens.input_tokens_total) : null },
+    {
+      label: 'Output tokens',
+      value: totals ? formatCount(totals.tokens.output_tokens_total) : null,
+    },
+    { label: 'Model calls', value: totals ? formatCount(totals.model_calls) : null },
   ]
+}
+
+function UsageByMachinePoolTable({ rows }: { rows: MachinePoolUsageTotals[] }) {
+  const duplicates = duplicateUsageNames(rows.map((row) => row.machine_pool.name))
+  return (
+    <div className="overflow-x-auto rounded-lg border">
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Machine pool</TableHead>
+            <TableHead className="text-right">Awake</TableHead>
+            <TableHead className="pr-4 text-right">Asleep</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {rows.map((row) => (
+            <TableRow key={row.machine_pool.machine_pool_id}>
+              <TableCell>
+                <div className="flex items-baseline gap-2">
+                  <span className="truncate">{row.machine_pool.name}</span>
+                  {duplicates.has(row.machine_pool.name) && (
+                    <span
+                      className="text-muted-foreground shrink-0 text-xs"
+                      title={row.machine_pool.machine_pool_id}
+                    >
+                      {poolIdSuffix(row.machine_pool.machine_pool_id)}
+                    </span>
+                  )}
+                </div>
+              </TableCell>
+              <TableCell className="text-right tabular-nums">
+                {formatDurationMs(row.totals.awake_ms)}
+              </TableCell>
+              <TableCell className="pr-4 text-right tabular-nums">
+                {formatDurationMs(row.totals.asleep_ms)}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </div>
+  )
 }
 
 function UsageByModelTable({ rows }: { rows: ModelUsageTotals[] }) {
@@ -105,7 +170,7 @@ function UsageByModelTable({ rows }: { rows: ModelUsageTotals[] }) {
             <TableHead className="text-right">Reasoning</TableHead>
             <TableHead className="pr-4 text-right">
               <span className="inline-flex items-center gap-1">
-                Cost
+                Model cost
                 <CostInfo />
               </span>
             </TableHead>

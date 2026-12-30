@@ -145,7 +145,7 @@ export function AgentSidebar({
             view={view}
           />
           <AgentMcpGroup connections={mcpConnections} />
-          <AgentUsageGroup orgId={orgId} projectId={projectId} agentId={agent.id} />
+          <AgentUsageGroup key={agent.id} orgId={orgId} projectId={projectId} agentId={agent.id} />
           {canManageBudget && !agent.parent_agent_id && (
             <BudgetCard
               orgId={orgId}

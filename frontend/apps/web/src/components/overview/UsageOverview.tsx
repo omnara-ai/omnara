@@ -1,3 +1,4 @@
+import { useOrgMachineUsage, useUsageTimeseries } from '@omnara/react'
 import type { UsageTimeseries } from '@omnara/sdk'
 import type { ReactNode } from 'react'
 
@@ -7,13 +8,10 @@ import { DitherBackdrop } from '@/components/aurora/DitherBackdrop'
 import { OverviewSectionHeader } from '@/components/overview/OverviewSectionHeader'
 import { CostInfo } from '@/components/usage/CostInfo'
 import { formatUsageValue, usageMeasureValue } from '@/components/usage/usage-chart-data'
-import { useLastDaysUsageWindow } from '@/components/usage/usage-date-range'
+import { usageTimeZone, useLastDaysUsageWindow } from '@/components/usage/usage-date-range'
 import { UsageCost } from '@/components/usage/UsageCost'
-import { UsageStats } from '@/components/usage/UsageStats'
-import {
-  UsageTimeseriesPanel,
-  type UsageTimeseriesScope,
-} from '@/components/usage/UsageTimeseriesPanel'
+import { UsageError, type UsageStat, UsageStats } from '@/components/usage/UsageStats'
+import { UsagePlot } from '@/components/usage/UsageTimeseriesPanel'
 import { formatCount } from '@/lib/format'
 
 const usageDays = 30
@@ -29,14 +27,24 @@ const usageBlobs: Blob[] = [
 
 export function UsageOverview({
   orgId,
-  filters = {},
+  projectId,
   reportLink,
 }: {
   orgId: string
-  filters?: UsageTimeseriesScope
+  projectId?: string
   reportLink?: ReactNode
 }) {
   const usageWindow = useLastDaysUsageWindow(usageDays)
+  const projectIDs = projectId ? [projectId] : undefined
+  const model = useUsageTimeseries(orgId, {
+    ...usageWindow,
+    projectIDs,
+    interval: 'day',
+    timezone: usageTimeZone,
+    groupBy: 'model',
+    metric: 'sum_tokens',
+  })
+  const machine = useOrgMachineUsage(orgId, { ...usageWindow, includeProjectIDs: projectIDs })
   // Drawn in a panel lit by the page's backdrop, under a quiet label.
   return (
     <section className="flex flex-col gap-3">
@@ -53,33 +61,39 @@ export function UsageOverview({
           source="usage"
         />
         <AuroraPanel source="usage" className="p-5 sm:p-6">
-          <UsageTimeseriesPanel
-            orgId={orgId}
-            filters={{ ...filters, ...usageWindow, interval: 'day' }}
-            summary={(timeseries) => <UsageFigures timeseries={timeseries} />}
-            showControls={false}
-          />
+          <div className="flex flex-col gap-4">
+            <UsagePlot query={model} />
+            <UsageError source="machine" error={machine.error} />
+            <UsageStats
+              plain
+              stats={
+                model.isError && !model.data
+                  ? []
+                  : overviewStats(model.isPlaceholderData ? undefined : model.data)
+              }
+              machines={machine.data?.totals}
+              machineLoading={machine.isPending}
+            />
+          </div>
         </AuroraPanel>
       </div>
     </section>
   )
 }
 
-function UsageFigures({ timeseries }: { timeseries: UsageTimeseries }) {
-  const { totals } = timeseries
-  return (
-    <UsageStats
-      plain
-      stats={[
-        { label: 'Tokens', value: formatUsageValue('tokens', usageMeasureValue(totals, 'tokens')) },
-        {
-          label: 'Cost',
-          info: <CostInfo />,
-          value: <UsageCost modelCalls={totals.model_calls} cost={totals.cost} />,
-        },
-        { label: 'Model calls', value: formatCount(totals.model_calls) },
-        { label: 'Active agents', value: formatCount(timeseries.active_agents) },
-      ]}
-    />
-  )
+function overviewStats(series?: UsageTimeseries): UsageStat[] {
+  const totals = series?.totals
+  return [
+    {
+      label: 'Tokens',
+      value: totals ? formatUsageValue('tokens', usageMeasureValue(totals, 'tokens')) : null,
+    },
+    {
+      label: 'Model cost',
+      info: totals && <CostInfo />,
+      value: totals ? <UsageCost modelCalls={totals.model_calls} cost={totals.cost} /> : null,
+    },
+    { label: 'Model calls', value: totals ? formatCount(totals.model_calls) : null },
+    { label: 'Active agents', value: series ? formatCount(series.active_agents) : null },
+  ]
 }

@@ -9,7 +9,7 @@ export function ProjectUsageOverview({ orgId, projectId }: { orgId: string; proj
   return (
     <UsageOverview
       orgId={orgId}
-      filters={{ projectIDs: [projectId] }}
+      projectId={projectId}
       reportLink={
         <Link
           to="/projects/$projectId/usage"

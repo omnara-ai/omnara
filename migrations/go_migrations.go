@@ -11,5 +11,6 @@ func GoMigrations() []*goose.Migration {
 		newSlackIntegrationCutoverMigration(),
 		newStorageToolsMigration(),
 		newEventWebhookConfigMigration(),
+		newMachineActiveStartsMigration(),
 	}
 }

@@ -10,17 +10,20 @@ import (
 
 func TestOrgUsageRequiresExplicitProjectScope(t *testing.T) {
 	store := &Store{}
-	input := SumOrgModelUsageInput{OrgID: uuid.New()}
-	records, err := store.SumOrgModelUsage(t.Context(), input)
+	input := UsageReportFilter{OrgID: uuid.New()}
+	records, err := store.SumModelUsage(t.Context(), input)
 	require.NoError(t, err)
 	require.Empty(t, records)
+	report, err := store.SumMachineUsage(t.Context(), input, true)
+	require.NoError(t, err)
+	require.Empty(t, report)
 
 	input.ExcludeProjectIDs = []uuid.UUID{uuid.New()}
-	_, err = store.SumOrgModelUsage(t.Context(), input)
+	_, err = store.SumModelUsage(t.Context(), input)
 	require.Error(t, err)
 
-	input = SumOrgModelUsageInput{OrgID: input.OrgID, AllProjects: true, IncludeProjectIDs: []uuid.UUID{uuid.New()}}
-	_, err = store.SumOrgModelUsage(t.Context(), input)
+	input = UsageReportFilter{OrgID: input.OrgID, AllProjects: true, ProjectIDs: []uuid.UUID{uuid.New()}}
+	_, err = store.SumModelUsage(t.Context(), input)
 	require.Error(t, err)
 }
 

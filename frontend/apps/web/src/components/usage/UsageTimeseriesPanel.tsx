@@ -1,6 +1,11 @@
-import { type UsageTimeseriesFilters, useUsageTimeseries } from '@omnara/react'
-import type { UsageTimeseries } from '@omnara/sdk'
-import { type ReactNode, useState } from 'react'
+import {
+  type MachineUsageTimeseriesFilters,
+  type UsageTimeseriesFilters,
+  useMachineUsageTimeseries,
+  useUsageTimeseries,
+} from '@omnara/react'
+import type { MachineUsageTimeseries, UsageTimeseries } from '@omnara/sdk'
+import { useState } from 'react'
 
 import { tabTriggerClass } from '@/components/overview/CodeBlock'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -14,7 +19,6 @@ import {
 } from '@/components/usage/usage-chart-data'
 import { usageTimeZone } from '@/components/usage/usage-date-range'
 import { UsageChart } from '@/components/usage/UsageChart'
-import { UsageStatsSkeleton } from '@/components/usage/UsageStats'
 import { errorMessage } from '@/lib/submit-status'
 import { cn } from '@/lib/utils'
 
@@ -23,35 +27,36 @@ export type UsageTimeseriesScope = Omit<
   'timezone' | 'metric' | 'groupBy' | 'groupLimit'
 >
 
-export interface UsageChartSelection {
-  measure: UsageMeasure
-  breakdown: UsageBreakdown
-}
-
-const breakdowns: { value: UsageBreakdown; label: string }[] = [
+const modelBreakdowns: { value: UsageBreakdown; label: string }[] = [
   { value: 'model', label: 'Model' },
   { value: 'profile', label: 'Profile' },
 ]
 
-const measures: { value: UsageMeasure; label: string }[] = [
-  { value: 'tokens', label: 'Tokens' },
-  { value: 'cost', label: 'Cost' },
-  { value: 'calls', label: 'Calls' },
+const machineBreakdowns: { value: UsageBreakdown; label: string }[] = [
+  { value: 'machine_pool', label: 'Pool' },
+  { value: 'profile', label: 'Profile' },
 ]
+
+const measures = [
+  { value: 'tokens', label: 'Tokens' },
+  { value: 'cost', label: 'Model cost' },
+  { value: 'calls', label: 'Calls' },
+  { value: 'awake', label: 'Awake hours' },
+] satisfies { value: UsageMeasure; label: string }[]
+
+export interface UsageChartSelection {
+  measure: (typeof measures)[number]['value']
+  breakdown: UsageBreakdown
+}
 
 export function UsageTimeseriesPanel({
   orgId,
   filters,
-  summary,
-  showControls = true,
   selection,
   onSelectionChange,
 }: {
   orgId: string
   filters: UsageTimeseriesScope
-  summary?: (timeseries: UsageTimeseries) => ReactNode
-  /** Measure and breakdown toggles; without them the chart shows tokens by model. */
-  showControls?: boolean
   /** Controls the measure and breakdown from outside, so they outlive this panel. */
   selection?: UsageChartSelection
   onSelectionChange?: (patch: Partial<UsageChartSelection>) => void
@@ -60,73 +65,107 @@ export function UsageTimeseriesPanel({
     measure: 'tokens',
     breakdown: 'model',
   })
-  const { measure, breakdown } = selection ?? localSelection
+  const { measure, breakdown: selectedBreakdown } = selection ?? localSelection
+  const isMachine = measure === 'awake'
+  const breakdowns = isMachine ? machineBreakdowns : modelBreakdowns
+  const breakdown: UsageBreakdown =
+    selectedBreakdown === 'profile' ? 'profile' : isMachine ? 'machine_pool' : 'model'
   function select(patch: Partial<UsageChartSelection>) {
     if (onSelectionChange) onSelectionChange(patch)
     else setLocalSelection((current) => ({ ...current, ...patch }))
   }
-  const query = useUsageTimeseries(orgId, {
-    ...filters,
-    timezone: usageTimeZone,
-    metric: usageMeasureMetrics[measure],
-    groupBy: breakdown,
-  })
-
-  if (query.isPending) {
-    return (
-      <div className="flex flex-col gap-4">
-        <Skeleton className="h-56 sm:h-72" />
-        {summary && <UsageStatsSkeleton />}
+  const scope = { ...filters, timezone: usageTimeZone }
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <UsageToggle
+          label="Usage measure"
+          value={measure}
+          options={measures}
+          onChange={(next) => {
+            select({ measure: next })
+          }}
+        />
+        <UsageToggle
+          label="Break usage down by"
+          value={breakdown}
+          options={breakdowns}
+          onChange={(next) => {
+            select({ breakdown: next })
+          }}
+        />
       </div>
-    )
+      {isMachine ? (
+        <MachinePlot
+          orgId={orgId}
+          filters={{
+            ...scope,
+            metric: usageMeasureMetrics[measure],
+            groupBy: breakdown === 'profile' ? 'profile' : 'machine_pool',
+          }}
+        />
+      ) : (
+        <ModelPlot
+          orgId={orgId}
+          filters={{
+            ...scope,
+            metric: usageMeasureMetrics[measure],
+            groupBy: breakdown === 'profile' ? 'profile' : 'model',
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
+function MachinePlot({
+  orgId,
+  filters,
+}: {
+  orgId: string
+  filters: MachineUsageTimeseriesFilters
+}) {
+  const query = useMachineUsageTimeseries(orgId, filters)
+  return <UsagePlot query={query} />
+}
+
+function ModelPlot({ orgId, filters }: { orgId: string; filters: UsageTimeseriesFilters }) {
+  const query = useUsageTimeseries(orgId, filters)
+  return <UsagePlot query={query} />
+}
+
+export function UsagePlot({
+  query,
+}: {
+  query: {
+    data: UsageTimeseries | MachineUsageTimeseries | undefined
+    isError: boolean
+    isPlaceholderData: boolean
+    error: unknown
   }
-  if (query.isError) {
+}) {
+  if (query.isError)
     return (
-      <p className="text-destructive text-sm" role="alert">
+      <p role="alert" className="text-destructive text-sm">
         {errorMessage(query.error, 'Could not load usage.')}
       </p>
     )
-  }
   const timeseries = query.data
-  // While a new measure or breakdown loads, the previous payload is kept; draw it as what it is.
-  const shownMeasure = usageMeasureForMetric(timeseries.metric)
-  const shownBreakdown = timeseries.group_by ?? breakdown
-  const measureLabel =
-    measures.find((option) => option.value === shownMeasure)?.label ?? shownMeasure
+  if (!timeseries) return <Skeleton className="h-56 sm:h-72" />
+  const measure = usageMeasureForMetric(timeseries.metric)
+  const label =
+    measures.find((item) => item.value === measure)?.label ??
+    (measure === 'asleep' ? 'Asleep hours' : measure)
+  const breakdown = timeseries.group_by?.replace('_', ' ')
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-col gap-4">
-        {showControls && (
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <UsageToggle
-              label="Usage measure"
-              value={measure}
-              options={measures}
-              onChange={(next) => {
-                select({ measure: next })
-              }}
-            />
-            <UsageToggle
-              label="Break usage down by"
-              value={breakdown}
-              options={breakdowns}
-              onChange={(next) => {
-                select({ breakdown: next })
-              }}
-            />
-          </div>
-        )}
-        <div
-          aria-busy={query.isPlaceholderData}
-          className={cn('transition-opacity', query.isPlaceholderData && 'opacity-50')}
-        >
-          <UsageChart
-            data={usageChartData(timeseries, shownMeasure)}
-            label={`${measureLabel} per ${timeseries.interval} by ${shownBreakdown}`}
-          />
-        </div>
-      </div>
-      {summary?.(timeseries)}
+    <div
+      aria-busy={query.isPlaceholderData}
+      className={cn('transition-opacity', query.isPlaceholderData && 'opacity-50')}
+    >
+      <UsageChart
+        data={usageChartData(timeseries, measure)}
+        label={`${label} per ${timeseries.interval}${breakdown ? ' by ' + breakdown : ''}`}
+      />
     </div>
   )
 }
@@ -152,7 +191,11 @@ function UsageToggle<TValue extends string>({
     >
       <TabsList variant="line" aria-label={label} className="gap-1 p-0">
         {options.map((option) => (
-          <TabsTrigger key={option.value} value={option.value} className={tabTriggerClass}>
+          <TabsTrigger
+            key={option.value}
+            value={option.value}
+            className={cn(tabTriggerClass, 'max-sm:px-1.5')}
+          >
             {option.label}
           </TabsTrigger>
         ))}

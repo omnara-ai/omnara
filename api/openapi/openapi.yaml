@@ -1341,6 +1341,48 @@ paths:
           $ref: '#/components/responses/ClientError'
         '5XX':
           $ref: '#/components/responses/ServerError'
+  /orgs/{orgID}/machine-usage:
+    parameters:
+      - name: orgID
+        in: path
+        description: Organization ID (org_...).
+        required: true
+        schema:
+          $ref: '#/components/schemas/OrganizationID'
+    get:
+      operationId: getOrgMachineUsage
+      tags: [Organizations and Projects]
+      summary: Get org machine usage
+      description: >-
+        Tallies awake and asleep time on pool machines across readable projects in
+        this organization. Including an unreadable project returns not found.
+      parameters:
+        - $ref: '#/components/parameters/UsageSince'
+        - $ref: '#/components/parameters/UsageUntil'
+        - $ref: '#/components/parameters/UsageIncludeProjectIDs'
+        - $ref: '#/components/parameters/UsageExcludeProjectIDs'
+        - $ref: '#/components/parameters/MachineUsageGroupBy'
+      responses:
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '200':
+          description: Machine usage totals for the organization.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MachineUsageReport'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '4XX':
+          $ref: '#/components/responses/ClientError'
+        '5XX':
+          $ref: '#/components/responses/ServerError'
   /orgs/{orgID}/usage/timeseries:
     parameters:
       - name: orgID
@@ -1362,25 +1404,8 @@ paths:
       parameters:
         - $ref: '#/components/parameters/UsageSince'
         - $ref: '#/components/parameters/UsageUntil'
-        - name: timezone
-          in: query
-          required: false
-          schema:
-            type: string
-            default: UTC
-            maxLength: 64
-          description: >-
-            IANA time zone that decides where each bucket starts. Its offset from
-            UTC must be a whole number of hours at each bucket start.
-        - name: interval
-          in: query
-          required: false
-          schema:
-            $ref: '#/components/schemas/UsageTimeseriesInterval'
-          description: >-
-            Bucket width. Omit to pick one from the window length: days up to 92
-            days, weeks up to 730 days, months beyond. Hourly buckets are used
-            only when requested. The window may span at most 400 buckets.
+        - $ref: '#/components/parameters/UsageChartTimezone'
+        - $ref: '#/components/parameters/UsageChartInterval'
         - name: metric
           in: query
           required: false
@@ -1393,48 +1418,10 @@ paths:
           schema:
             $ref: '#/components/schemas/UsageTimeseriesGroupBy'
           description: Break the metric down into one series per group. Omit for a single series.
-        - name: group_limit
-          in: query
-          required: false
-          schema:
-            type: integer
-            minimum: 1
-            maximum: 20
-            default: 8
-          description: >-
-            With `group_by`, how many groups get their own series, ranked by the
-            metric. The rest are folded into one `other` series.
-        - name: project_ids
-          in: query
-          required: false
-          schema:
-            type: array
-            minItems: 1
-            maxItems: 100
-            items:
-              $ref: '#/components/schemas/ProjectID'
-          description: Only count usage from these projects.
-        - name: agent_profile_ids
-          in: query
-          required: false
-          schema:
-            type: array
-            minItems: 1
-            maxItems: 100
-            items:
-              $ref: '#/components/schemas/AgentProfileID'
-          description: >-
-            Only count usage from top-level agents launched from these agent
-            profiles.
-        - name: include_subagents
-          in: query
-          required: false
-          schema:
-            type: boolean
-            default: false
-          description: >-
-            With `agent_profile_ids`, also count usage from subagents spawned by
-            those agents.
+        - $ref: '#/components/parameters/UsageChartGroupLimit'
+        - $ref: '#/components/parameters/UsageChartProjectIds'
+        - $ref: '#/components/parameters/UsageChartAgentProfileIds'
+        - $ref: '#/components/parameters/UsageChartIncludeSubagents'
       responses:
         '200':
           description: Usage timeseries.
@@ -1442,6 +1429,66 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/UsageTimeseries'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '4XX':
+          $ref: '#/components/responses/ClientError'
+        '5XX':
+          $ref: '#/components/responses/ServerError'
+  /orgs/{orgID}/machine-usage/timeseries:
+    parameters:
+      - name: orgID
+        in: path
+        description: Organization ID (org_...).
+        required: true
+        schema:
+          $ref: '#/components/schemas/OrganizationID'
+    get:
+      operationId: getOrgMachineUsageTimeseries
+      tags: [Organizations and Projects]
+      summary: Get machine usage timeseries
+      description: >-
+        Returns awake or asleep time for pool machines, optionally grouped by
+        pool or top-level agent profile. Covers every project the caller can
+        read in the organization. Use `project_ids` and `agent_profile_ids` to
+        narrow the scope. Buckets are hours, calendar days, weeks (starting
+        Monday), or months in `timezone`.
+      parameters:
+        - $ref: '#/components/parameters/UsageSince'
+        - $ref: '#/components/parameters/UsageUntil'
+        - $ref: '#/components/parameters/UsageChartTimezone'
+        - $ref: '#/components/parameters/UsageChartInterval'
+        - name: metric
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/MachineUsageTimeseriesMetric'
+          description: Value plotted in each bucket. Defaults to `sum_machine_awake_ms`.
+        - name: group_by
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/MachineUsageTimeseriesGroupBy'
+          description: Break the metric down into one series per group. Omit for a single series.
+        - $ref: '#/components/parameters/UsageChartGroupLimit'
+        - $ref: '#/components/parameters/UsageChartProjectIds'
+        - $ref: '#/components/parameters/UsageChartAgentProfileIds'
+        - $ref: '#/components/parameters/UsageChartIncludeSubagents'
+      responses:
+        '200':
+          description: Machine usage timeseries.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MachineUsageTimeseries'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -1810,6 +1857,52 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/UsageReport'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '4XX':
+          $ref: '#/components/responses/ClientError'
+        '5XX':
+          $ref: '#/components/responses/ServerError'
+  /orgs/{orgID}/projects/{projectID}/machine-usage:
+    parameters:
+      - name: orgID
+        in: path
+        description: Organization ID (org_...).
+        required: true
+        schema:
+          $ref: '#/components/schemas/OrganizationID'
+      - name: projectID
+        in: path
+        description: Project ID (proj_...).
+        required: true
+        schema:
+          $ref: '#/components/schemas/ProjectID'
+    get:
+      operationId: getProjectMachineUsage
+      tags: [Organizations and Projects]
+      summary: Get project machine usage
+      description: >-
+        Tallies awake and asleep time on pool machines across all agents in this
+        project, including subagents.
+      parameters:
+        - $ref: '#/components/parameters/UsageSince'
+        - $ref: '#/components/parameters/UsageUntil'
+        - $ref: '#/components/parameters/MachineUsageGroupBy'
+      responses:
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '200':
+          description: Machine usage totals for the project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MachineUsageReport'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -4693,6 +4786,67 @@ paths:
           $ref: '#/components/responses/ClientError'
         '5XX':
           $ref: '#/components/responses/ServerError'
+  /orgs/{orgID}/projects/{projectID}/agent-profiles/{agentProfileID}/machine-usage:
+    parameters:
+      - name: orgID
+        in: path
+        description: Organization ID (org_...).
+        required: true
+        schema:
+          $ref: '#/components/schemas/OrganizationID'
+      - name: projectID
+        in: path
+        description: Project ID (proj_...).
+        required: true
+        schema:
+          $ref: '#/components/schemas/ProjectID'
+      - name: agentProfileID
+        in: path
+        description: Agent profile ID (aprf_...).
+        required: true
+        schema:
+          $ref: '#/components/schemas/AgentProfileID'
+    get:
+      operationId: getAgentProfileMachineUsage
+      tags: [Configs and Profiles]
+      summary: Get agent profile machine usage
+      description: >-
+        Tallies awake and asleep time on pool machines for top-level agents
+        launched from this profile. Set `include_subagents` to include their
+        descendants.
+      parameters:
+        - $ref: '#/components/parameters/UsageSince'
+        - $ref: '#/components/parameters/UsageUntil'
+        - name: include_subagents
+          in: query
+          required: false
+          description: >-
+            Also include usage from subagents spawned, at every depth, by
+            agents launched from this profile. Defaults to false.
+          schema:
+            type: boolean
+        - $ref: '#/components/parameters/MachineUsageGroupBy'
+      responses:
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '200':
+          description: Machine usage totals for the agent profile.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MachineUsageReport'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '4XX':
+          $ref: '#/components/responses/ClientError'
+        '5XX':
+          $ref: '#/components/responses/ServerError'
   /orgs/{orgID}/projects/{projectID}/agent-profiles/{agentProfileID}/config:
     parameters:
       - name: orgID
@@ -5588,6 +5742,66 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/UsageReport'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '4XX':
+          $ref: '#/components/responses/ClientError'
+        '5XX':
+          $ref: '#/components/responses/ServerError'
+  /orgs/{orgID}/projects/{projectID}/agents/{agentID}/machine-usage:
+    parameters:
+      - name: orgID
+        in: path
+        description: Organization ID (org_...).
+        required: true
+        schema:
+          $ref: '#/components/schemas/OrganizationID'
+      - name: projectID
+        in: path
+        description: Project ID (proj_...).
+        required: true
+        schema:
+          $ref: '#/components/schemas/ProjectID'
+      - name: agentID
+        in: path
+        description: Agent ID (agt_...).
+        required: true
+        schema:
+          $ref: '#/components/schemas/AgentID'
+    get:
+      operationId: getAgentMachineUsage
+      tags: [Agents]
+      summary: Get agent machine usage
+      description: >-
+        Tallies awake and asleep time on pool machines for this agent. Set
+        `include_subagents` to include its descendants.
+      parameters:
+        - $ref: '#/components/parameters/UsageSince'
+        - $ref: '#/components/parameters/UsageUntil'
+        - name: include_subagents
+          in: query
+          required: false
+          description: >-
+            Also include usage from this agent's subagents at every depth.
+            Defaults to false.
+          schema:
+            type: boolean
+        - $ref: '#/components/parameters/MachineUsageGroupBy'
+      responses:
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '200':
+          description: Machine usage totals for the agent.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MachineUsageReport'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -10252,6 +10466,79 @@ components:
       description: >-
         Start of the window `stats.usage` tallies, with `include_stats`. Must be
         a whole UTC hour. Omit to tally from the earliest recorded call.
+    UsageChartTimezone:
+      name: timezone
+      in: query
+      required: false
+      schema:
+        type: string
+        default: UTC
+        maxLength: 64
+      description: >-
+        IANA time zone that decides where each bucket starts. Its offset from
+        UTC must be a whole number of hours at each bucket start.
+    UsageChartInterval:
+      name: interval
+      in: query
+      required: false
+      schema:
+        $ref: '#/components/schemas/UsageTimeseriesInterval'
+      description: >-
+        Bucket width. Omit to pick one from the window length: days up to 92
+        days, weeks up to 730 days, months beyond. Hourly buckets are used
+        only when requested. The window may span at most 400 buckets.
+    UsageChartGroupLimit:
+      name: group_limit
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 20
+        default: 8
+      description: >-
+        With `group_by`, how many groups get their own series, ranked by the
+        metric. The rest are folded into one `other` series.
+    UsageChartProjectIds:
+      name: project_ids
+      in: query
+      required: false
+      schema:
+        type: array
+        minItems: 1
+        maxItems: 100
+        items:
+          $ref: '#/components/schemas/ProjectID'
+      description: Only count usage from these projects.
+    UsageChartAgentProfileIds:
+      name: agent_profile_ids
+      in: query
+      required: false
+      schema:
+        type: array
+        minItems: 1
+        maxItems: 100
+        items:
+          $ref: '#/components/schemas/AgentProfileID'
+      description: >-
+        Only count usage from top-level agents launched from these agent
+        profiles.
+    UsageChartIncludeSubagents:
+      name: include_subagents
+      in: query
+      required: false
+      schema:
+        type: boolean
+        default: false
+      description: >-
+        With `agent_profile_ids`, also count usage from subagents spawned by
+        those agents.
+    MachineUsageGroupBy:
+      name: group_by
+      in: query
+      description: Set to `machine_pool` to include the breakdown by pool.
+      schema:
+        $ref: '#/components/schemas/MachineUsageReportGroupBy'
     UsageSince:
       name: since
       in: query
@@ -10260,8 +10547,9 @@ components:
         type: string
         format: date-time
       description: >-
-        Only tally model calls started at or after this instant, which must be a
-        whole UTC hour. Omit to start from the earliest recorded call.
+        Only tally model calls started and machine time spent at or after this
+        instant, which must be a whole UTC hour. Omit to start from the earliest
+        recorded usage.
     UsageUntil:
       name: until
       in: query
@@ -10270,9 +10558,9 @@ components:
         type: string
         format: date-time
       description: >-
-        Only tally model calls started before this instant, which must be a whole
-        UTC hour. Must be later than `since` when both are given. Omit to include
-        calls up to now.
+        Only tally model calls started and machine time spent before this
+        instant, which must be a whole UTC hour. Must be later than `since` when both are
+        given. Omit to include usage up to now.
     UsageIncludeProjectIDs:
       name: include_project_ids
       in: query
@@ -10284,7 +10572,7 @@ components:
         items:
           $ref: '#/components/schemas/ProjectID'
       description: >-
-        Only tally model calls from these projects. Cannot be combined with
+        Only tally usage from these projects. Cannot be combined with
         `exclude_project_ids`.
     UsageExcludeProjectIDs:
       name: exclude_project_ids
@@ -10297,7 +10585,7 @@ components:
         items:
           $ref: '#/components/schemas/ProjectID'
       description: >-
-        Tally model calls from every readable project except these. Cannot be combined
+        Tally usage from every readable project except these. Cannot be combined
         with `include_project_ids`.
     IdempotencyKey:
       name: Idempotency-Key
@@ -19503,6 +19791,151 @@ components:
           description: >-
             Name of the configured model's provider config, so same-named models
             can be told apart. Present on `model` series.
+        project_name:
+          $ref: '#/components/schemas/ResourceName'
+          description: >-
+            Name of the agent profile's project, so same-named profiles in different
+            projects can be told apart. Present on `profile` series.
+        total:
+          type: number
+          format: double
+          minimum: 0
+          description: Metric over the whole window.
+        values:
+          type: array
+          description: Metric in each bucket, aligned with `bucket_starts`.
+          items:
+            type: number
+            format: double
+            minimum: 0
+    MachineUsageTotals:
+      type: object
+      additionalProperties: false
+      description: >-
+        Time pool machines spent `active`, split into awake and asleep. Asleep is
+        while the machine's `connection_state` was `asleep`; awake is the rest,
+        whether or not its daemon was connected. Counted up to now for machines
+        still `active`.
+      required: [awake_ms, asleep_ms]
+      properties:
+        awake_ms:
+          type: integer
+          format: int64
+          minimum: 0
+        asleep_ms:
+          type: integer
+          format: int64
+          minimum: 0
+    UsageMachinePool:
+      type: object
+      additionalProperties: false
+      required: [machine_pool_id, name]
+      properties:
+        machine_pool_id:
+          $ref: '#/components/schemas/MachinePoolID'
+        name:
+          $ref: '#/components/schemas/ResourceName'
+          description: Machine pool name, resolved even if the pool has since been deleted.
+    MachinePoolUsageTotals:
+      type: object
+      additionalProperties: false
+      required: [machine_pool, totals]
+      properties:
+        machine_pool:
+          $ref: '#/components/schemas/UsageMachinePool'
+        totals:
+          $ref: '#/components/schemas/MachineUsageTotals'
+    MachineUsageReportGroupBy:
+      type: string
+      enum: [machine_pool]
+      x-enum-varnames: [MachineUsageReportGroupByMachinePool]
+    MachineUsageReport:
+      type: object
+      additionalProperties: false
+      required: [totals]
+      properties:
+        totals:
+          $ref: '#/components/schemas/MachineUsageTotals'
+        by_machine_pool:
+          type: array
+          description: Present with `group_by=machine_pool`, ordered by pool name and ID.
+          items:
+            $ref: '#/components/schemas/MachinePoolUsageTotals'
+    MachineUsageTimeseriesMetric:
+      type: string
+      description: Total awake or asleep time in milliseconds across pool machines.
+      enum: [sum_machine_awake_ms, sum_machine_asleep_ms]
+      x-enum-varnames: [MachineUsageTimeseriesMetricSumMachineAwakeMs, MachineUsageTimeseriesMetricSumMachineAsleepMs]
+    MachineUsageTimeseriesGroupBy:
+      type: string
+      enum: [machine_pool, profile]
+      x-enum-varnames: [MachineUsageTimeseriesGroupByMachinePool, MachineUsageTimeseriesGroupByProfile]
+    MachineUsageTimeseries:
+      type: object
+      additionalProperties: false
+      required: [metric, interval, timezone, bucket_starts, until, totals, series]
+      properties:
+        metric:
+          $ref: '#/components/schemas/MachineUsageTimeseriesMetric'
+        interval:
+          $ref: '#/components/schemas/UsageTimeseriesInterval'
+        group_by:
+          $ref: '#/components/schemas/MachineUsageTimeseriesGroupBy'
+        timezone:
+          type: string
+          description: IANA time zone the buckets follow.
+        bucket_starts:
+          type: array
+          description: >-
+            Start of each bucket in `timezone`, oldest first, including buckets
+            without usage. The first bucket starts at the beginning of the
+            interval containing `since`, but only usage at or after `since` counts.
+          items:
+            $ref: '#/components/schemas/Timestamp'
+        until:
+          $ref: '#/components/schemas/Timestamp'
+          description: >-
+            End of the window; usage at or after this instant is excluded. Without
+            `until`, the end of the current UTC hour, so the current hour holds
+            usage recorded so far.
+        totals:
+          $ref: '#/components/schemas/MachineUsageTotals'
+          description: All usage in the window, regardless of `metric` and `group_by`.
+        series:
+          type: array
+          description: >-
+            Without `group_by`, a single `all` series. With it, one series per
+            ranked group, most first, then an `other` series when usage remains.
+          items:
+            $ref: '#/components/schemas/MachineUsageTimeseriesSeries'
+    MachineUsageTimeseriesSeries:
+      type: object
+      additionalProperties: false
+      required: [kind, total, values]
+      properties:
+        kind:
+          type: string
+          enum: [all, machine_pool, profile, no_profile, other]
+          x-enum-varnames:
+            - MachineUsageTimeseriesSeriesKindAll
+            - MachineUsageTimeseriesSeriesKindMachinePool
+            - MachineUsageTimeseriesSeriesKindProfile
+            - MachineUsageTimeseriesSeriesKindNoProfile
+            - MachineUsageTimeseriesSeriesKindOther
+          description: >-
+            `profile` and `no_profile` follow the top-level agent's profile, so
+            subagents count with the agent that launched them; `other` folds
+            together every group beyond `group_limit`.
+        id:
+          type: string
+          description: >-
+            Machine pool ID for
+            `machine_pool` series, agent profile ID for `profile` series.
+        name:
+          $ref: '#/components/schemas/ResourceName'
+          description: >-
+            Machine pool or agent profile name, resolved even if
+            it has since been deleted. Present with `id`.
         project_name:
           $ref: '#/components/schemas/ResourceName'
           description: >-

@@ -1,5 +1,5 @@
-import { useAgentUsage } from '@omnara/react'
-import type { UsageReport } from '@omnara/sdk'
+import { useAgentMachineUsage, useAgentUsage } from '@omnara/react'
+import type { MachineUsageTotals, UsageReport } from '@omnara/sdk'
 import { useState } from 'react'
 
 import { DetailList } from '@/components/data-table/DetailList'
@@ -15,9 +15,11 @@ import {
 } from '@/components/ui/sidebar'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { CostInfo } from '@/components/usage/CostInfo'
+import { machineUsageStats } from '@/components/usage/usage-chart-data'
 import { UsageCost } from '@/components/usage/UsageCost'
-import { formatCompactCount, formatCount } from '@/lib/format'
-import { errorMessage } from '@/lib/submit-status'
+import { UsageError } from '@/components/usage/UsageStats'
+import { useUsageSnapshot } from '@/components/usage/use-usage-snapshot'
+import { formatCompactCount, formatCount, formatDurationMs } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 export function AgentUsageGroup({
@@ -32,6 +34,13 @@ export function AgentUsageGroup({
   // Includes subagents by default, matching the cost on the agent's card.
   const [includeSubagents, setIncludeSubagents] = useState(true)
   const query = useAgentUsage(orgId, projectId, agentId, includeSubagents)
+  const [expanded, setExpanded] = useState(false)
+  const machines = useAgentMachineUsage(orgId, projectId, agentId, includeSubagents, {
+    enabled: expanded || (!query.isPending && !query.data?.totals.model_calls),
+  })
+  const { report, machines: usage, hasUsage, stale, empty } = useUsageSnapshot(query, machines)
+  const time = usage?.totals
+  const machineLoading = machines.isEnabled && machines.isPending
   return (
     <SidebarGroup>
       <div className="flex items-center justify-between gap-2">
@@ -46,22 +55,27 @@ export function AgentUsageGroup({
           }}
         />
       </div>
-      <SidebarGroupContent>
-        {query.isPending ? (
+      <SidebarGroupContent aria-busy={stale} className="aria-busy:opacity-50">
+        <UsageError source="model" error={query.error} />
+        {machines.isEnabled && <UsageError source="machine" error={machines.error} />}
+        {hasUsage ? (
+          <AgentUsageDetails
+            report={report}
+            machineLoading={machineLoading && !time}
+            time={time}
+            expanded={expanded}
+            onExpandedChange={setExpanded}
+          />
+        ) : query.isPending || machineLoading ? (
           <p className="text-muted-foreground truncate py-1.5 text-sm">Loading…</p>
-        ) : query.isError ? (
-          <p className="text-destructive py-1.5 text-sm">
-            {errorMessage(query.error, 'Could not load usage.')}
-          </p>
-        ) : query.data.totals.model_calls === 0 ? (
-          // All-time usage, so "yet" holds here unlike the 30-day usage pages.
-          <p className="text-muted-foreground py-1.5 text-sm">
-            {includeSubagents
-              ? "This agent and its subagents haven't used a model yet."
-              : "This agent hasn't used a model yet."}
-          </p>
         ) : (
-          <AgentUsageDetails report={query.data} />
+          empty && (
+            <p className="text-muted-foreground py-1.5 text-sm">
+              {includeSubagents
+                ? 'No usage yet for this agent or its subagents.'
+                : 'No usage yet for this agent.'}
+            </p>
+          )
         )}
       </SidebarGroupContent>
     </SidebarGroup>
@@ -89,10 +103,21 @@ function SubagentsToggle({ checked, onToggle }: { checked: boolean; onToggle: ()
   )
 }
 
-function AgentUsageDetails({ report }: { report: UsageReport }) {
-  const [expanded, setExpanded] = useState(false)
+function AgentUsageDetails({
+  report,
+  time,
+  machineLoading,
+  expanded,
+  onExpandedChange,
+}: {
+  report: UsageReport | undefined
+  time: MachineUsageTotals | undefined
+  machineLoading: boolean
+  expanded: boolean
+  onExpandedChange: (open: boolean) => void
+}) {
   return (
-    <Collapsible open={expanded} onOpenChange={setExpanded}>
+    <Collapsible open={expanded} onOpenChange={onExpandedChange}>
       <CollapsibleTrigger asChild>
         <button
           type="button"
@@ -100,13 +125,27 @@ function AgentUsageDetails({ report }: { report: UsageReport }) {
           aria-label={expanded ? 'Hide usage details' : 'Show usage details'}
         >
           <span className="truncate tabular-nums">
-            <UsageCost modelCalls={report.totals.model_calls} cost={report.totals.cost} />
-            <span className="text-muted-foreground">
-              {' · '}
-              {formatCompactCount(report.totals.tokens.input_tokens_total)} in
-              {' · '}
-              {formatCompactCount(report.totals.tokens.output_tokens_total)} out
-            </span>
+            {time && !report?.totals.model_calls ? (
+              <>
+                {formatDurationMs(time.awake_ms)} awake
+                <span className="text-muted-foreground">
+                  {' · '}
+                  {formatDurationMs(time.asleep_ms)} asleep
+                </span>
+              </>
+            ) : (
+              report && (
+                <>
+                  <UsageCost modelCalls={report.totals.model_calls} cost={report.totals.cost} />
+                  <span className="text-muted-foreground">
+                    {' · '}
+                    {formatCompactCount(report.totals.tokens.input_tokens_total)} in
+                    {' · '}
+                    {formatCompactCount(report.totals.tokens.output_tokens_total)} out
+                  </span>
+                </>
+              )
+            )}
           </span>
           <ChevronDown
             className={cn(
@@ -117,24 +156,13 @@ function AgentUsageDetails({ report }: { report: UsageReport }) {
         </button>
       </CollapsibleTrigger>
       <CollapsibleContent className="flex flex-col gap-3 pb-1">
-        <DetailList
-          items={[
-            { label: 'Calls', value: formatCount(report.totals.model_calls) },
-            {
-              label: 'Cache read',
-              value: formatCount(report.totals.tokens.cache_read_input_tokens),
-            },
-            {
-              label: 'Cache write',
-              value: formatCount(report.totals.tokens.cache_write_input_tokens),
-            },
-            {
-              label: 'Reasoning',
-              value: formatCount(report.totals.tokens.reasoning_output_tokens),
-            },
-          ]}
-        />
-        {report.by_model.length > 1 && (
+        <DetailList items={[...modelDetails(report), ...machineUsageStats(time)]} />
+        {machineLoading && (
+          <p role="status" className="text-muted-foreground text-xs">
+            Loading machine time…
+          </p>
+        )}
+        {report && report.by_model.length > 1 && (
           <SidebarMenu>
             {report.by_model.map((row) => (
               <SidebarMenuItem
@@ -154,4 +182,15 @@ function AgentUsageDetails({ report }: { report: UsageReport }) {
       </CollapsibleContent>
     </Collapsible>
   )
+}
+
+function modelDetails(report?: UsageReport) {
+  if (!report) return []
+  const { model_calls, tokens } = report.totals
+  return [
+    { label: 'Calls', value: formatCount(model_calls) },
+    { label: 'Cache read', value: formatCount(tokens.cache_read_input_tokens) },
+    { label: 'Cache write', value: formatCount(tokens.cache_write_input_tokens) },
+    { label: 'Reasoning', value: formatCount(tokens.reasoning_output_tokens) },
+  ]
 }

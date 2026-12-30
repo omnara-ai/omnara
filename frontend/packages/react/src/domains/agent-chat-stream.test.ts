@@ -1,5 +1,10 @@
 import { type Actor, AgentEventStreamError } from '@omnara/sdk'
-import { getActorQueryKey, getAgentUsageQueryKey, listBudgetsQueryKey } from '@omnara/sdk/tanstack'
+import {
+  getActorQueryKey,
+  getAgentMachineUsageQueryKey,
+  getAgentUsageQueryKey,
+  listBudgetsQueryKey,
+} from '@omnara/sdk/tanstack'
 import { QueryClient } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
@@ -539,6 +544,10 @@ describe('AgentChatSession streaming', () => {
   it('refreshes agent usage and budgets when a turn finishes', async () => {
     const queryClient = new QueryClient()
     const sessionClient = client()
+    const machineKey = getAgentMachineUsageQueryKey({
+      client: sessionClient,
+      path: { orgID: 'org', projectID: 'project', agentID: 'agent' },
+    })
     const usageKey = getAgentUsageQueryKey({
       client: sessionClient,
       path: { orgID: 'org', projectID: 'project', agentID: 'agent' },
@@ -548,6 +557,7 @@ describe('AgentChatSession streaming', () => {
       path: { orgID: 'org' },
       query: { scope_type: 'agent', project_id: 'project', agent_id: 'agent' },
     })
+    queryClient.getQueryCache().build(queryClient, { queryKey: machineKey })
     queryClient.getQueryCache().build(queryClient, { queryKey: usageKey })
     queryClient.getQueryCache().build(queryClient, { queryKey: budgetsKey })
     const session = startSession([], sessionClient, queryClient)
@@ -555,6 +565,7 @@ describe('AgentChatSession streaming', () => {
 
     stream.push({ event: 'model_output', data: event() })
     await vi.waitFor(() => {
+      expect(queryClient.getQueryState(machineKey)?.isInvalidated).toBe(true)
       expect(queryClient.getQueryState(usageKey)?.isInvalidated).toBe(true)
       expect(queryClient.getQueryState(budgetsKey)?.isInvalidated).toBe(true)
     })

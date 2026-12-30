@@ -22,7 +22,7 @@ const (
 	UsageIntervalMonth UsageInterval = "month"
 )
 
-type ModelUsageSeriesFilter struct {
+type UsageSeriesFilter struct {
 	OrgID      uuid.UUID
 	ProjectIDs []uuid.UUID
 	// AllProjects reads every project in OrgID, deleted ones included, in place
@@ -30,6 +30,7 @@ type ModelUsageSeriesFilter struct {
 	AllProjects             bool
 	AgentProfileIDs         []uuid.UUID
 	IncludeProfileSubagents bool
+	GroupBy                 string
 	Since                   *time.Time
 	Until                   time.Time
 }
@@ -41,9 +42,6 @@ type ModelUsageSeries struct {
 	ActiveAgents int64
 }
 
-// ModelUsageSeriesRow is the usage of one configured model by agents under
-// top-level agents of one profile within one bucket. ProfileID is uuid.Nil when
-// the top-level agent has no profile.
 type ModelUsageSeriesRow struct {
 	Bucket       int
 	ModelID      uuid.UUID
@@ -120,7 +118,7 @@ func usageDayStart(year int, month time.Month, day int, location *time.Location)
 	return start
 }
 
-func (filter ModelUsageSeriesFilter) validate() error {
+func (filter UsageSeriesFilter) validate() error {
 	if !filter.empty() && filter.OrgID == uuid.Nil {
 		return errors.New("org is required")
 	}
@@ -134,12 +132,12 @@ func (filter ModelUsageSeriesFilter) validate() error {
 }
 
 // empty reports whether the filter can match nothing, so the store skips the query.
-func (filter ModelUsageSeriesFilter) empty() bool {
+func (filter UsageSeriesFilter) empty() bool {
 	return !filter.AllProjects && len(filter.ProjectIDs) == 0
 }
 
 // projectIDs is the query's project filter, where nil reads every project.
-func (filter ModelUsageSeriesFilter) projectIDs() []uuid.UUID {
+func (filter UsageSeriesFilter) projectIDs() []uuid.UUID {
 	if filter.AllProjects {
 		return nil
 	}
@@ -148,7 +146,7 @@ func (filter ModelUsageSeriesFilter) projectIDs() []uuid.UUID {
 
 // FirstModelUsageAt returns the hour of the earliest model call in filter's
 // scope before filter.Until, or false when there is none.
-func (s *Store) FirstModelUsageAt(ctx context.Context, filter ModelUsageSeriesFilter) (time.Time, bool, error) {
+func (s *Store) FirstModelUsageAt(ctx context.Context, filter UsageSeriesFilter) (time.Time, bool, error) {
 	if err := filter.validate(); err != nil {
 		return time.Time{}, false, err
 	}
@@ -186,23 +184,31 @@ func (s *Store) FirstModelUsageAt(ctx context.Context, filter ModelUsageSeriesFi
 	return first, true, nil
 }
 
-func (s *Store) SumModelUsageSeries(
-	ctx context.Context,
-	filter ModelUsageSeriesFilter,
-	bucketStarts []time.Time,
-) (ModelUsageSeries, error) {
+func (filter UsageSeriesFilter) bucketSince(bucketStarts []time.Time) (time.Time, error) {
 	if err := filter.validate(); err != nil {
-		return ModelUsageSeries{}, err
+		return time.Time{}, err
 	}
 	if len(bucketStarts) == 0 {
-		return ModelUsageSeries{}, errors.New("usage series buckets are required")
+		return time.Time{}, errors.New("usage series buckets are required")
 	}
 	if !slices.IsSortedFunc(bucketStarts, time.Time.Compare) || !bucketStarts[len(bucketStarts)-1].Before(filter.Until) {
-		return ModelUsageSeries{}, errors.New("usage series buckets must ascend and start before until")
+		return time.Time{}, errors.New("usage series buckets must ascend and start before until")
 	}
 	since := bucketStarts[0]
 	if filter.Since != nil {
 		since = *filter.Since
+	}
+	return since, nil
+}
+
+func (s *Store) SumModelUsageSeries(
+	ctx context.Context,
+	filter UsageSeriesFilter,
+	bucketStarts []time.Time,
+) (ModelUsageSeries, error) {
+	since, err := filter.bucketSince(bucketStarts)
+	if err != nil {
+		return ModelUsageSeries{}, err
 	}
 	series := ModelUsageSeries{BucketStarts: bucketStarts, Rows: []ModelUsageSeriesRow{}}
 	if filter.empty() {
@@ -212,6 +218,7 @@ func (s *Store) SumModelUsageSeries(
 	}
 	rows, err := s.q.SumModelCallUsageByBucket(ctx, dbsqlc.SumModelCallUsageByBucketParams{
 		BucketStarts:            bucketStarts,
+		GroupBy:                 filter.GroupBy,
 		OrgID:                   filter.OrgID,
 		ProjectIds:              filter.projectIDs(),
 		Since:                   since,
@@ -235,7 +242,7 @@ func (s *Store) SumModelUsageSeries(
 		}
 		series.Rows = append(series.Rows, ModelUsageSeriesRow{
 			Bucket:       bucket,
-			ModelID:      row.ConfiguredModelID,
+			ModelID:      storeutil.IDFromPtr(row.ConfiguredModelID),
 			ModelName:    row.ConfiguredModelName,
 			ProviderName: row.ModelProviderConfigName,
 			ProfileID:    storeutil.IDFromPtr(row.AgentProfileID),

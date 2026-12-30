@@ -1,4 +1,4 @@
-import { useProjectUsage } from '@omnara/react'
+import { useProjectMachineUsage, useProjectUsage } from '@omnara/react'
 import { Link } from '@tanstack/react-router'
 
 import { ProjectPageFrame } from '@/components/projects/ProjectPageFrame'
@@ -39,6 +39,10 @@ function ProjectUsage({
   const view = useUsageViewState()
   const range = view.range
   const query = useProjectUsage(orgId, projectId, range.window)
+  const machines = useProjectMachineUsage(orgId, projectId, {
+    ...range.window,
+    groupBy: 'machine_pool',
+  })
   const filtered = !isDefaultUsageRange(range)
   return (
     <section className="flex flex-col gap-4">
@@ -52,6 +56,7 @@ function ProjectUsage({
         />
       </div>
       <UsageReportView
+        machineQuery={machines}
         query={query}
         chart={
           <UsageTimeseriesPanel
@@ -72,8 +77,8 @@ function ProjectUsage({
         }
         emptyMessage={
           filtered
-            ? 'No model usage in this time range.'
-            : `No model usage in the last ${String(defaultUsageDays)} days. Usage shows up here once you send a message to an agent.`
+            ? 'No usage in this time range.'
+            : `No usage in the last ${String(defaultUsageDays)} days. Send a message to an agent to get started.`
         }
         emptyAction={
           !filtered && (

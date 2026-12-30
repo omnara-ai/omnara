@@ -1,5 +1,6 @@
 import {
   useAgentProfile,
+  useAgentProfileMachineUsage,
   useAgentProfileUsage,
   useCreateAgent,
   useCronTriggers,
@@ -263,9 +264,11 @@ function ProfileUsageTab({
   const range = useCurrentUsageRange(selectedRange)
   // Subagents launched by the profile's agents count toward its usage, as on its card.
   const [includeSubagents, setIncludeSubagents] = useState(true)
-  const query = useAgentProfileUsage(orgId, projectId, profileId, {
-    ...range.window,
-    includeSubagents,
+  const filters = { ...range.window, includeSubagents }
+  const query = useAgentProfileUsage(orgId, projectId, profileId, filters)
+  const machines = useAgentProfileMachineUsage(orgId, projectId, profileId, {
+    ...filters,
+    groupBy: 'machine_pool',
   })
   return (
     <div className="flex flex-col gap-4">
@@ -274,6 +277,7 @@ function ProfileUsageTab({
         <FiltersMenu subagents={{ checked: includeSubagents, onChange: setIncludeSubagents }} />
       </div>
       <UsageReportView
+        machineQuery={machines}
         query={query}
         budget={
           canManageBudget && (
@@ -297,8 +301,8 @@ function ProfileUsageTab({
         }
         emptyMessage={
           !isDefaultUsageRange(range)
-            ? 'No model usage from this profile in this time range.'
-            : `No model usage from this profile in the last ${String(defaultUsageDays)} days. Launch an agent and send it a message to get started.`
+            ? 'No usage from this profile in this time range.'
+            : `No usage from this profile in the last ${String(defaultUsageDays)} days. Launch an agent and send it a message to get started.`
         }
         emptyAction={isDefaultUsageRange(range) && emptyAction}
       />

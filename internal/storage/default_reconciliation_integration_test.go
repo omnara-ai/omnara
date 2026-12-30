@@ -267,12 +267,12 @@ model:
 	tag, err := pool.Exec(ctx, `
 		INSERT INTO machines(
 			id, org_id, machine_pool_id, source_kind, display_name, provider,
-			lifecycle_state, lifecycle_changed_at, provider_resource_id,
+			lifecycle_state, lifecycle_changed_at, active_started_at, provider_resource_id,
 			provider_provision_attempted_at, cpu, memory_mb, cwd, env, secret_env,
 			provider_options, provider_runtime_mismatch_since, metadata, created_at, updated_at
 		)
 		SELECT $1, machine_pool.org_id, machine_pool.id, 'pool', 'runtime mismatch', machine_pool.provider,
-			'active', statement_timestamp(), 'default-reconciliation-runtime',
+			'active', statement_timestamp(), statement_timestamp(), 'default-reconciliation-runtime',
 			statement_timestamp(), 1, 512, '', '{}'::jsonb, '{}'::jsonb,
 			'{}'::jsonb, statement_timestamp(), '{}'::jsonb, statement_timestamp(), statement_timestamp()
 		FROM machine_pools machine_pool
@@ -722,12 +722,12 @@ func TestReconcileDefaultsLocksAllPoolsBeforeAffectedMachines(t *testing.T) {
 	_, err = pool.Exec(ctx, `
 INSERT INTO machines(
     id, org_id, machine_pool_id, source_kind, display_name, provider,
-    lifecycle_state, lifecycle_changed_at, provider_resource_id,
+    lifecycle_state, lifecycle_changed_at, active_started_at, provider_resource_id,
     provider_provision_attempted_at, cpu, memory_mb, cwd, env, secret_env,
     provider_options, provider_runtime_mismatch_since, metadata, created_at, updated_at
 ) VALUES (
     $1, $2, $3, 'pool', 'runtime mismatch', 'blaxel',
-    'active', statement_timestamp(), 'reconcile-pool-order-resource',
+    'active', statement_timestamp(), statement_timestamp(), 'reconcile-pool-order-resource',
     statement_timestamp(), 1, 512, '', '{}'::jsonb, '{}'::jsonb,
     '{}'::jsonb, statement_timestamp(), '{}'::jsonb, statement_timestamp(), statement_timestamp()
 )

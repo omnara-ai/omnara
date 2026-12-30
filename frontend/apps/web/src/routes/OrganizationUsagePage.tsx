@@ -1,4 +1,4 @@
-import { useOrgUsage } from '@omnara/react'
+import { useOrgMachineUsage, useOrgUsage } from '@omnara/react'
 import { Link } from '@tanstack/react-router'
 
 import { Button } from '@/components/ui/button'
@@ -16,6 +16,7 @@ export function OrganizationUsagePage() {
   const view = useUsageViewState()
   const range = view.range
   const query = useOrgUsage(activeOrg.id, range.window)
+  const machines = useOrgMachineUsage(activeOrg.id, { ...range.window, groupBy: 'machine_pool' })
   const filtered = !isDefaultUsageRange(range)
 
   return (
@@ -31,6 +32,8 @@ export function OrganizationUsagePage() {
           />
         </div>
         <UsageReportView
+          key={activeOrg.id}
+          machineQuery={machines}
           query={query}
           chart={
             <UsageTimeseriesPanel
@@ -47,8 +50,8 @@ export function OrganizationUsagePage() {
           }
           emptyMessage={
             filtered
-              ? 'No model usage in this time range.'
-              : `No model usage in the last ${String(defaultUsageDays)} days. Usage shows up here once you send a message to an agent.`
+              ? 'No usage in this time range.'
+              : `No usage in the last ${String(defaultUsageDays)} days. Send a message to an agent to get started.`
           }
           emptyAction={
             !filtered && (

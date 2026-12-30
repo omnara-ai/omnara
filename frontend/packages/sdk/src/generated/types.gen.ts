@@ -5959,6 +5959,97 @@ export type UsageTimeseriesSeries = {
 };
 
 /**
+ * Time pool machines spent `active`, split into awake and asleep. Asleep is while the machine's `connection_state` was `asleep`; awake is the rest, whether or not its daemon was connected. Counted up to now for machines still `active`.
+ */
+export type MachineUsageTotals = {
+    awake_ms: number;
+    asleep_ms: number;
+};
+
+export type UsageMachinePool = {
+    machine_pool_id: MachinePoolId;
+    /**
+     * Machine pool name, resolved even if the pool has since been deleted.
+     */
+    name: ResourceName;
+};
+
+export type MachinePoolUsageTotals = {
+    machine_pool: UsageMachinePool;
+    totals: MachineUsageTotals;
+};
+
+export type MachineUsageReportGroupBy = 'machine_pool';
+
+export type MachineUsageReport = {
+    totals: MachineUsageTotals;
+    /**
+     * Present with `group_by=machine_pool`, ordered by pool name and ID.
+     */
+    by_machine_pool?: Array<MachinePoolUsageTotals>;
+};
+
+/**
+ * Total awake or asleep time in milliseconds across pool machines.
+ */
+export type MachineUsageTimeseriesMetric = 'sum_machine_awake_ms' | 'sum_machine_asleep_ms';
+
+export type MachineUsageTimeseriesGroupBy = 'machine_pool' | 'profile';
+
+export type MachineUsageTimeseries = {
+    metric: MachineUsageTimeseriesMetric;
+    interval: UsageTimeseriesInterval;
+    group_by?: MachineUsageTimeseriesGroupBy;
+    /**
+     * IANA time zone the buckets follow.
+     */
+    timezone: string;
+    /**
+     * Start of each bucket in `timezone`, oldest first, including buckets without usage. The first bucket starts at the beginning of the interval containing `since`, but only usage at or after `since` counts.
+     */
+    bucket_starts: Array<Timestamp>;
+    /**
+     * End of the window; usage at or after this instant is excluded. Without `until`, the end of the current UTC hour, so the current hour holds usage recorded so far.
+     */
+    until: Timestamp;
+    /**
+     * All usage in the window, regardless of `metric` and `group_by`.
+     */
+    totals: MachineUsageTotals;
+    /**
+     * Without `group_by`, a single `all` series. With it, one series per ranked group, most first, then an `other` series when usage remains.
+     */
+    series: Array<MachineUsageTimeseriesSeries>;
+};
+
+export type MachineUsageTimeseriesSeries = {
+    /**
+     * `profile` and `no_profile` follow the top-level agent's profile, so subagents count with the agent that launched them; `other` folds together every group beyond `group_limit`.
+     */
+    kind: 'all' | 'machine_pool' | 'profile' | 'no_profile' | 'other';
+    /**
+     * Machine pool ID for `machine_pool` series, agent profile ID for `profile` series.
+     */
+    id?: string;
+    /**
+     * Machine pool or agent profile name, resolved even if it has since been deleted. Present with `id`.
+     */
+    name?: ResourceName;
+    /**
+     * Name of the agent profile's project, so same-named profiles in different projects can be told apart. Present on `profile` series.
+     */
+    project_name?: ResourceName;
+    /**
+     * Metric over the whole window.
+     */
+    total: number;
+    /**
+     * Metric in each bucket, aligned with `bucket_starts`.
+     */
+    values: Array<number>;
+};
+
+/**
  * Input includes uncached, cache-read, and cache-write tokens. Output includes reasoning tokens. For each call, reports use the input and output totals when known. If either total is missing, only its known parts count, so reports can understate usage.
  */
 export type UsageTokenTotals = {
@@ -6422,22 +6513,57 @@ export type AgentProfileIncludeStats = boolean;
 export type AgentProfileStatsSince = string;
 
 /**
- * Only tally model calls started at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded call.
+ * IANA time zone that decides where each bucket starts. Its offset from UTC must be a whole number of hours at each bucket start.
+ */
+export type UsageChartTimezone = string;
+
+/**
+ * Bucket width. Omit to pick one from the window length: days up to 92 days, weeks up to 730 days, months beyond. Hourly buckets are used only when requested. The window may span at most 400 buckets.
+ */
+export type UsageChartInterval = UsageTimeseriesInterval;
+
+/**
+ * With `group_by`, how many groups get their own series, ranked by the metric. The rest are folded into one `other` series.
+ */
+export type UsageChartGroupLimit = number;
+
+/**
+ * Only count usage from these projects.
+ */
+export type UsageChartProjectIds = Array<ProjectId>;
+
+/**
+ * Only count usage from top-level agents launched from these agent profiles.
+ */
+export type UsageChartAgentProfileIds = Array<AgentProfileId>;
+
+/**
+ * With `agent_profile_ids`, also count usage from subagents spawned by those agents.
+ */
+export type UsageChartIncludeSubagents = boolean;
+
+/**
+ * Set to `machine_pool` to include the breakdown by pool.
+ */
+export type MachineUsageGroupBy = MachineUsageReportGroupBy;
+
+/**
+ * Only tally model calls started and machine time spent at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded usage.
  */
 export type UsageSince = string;
 
 /**
- * Only tally model calls started before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include calls up to now.
+ * Only tally model calls started and machine time spent before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include usage up to now.
  */
 export type UsageUntil = string;
 
 /**
- * Only tally model calls from these projects. Cannot be combined with `exclude_project_ids`.
+ * Only tally usage from these projects. Cannot be combined with `exclude_project_ids`.
  */
 export type UsageIncludeProjectIds = Array<ProjectId>;
 
 /**
- * Tally model calls from every readable project except these. Cannot be combined with `include_project_ids`.
+ * Tally usage from every readable project except these. Cannot be combined with `include_project_ids`.
  */
 export type UsageExcludeProjectIds = Array<ProjectId>;
 
@@ -8653,19 +8779,19 @@ export type GetOrgUsageData = {
     };
     query?: {
         /**
-         * Only tally model calls started at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded call.
+         * Only tally model calls started and machine time spent at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded usage.
          */
         since?: string;
         /**
-         * Only tally model calls started before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include calls up to now.
+         * Only tally model calls started and machine time spent before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include usage up to now.
          */
         until?: string;
         /**
-         * Only tally model calls from these projects. Cannot be combined with `exclude_project_ids`.
+         * Only tally usage from these projects. Cannot be combined with `exclude_project_ids`.
          */
         include_project_ids?: Array<ProjectId>;
         /**
-         * Tally model calls from every readable project except these. Cannot be combined with `include_project_ids`.
+         * Tally usage from every readable project except these. Cannot be combined with `include_project_ids`.
          */
         exclude_project_ids?: Array<ProjectId>;
     };
@@ -8722,6 +8848,93 @@ export type GetOrgUsageResponses = {
 
 export type GetOrgUsageResponse = GetOrgUsageResponses[keyof GetOrgUsageResponses];
 
+export type GetOrgMachineUsageData = {
+    body?: never;
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: OrganizationId;
+    };
+    query?: {
+        /**
+         * Only tally model calls started and machine time spent at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded usage.
+         */
+        since?: string;
+        /**
+         * Only tally model calls started and machine time spent before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include usage up to now.
+         */
+        until?: string;
+        /**
+         * Only tally usage from these projects. Cannot be combined with `exclude_project_ids`.
+         */
+        include_project_ids?: Array<ProjectId>;
+        /**
+         * Tally usage from every readable project except these. Cannot be combined with `include_project_ids`.
+         */
+        exclude_project_ids?: Array<ProjectId>;
+        /**
+         * Set to `machine_pool` to include the breakdown by pool.
+         */
+        group_by?: MachineUsageReportGroupBy;
+    };
+    url: '/orgs/{orgID}/machine-usage';
+};
+
+export type GetOrgMachineUsageErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type GetOrgMachineUsageError = GetOrgMachineUsageErrors[keyof GetOrgMachineUsageErrors];
+
+export type GetOrgMachineUsageResponses = {
+    /**
+     * Machine usage totals for the organization.
+     */
+    200: MachineUsageReport;
+};
+
+export type GetOrgMachineUsageResponse = GetOrgMachineUsageResponses[keyof GetOrgMachineUsageResponses];
+
 export type GetOrgUsageTimeseriesData = {
     body?: never;
     path: {
@@ -8732,11 +8945,11 @@ export type GetOrgUsageTimeseriesData = {
     };
     query?: {
         /**
-         * Only tally model calls started at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded call.
+         * Only tally model calls started and machine time spent at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded usage.
          */
         since?: string;
         /**
-         * Only tally model calls started before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include calls up to now.
+         * Only tally model calls started and machine time spent before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include usage up to now.
          */
         until?: string;
         /**
@@ -8828,6 +9041,113 @@ export type GetOrgUsageTimeseriesResponses = {
 };
 
 export type GetOrgUsageTimeseriesResponse = GetOrgUsageTimeseriesResponses[keyof GetOrgUsageTimeseriesResponses];
+
+export type GetOrgMachineUsageTimeseriesData = {
+    body?: never;
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: OrganizationId;
+    };
+    query?: {
+        /**
+         * Only tally model calls started and machine time spent at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded usage.
+         */
+        since?: string;
+        /**
+         * Only tally model calls started and machine time spent before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include usage up to now.
+         */
+        until?: string;
+        /**
+         * IANA time zone that decides where each bucket starts. Its offset from UTC must be a whole number of hours at each bucket start.
+         */
+        timezone?: string;
+        /**
+         * Bucket width. Omit to pick one from the window length: days up to 92 days, weeks up to 730 days, months beyond. Hourly buckets are used only when requested. The window may span at most 400 buckets.
+         */
+        interval?: UsageTimeseriesInterval;
+        /**
+         * Value plotted in each bucket. Defaults to `sum_machine_awake_ms`.
+         */
+        metric?: MachineUsageTimeseriesMetric;
+        /**
+         * Break the metric down into one series per group. Omit for a single series.
+         */
+        group_by?: MachineUsageTimeseriesGroupBy;
+        /**
+         * With `group_by`, how many groups get their own series, ranked by the metric. The rest are folded into one `other` series.
+         */
+        group_limit?: number;
+        /**
+         * Only count usage from these projects.
+         */
+        project_ids?: Array<ProjectId>;
+        /**
+         * Only count usage from top-level agents launched from these agent profiles.
+         */
+        agent_profile_ids?: Array<AgentProfileId>;
+        /**
+         * With `agent_profile_ids`, also count usage from subagents spawned by those agents.
+         */
+        include_subagents?: boolean;
+    };
+    url: '/orgs/{orgID}/machine-usage/timeseries';
+};
+
+export type GetOrgMachineUsageTimeseriesErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type GetOrgMachineUsageTimeseriesError = GetOrgMachineUsageTimeseriesErrors[keyof GetOrgMachineUsageTimeseriesErrors];
+
+export type GetOrgMachineUsageTimeseriesResponses = {
+    /**
+     * Machine usage timeseries.
+     */
+    200: MachineUsageTimeseries;
+};
+
+export type GetOrgMachineUsageTimeseriesResponse = GetOrgMachineUsageTimeseriesResponses[keyof GetOrgMachineUsageTimeseriesResponses];
 
 export type ListOrgAgentsData = {
     body?: never;
@@ -9412,11 +9732,11 @@ export type GetProjectUsageData = {
     };
     query?: {
         /**
-         * Only tally model calls started at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded call.
+         * Only tally model calls started and machine time spent at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded usage.
          */
         since?: string;
         /**
-         * Only tally model calls started before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include calls up to now.
+         * Only tally model calls started and machine time spent before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include usage up to now.
          */
         until?: string;
     };
@@ -9472,6 +9792,89 @@ export type GetProjectUsageResponses = {
 };
 
 export type GetProjectUsageResponse = GetProjectUsageResponses[keyof GetProjectUsageResponses];
+
+export type GetProjectMachineUsageData = {
+    body?: never;
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: OrganizationId;
+        /**
+         * Project ID (proj_...).
+         */
+        projectID: ProjectId;
+    };
+    query?: {
+        /**
+         * Only tally model calls started and machine time spent at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded usage.
+         */
+        since?: string;
+        /**
+         * Only tally model calls started and machine time spent before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include usage up to now.
+         */
+        until?: string;
+        /**
+         * Set to `machine_pool` to include the breakdown by pool.
+         */
+        group_by?: MachineUsageReportGroupBy;
+    };
+    url: '/orgs/{orgID}/projects/{projectID}/machine-usage';
+};
+
+export type GetProjectMachineUsageErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type GetProjectMachineUsageError = GetProjectMachineUsageErrors[keyof GetProjectMachineUsageErrors];
+
+export type GetProjectMachineUsageResponses = {
+    /**
+     * Machine usage totals for the project.
+     */
+    200: MachineUsageReport;
+};
+
+export type GetProjectMachineUsageResponse = GetProjectMachineUsageResponses[keyof GetProjectMachineUsageResponses];
 
 export type ListOrgMembersData = {
     body?: never;
@@ -14459,11 +14862,11 @@ export type GetAgentProfileUsageData = {
     };
     query?: {
         /**
-         * Only tally model calls started at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded call.
+         * Only tally model calls started and machine time spent at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded usage.
          */
         since?: string;
         /**
-         * Only tally model calls started before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include calls up to now.
+         * Only tally model calls started and machine time spent before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include usage up to now.
          */
         until?: string;
         /**
@@ -14523,6 +14926,97 @@ export type GetAgentProfileUsageResponses = {
 };
 
 export type GetAgentProfileUsageResponse = GetAgentProfileUsageResponses[keyof GetAgentProfileUsageResponses];
+
+export type GetAgentProfileMachineUsageData = {
+    body?: never;
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: OrganizationId;
+        /**
+         * Project ID (proj_...).
+         */
+        projectID: ProjectId;
+        /**
+         * Agent profile ID (aprf_...).
+         */
+        agentProfileID: AgentProfileId;
+    };
+    query?: {
+        /**
+         * Only tally model calls started and machine time spent at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded usage.
+         */
+        since?: string;
+        /**
+         * Only tally model calls started and machine time spent before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include usage up to now.
+         */
+        until?: string;
+        /**
+         * Also include usage from subagents spawned, at every depth, by agents launched from this profile. Defaults to false.
+         */
+        include_subagents?: boolean;
+        /**
+         * Set to `machine_pool` to include the breakdown by pool.
+         */
+        group_by?: MachineUsageReportGroupBy;
+    };
+    url: '/orgs/{orgID}/projects/{projectID}/agent-profiles/{agentProfileID}/machine-usage';
+};
+
+export type GetAgentProfileMachineUsageErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type GetAgentProfileMachineUsageError = GetAgentProfileMachineUsageErrors[keyof GetAgentProfileMachineUsageErrors];
+
+export type GetAgentProfileMachineUsageResponses = {
+    /**
+     * Machine usage totals for the agent profile.
+     */
+    200: MachineUsageReport;
+};
+
+export type GetAgentProfileMachineUsageResponse = GetAgentProfileMachineUsageResponses[keyof GetAgentProfileMachineUsageResponses];
 
 export type UpdateAgentProfileData = {
     body: UpdateAgentProfileRequest;
@@ -15794,11 +16288,11 @@ export type GetAgentUsageData = {
     };
     query?: {
         /**
-         * Only tally model calls started at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded call.
+         * Only tally model calls started and machine time spent at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded usage.
          */
         since?: string;
         /**
-         * Only tally model calls started before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include calls up to now.
+         * Only tally model calls started and machine time spent before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include usage up to now.
          */
         until?: string;
         /**
@@ -15858,6 +16352,97 @@ export type GetAgentUsageResponses = {
 };
 
 export type GetAgentUsageResponse = GetAgentUsageResponses[keyof GetAgentUsageResponses];
+
+export type GetAgentMachineUsageData = {
+    body?: never;
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: OrganizationId;
+        /**
+         * Project ID (proj_...).
+         */
+        projectID: ProjectId;
+        /**
+         * Agent ID (agt_...).
+         */
+        agentID: AgentId;
+    };
+    query?: {
+        /**
+         * Only tally model calls started and machine time spent at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded usage.
+         */
+        since?: string;
+        /**
+         * Only tally model calls started and machine time spent before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include usage up to now.
+         */
+        until?: string;
+        /**
+         * Also include usage from this agent's subagents at every depth. Defaults to false.
+         */
+        include_subagents?: boolean;
+        /**
+         * Set to `machine_pool` to include the breakdown by pool.
+         */
+        group_by?: MachineUsageReportGroupBy;
+    };
+    url: '/orgs/{orgID}/projects/{projectID}/agents/{agentID}/machine-usage';
+};
+
+export type GetAgentMachineUsageErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type GetAgentMachineUsageError = GetAgentMachineUsageErrors[keyof GetAgentMachineUsageErrors];
+
+export type GetAgentMachineUsageResponses = {
+    /**
+     * Machine usage totals for the agent.
+     */
+    200: MachineUsageReport;
+};
+
+export type GetAgentMachineUsageResponse = GetAgentMachineUsageResponses[keyof GetAgentMachineUsageResponses];
 
 export type ArchiveAgentData = {
     body?: never;

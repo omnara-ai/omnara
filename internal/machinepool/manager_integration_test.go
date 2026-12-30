@@ -1494,7 +1494,7 @@ func insertPoolMachineForManagerTestWithFields(
 				org_id, machine_pool_id, source_kind, display_name, provider, lifecycle_state,
 				lifecycle_changed_at, provider_resource_id, provider_provision_attempted_at,
 				cpu, memory_mb, cwd, env, secret_env, provider_options, next_reconcile_after,
-				metadata, created_at, updated_at, delete_reason_code
+				metadata, created_at, updated_at, delete_reason_code, active_started_at
 			)
 			VALUES (
 				$1, $2, 'pool', 'pool machine', $3, $4, $12, nullif($5, ''),
@@ -1505,7 +1505,8 @@ func insertPoolMachineForManagerTestWithFields(
 				coalesce(nullif($11::jsonb, 'null'::jsonb), '{}'::jsonb),
 				CASE WHEN $4 IN ('active', 'deleted') THEN NULL::timestamptz ELSE $12::timestamptz END,
 				'{}'::jsonb, $12, $12,
-				CASE WHEN $4 IN ('deleting', 'delete_failed') THEN 'test_cleanup' END
+				CASE WHEN $4 IN ('deleting', 'delete_failed') THEN 'test_cleanup' END,
+				CASE WHEN $4 = 'active' THEN $12::timestamptz END
 			)
 			RETURNING id
 			`,

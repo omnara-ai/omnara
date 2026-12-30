@@ -51,120 +51,61 @@ func (w UsageWindow) Validate() error {
 	return nil
 }
 
-type SumOrgModelUsageInput struct {
-	OrgID             uuid.UUID
-	Window            UsageWindow
-	AllProjects       bool
-	IncludeProjectIDs []uuid.UUID
-	ExcludeProjectIDs []uuid.UUID
+type UsageReportFilter struct {
+	OrgID                   uuid.UUID
+	Window                  UsageWindow
+	AllProjects             bool
+	ProjectIDs              []uuid.UUID
+	ExcludeProjectIDs       []uuid.UUID
+	AgentProfileID          *uuid.UUID
+	IncludeProfileSubagents bool
+	AgentIDs                []uuid.UUID
 }
 
-type SumProjectModelUsageInput struct {
-	OrgID     uuid.UUID
-	ProjectID uuid.UUID
-	Window    UsageWindow
-}
-
-type SumAgentProfileModelUsageInput struct {
-	OrgID            uuid.UUID
-	ProjectID        uuid.UUID
-	AgentProfileID   uuid.UUID
-	IncludeSubagents bool
-	Window           UsageWindow
-}
-
-type SumAgentsModelUsageInput struct {
-	OrgID     uuid.UUID
-	ProjectID uuid.UUID
-	AgentIDs  []uuid.UUID
-	Window    UsageWindow
-}
-
-func (s *Store) SumOrgModelUsage(ctx context.Context, input SumOrgModelUsageInput) ([]ModelUsageRecord, error) {
-	if input.OrgID == uuid.Nil {
-		return nil, errors.New("org is required")
+func (f UsageReportFilter) validate() error {
+	if f.OrgID == uuid.Nil {
+		return errors.New("org is required")
 	}
-	if err := input.Window.Validate(); err != nil {
+	if f.AllProjects && len(f.ProjectIDs) > 0 {
+		return errors.New("cannot combine all projects with included project ids")
+	}
+	if !f.AllProjects && len(f.ExcludeProjectIDs) > 0 {
+		return errors.New("excluding projects requires all projects")
+	}
+	if f.AgentProfileID != nil || f.AgentIDs != nil {
+		if len(f.ProjectIDs) != 1 || f.ProjectIDs[0] == uuid.Nil {
+			return errors.New("agent usage requires one project")
+		}
+		if f.AgentProfileID != nil && (f.AgentIDs != nil || *f.AgentProfileID == uuid.Nil) {
+			return errors.New("expected a single profile or a list of agents")
+		}
+	}
+	if f.IncludeProfileSubagents && f.AgentProfileID == nil {
+		return errors.New("including profile subagents requires a profile")
+	}
+	return f.Window.Validate()
+}
+
+func (f UsageReportFilter) empty() bool {
+	return (!f.AllProjects && len(f.ProjectIDs) == 0) || (f.AgentIDs != nil && len(f.AgentIDs) == 0)
+}
+
+func (s *Store) SumModelUsage(ctx context.Context, f UsageReportFilter) ([]ModelUsageRecord, error) {
+	if err := f.validate(); err != nil {
 		return nil, err
+	}
+	if f.empty() {
+		return nil, nil
 	}
 	params := dbsqlc.SumModelCallUsageByModelParams{
-		OrgID: input.OrgID, Since: input.Window.Since, Until: input.Window.Until,
+		OrgID: f.OrgID, Since: f.Window.Since, Until: f.Window.Until, ExcludeProjectIds: f.ExcludeProjectIDs,
+		AgentProfileID: f.AgentProfileID, IncludeProfileSubagents: f.IncludeProfileSubagents, AgentIds: f.AgentIDs,
 	}
-	if input.AllProjects {
-		if len(input.IncludeProjectIDs) > 0 {
-			return nil, errors.New("cannot combine all projects with included project ids")
-		}
-		params.ExcludeProjectIds = input.ExcludeProjectIDs
-	} else {
-		if len(input.ExcludeProjectIDs) > 0 {
-			return nil, errors.New("excluding projects requires all projects")
-		}
-		if len(input.IncludeProjectIDs) == 0 {
-			return []ModelUsageRecord{}, nil
-		}
-		params.IncludeProjectIds = input.IncludeProjectIDs
+	if len(f.ProjectIDs) == 1 {
+		params.ProjectID = &f.ProjectIDs[0]
+	} else if !f.AllProjects {
+		params.IncludeProjectIds = f.ProjectIDs
 	}
-	return s.sumModelUsage(ctx, params)
-}
-
-func (s *Store) SumProjectModelUsage(ctx context.Context, input SumProjectModelUsageInput) ([]ModelUsageRecord, error) {
-	if input.OrgID == uuid.Nil || input.ProjectID == uuid.Nil {
-		return nil, errors.New("org and project are required")
-	}
-	if err := input.Window.Validate(); err != nil {
-		return nil, err
-	}
-	return s.sumModelUsage(ctx, dbsqlc.SumModelCallUsageByModelParams{
-		OrgID:     input.OrgID,
-		ProjectID: &input.ProjectID,
-		Since:     input.Window.Since,
-		Until:     input.Window.Until,
-	})
-}
-
-func (s *Store) SumAgentProfileModelUsage(
-	ctx context.Context,
-	input SumAgentProfileModelUsageInput,
-) ([]ModelUsageRecord, error) {
-	if input.OrgID == uuid.Nil || input.ProjectID == uuid.Nil || input.AgentProfileID == uuid.Nil {
-		return nil, errors.New("org, project, and agent profile are required")
-	}
-	if err := input.Window.Validate(); err != nil {
-		return nil, err
-	}
-	return s.sumModelUsage(ctx, dbsqlc.SumModelCallUsageByModelParams{
-		OrgID:                   input.OrgID,
-		ProjectID:               &input.ProjectID,
-		AgentProfileID:          &input.AgentProfileID,
-		IncludeProfileSubagents: input.IncludeSubagents,
-		Since:                   input.Window.Since,
-		Until:                   input.Window.Until,
-	})
-}
-
-func (s *Store) SumAgentsModelUsage(ctx context.Context, input SumAgentsModelUsageInput) ([]ModelUsageRecord, error) {
-	if input.OrgID == uuid.Nil || input.ProjectID == uuid.Nil {
-		return nil, errors.New("org and project are required")
-	}
-	if len(input.AgentIDs) == 0 {
-		return nil, errors.New("at least one agent is required")
-	}
-	if err := input.Window.Validate(); err != nil {
-		return nil, err
-	}
-	return s.sumModelUsage(ctx, dbsqlc.SumModelCallUsageByModelParams{
-		OrgID:     input.OrgID,
-		ProjectID: &input.ProjectID,
-		AgentIds:  input.AgentIDs,
-		Since:     input.Window.Since,
-		Until:     input.Window.Until,
-	})
-}
-
-func (s *Store) sumModelUsage(
-	ctx context.Context,
-	params dbsqlc.SumModelCallUsageByModelParams,
-) ([]ModelUsageRecord, error) {
 	rows, err := s.q.SumModelCallUsageByModel(ctx, params)
 	if err != nil {
 		return nil, fmt.Errorf("sum model usage: %w", err)

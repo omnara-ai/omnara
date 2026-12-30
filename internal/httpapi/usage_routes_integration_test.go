@@ -6,18 +6,26 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
+	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/publicid"
+	"github.com/omnara-ai/omnara/internal/secrets"
 	"github.com/omnara-ai/omnara/internal/storage"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
+	"github.com/omnara-ai/omnara/internal/storage/secretstore"
 	"github.com/omnara-ai/omnara/internal/testutil"
+	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
 	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
 )
@@ -44,51 +52,81 @@ func TestUsageRoutes(t *testing.T) {
 		},
 		"0.0125",
 	)
-	child := spawnHTTPSubagentForTest(t, ctx, store, parent, parentLaunch.AgentConfig.ID, "usage-child", "worker")
+	child := spawnHTTPProfiledSubagentForTest(t, ctx, store, parentLaunch, "usage-child")
 	recordHTTPModelUsageForAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID, child,
 		modeltest.UncachedUsage(50, 10), "")
 	grandchild := spawnHTTPSubagentForTest(t, ctx, store, child, parentLaunch.AgentConfig.ID, "usage-grandchild", "helper")
 	recordHTTPModelUsageForAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID, grandchild,
 		modeltest.UncachedUsage(7, 3), "0.0005")
 
+	machinePool := createHTTPUsageMachinePool(t, ctx, store, project.OrgUUID, project.AdminUserUUID)
+	usageStarted := time.Date(2026, time.January, 1, 10, 0, 0, 0, time.UTC)
+	seedHTTPMachineUsageForAgent(t, ctx, pool, machinePool, parent, usageStarted, 40*time.Minute, 10*time.Minute)
+	seedHTTPMachineUsageForAgent(t, ctx, pool, machinePool, child, usageStarted.Add(time.Hour), 25*time.Minute,
+		5*time.Minute)
+
 	parentOnly := expectedUsage{
 		modelCalls: 1, withCost: 1, cost: "0.0125",
 		input: 100, uncached: 60, cacheRead: 30, cacheWrite: 10, output: 20, reasoning: 5,
+		awakeMs: 30 * 60_000, asleepMs: 10 * 60_000, machinePoolID: machinePool.ID,
 	}
 	wholeTree := expectedUsage{
 		modelCalls: 3, withCost: 2, cost: "0.013",
 		input: 157, uncached: 117, cacheRead: 30, cacheWrite: 10, output: 33, reasoning: 5,
+		awakeMs: 50 * 60_000, asleepMs: 15 * 60_000, machinePoolID: machinePool.ID,
 	}
 	parentPath := project.ProjectPath + "/agents/" + testPublicID(t, publicid.KindAgent, parent.ID)
 	profilePath := project.ProjectPath + "/agent-profiles/" +
 		testPublicID(t, publicid.KindAgentProfile, parent.AgentProfileID)
+	childProfileID := testPublicID(t, publicid.KindAgentProfile, child.AgentProfileID)
 
 	get := func(path string) map[string]any {
 		t.Helper()
 		return requestJSONWithHeaders(t, handler, http.MethodGet, path, "", "", http.StatusOK,
 			authHeaders(project.AdminToken))
 	}
-	assertUsageReport(t, get(parentPath+"/usage"), parentOnly)
-	assertUsageReport(t, get(parentPath+"/usage?include_subagents=false"), parentOnly)
-	assertUsageReport(t, get(parentPath+"/usage?include_subagents=true"), wholeTree)
-	assertUsageReport(t, get(profilePath+"/usage"), parentOnly)
-	assertUsageReport(t, get(profilePath+"/usage?include_subagents=false"), parentOnly)
-	assertUsageReport(t, get(profilePath+"/usage?include_subagents=true"), wholeTree)
-	assertUsageReport(t, get(project.ProjectPath+"/usage"), wholeTree)
+	check := func(token, path string, want expectedUsage) {
+		t.Helper()
+		fetch := func(path string) map[string]any {
+			t.Helper()
+			return requestJSONWithHeaders(t, handler, http.MethodGet, path, "", "", http.StatusOK, authHeaders(token))
+		}
+		assertUsageReport(t, fetch(path), want)
+		path = strings.Replace(path, "/usage", "/machine-usage", 1)
+		totals := fetch(path)
+		require.NotContains(t, totals, "by_machine_pool")
+		assertMachineUsageTotals(t, path, totals["totals"], want)
+		separator := "?"
+		if strings.Contains(path, "?") {
+			separator = "&"
+		}
+		grouped := fetch(path + separator + "group_by=machine_pool")
+		require.Equal(t, totals["totals"], grouped["totals"], path)
+		assertPoolBreakdown(t, grouped, want)
+	}
+	check(project.AdminToken, parentPath+"/usage", parentOnly)
+	check(project.AdminToken, parentPath+"/usage?include_subagents=false", parentOnly)
+	check(project.AdminToken, parentPath+"/usage?include_subagents=true", wholeTree)
+	check(project.AdminToken, profilePath+"/usage", parentOnly)
+	check(project.AdminToken, profilePath+"/usage?include_subagents=false", parentOnly)
+	check(project.AdminToken, profilePath+"/usage?include_subagents=true", wholeTree)
+	check(project.AdminToken, project.ProjectPath+"/usage", wholeTree)
 	orgUsagePath := "/api/v1/orgs/" + project.OrgID + "/usage"
-	assertUsageReport(t, get(orgUsagePath), wholeTree)
+	check(project.AdminToken, orgUsagePath, wholeTree)
 
 	nothing := expectedUsage{cost: "0"}
 	window := "since=2000-01-01T00:00:00Z&until=2100-01-01T00:00:00Z"
+	childProfilePath := project.ProjectPath + "/agent-profiles/" + childProfileID
+	check(project.AdminToken, childProfilePath+"/usage?include_subagents=true", nothing)
 
 	// Profile lists carry each profile's stats on request, matching its usage
 	// report with subagents.
 	profileID := testPublicID(t, publicid.KindAgentProfile, parent.AgentProfileID)
-	profileStats := func(path string) map[string]any {
+	profileStats := func(path, id string) map[string]any {
 		t.Helper()
 		for _, raw := range testutil.RequireType[[]any](t, get(path)["data"]) {
 			row := testutil.RequireType[map[string]any](t, raw)
-			if row["id"] != profileID {
+			if row["id"] != id {
 				continue
 			}
 			stats, ok := row["stats"]
@@ -97,21 +135,28 @@ func TestUsageRoutes(t *testing.T) {
 			}
 			return testutil.RequireType[map[string]any](t, stats)
 		}
-		t.Fatalf("%s did not list profile %s", path, profileID)
+		t.Fatalf("%s did not list profile %s", path, id)
 		return nil
 	}
-	require.Nil(t, profileStats(project.ProjectPath+"/agent-profiles"), "stats without include_stats")
+	require.Nil(t, profileStats(project.ProjectPath+"/agent-profiles", profileID), "stats without include_stats")
 	for _, path := range []string{
 		project.ProjectPath + "/agent-profiles?include_stats=true",
 		"/api/v1/orgs/" + project.OrgID + "/agent-profiles?include_stats=true&stats_since=2000-01-01T00:00:00Z",
 	} {
-		stats := profileStats(path)
+		stats := profileStats(path, profileID)
 		if stats["agent_count"] != float64(1) {
 			t.Fatalf("%s agent_count = %v, want 1", path, stats["agent_count"])
 		}
 		assertUsageTotals(t, path, testutil.RequireType[map[string]any](t, stats["usage"]), wholeTree)
+		childStats := profileStats(path, childProfileID)
+		if childStats["agent_count"] != float64(0) {
+			t.Fatalf("%s child profile agent_count = %v, want 0", path, childStats["agent_count"])
+		}
+		assertUsageTotals(t, path+" child profile", testutil.RequireType[map[string]any](t, childStats["usage"]),
+			nothing)
 	}
-	future := profileStats(project.ProjectPath + "/agent-profiles?include_stats=true&stats_since=2100-01-01T00:00:00Z")
+	future := profileStats(project.ProjectPath+"/agent-profiles?include_stats=true&stats_since=2100-01-01T00:00:00Z",
+		profileID)
 	assertUsageTotals(t, "future stats", testutil.RequireType[map[string]any](t, future["usage"]), nothing)
 
 	// Agent lists carry each agent's usage with its subagents on request.
@@ -131,6 +176,7 @@ func TestUsageRoutes(t *testing.T) {
 	childID := testPublicID(t, publicid.KindAgent, child.ID)
 	childTree := expectedUsage{
 		modelCalls: 2, withCost: 1, cost: "0.0005", input: 57, uncached: 57, output: 13,
+		awakeMs: 20 * 60_000, asleepMs: 5 * 60_000,
 	}
 	for _, path := range []string{
 		project.ProjectPath + "/agents?include_subagents=true&include_usage=true",
@@ -144,12 +190,19 @@ func TestUsageRoutes(t *testing.T) {
 	merged, err := store.Identity().MergeHourlyModelCosts(ctx, 10_000)
 	require.NoError(t, err)
 	require.Equal(t, int64(3), merged)
-	assertUsageReport(t, get(parentPath+"/usage?include_subagents=true"), wholeTree)
-	assertUsageReport(t, get(profilePath+"/usage?include_subagents=true"), wholeTree)
-	assertUsageReport(t, get(orgUsagePath), wholeTree)
-	mergedStats := profileStats(project.ProjectPath + "/agent-profiles?include_stats=true")
+	merged, err = store.Execution().MergeHourlyMachineUsage(ctx, 10_000)
+	require.NoError(t, err)
+	require.Equal(t, int64(4), merged)
+	check(project.AdminToken, parentPath+"/usage?include_subagents=true", wholeTree)
+	check(project.AdminToken, profilePath+"/usage?include_subagents=true", wholeTree)
+	check(project.AdminToken, childProfilePath+"/usage?include_subagents=true", nothing)
+	check(project.AdminToken, orgUsagePath, wholeTree)
+	mergedStats := profileStats(project.ProjectPath+"/agent-profiles?include_stats=true", profileID)
 	assertUsageTotals(t, "merged profile stats", testutil.RequireType[map[string]any](t, mergedStats["usage"]),
 		wholeTree)
+	mergedChildStats := profileStats(project.ProjectPath+"/agent-profiles?include_stats=true", childProfileID)
+	assertUsageTotals(t, "merged child profile stats",
+		testutil.RequireType[map[string]any](t, mergedChildStats["usage"]), nothing)
 	assertUsageTotals(t, "merged agent list",
 		agentUsage(project.ProjectPath + "/agents?include_subagents=true&include_usage=true")[parentID], wholeTree)
 	for _, scope := range []struct {
@@ -162,9 +215,9 @@ func TestUsageRoutes(t *testing.T) {
 		{orgUsagePath, wholeTree},
 	} {
 		path := scope.path
-		assertUsageReport(t, get(path+"?"+window), scope.want)
-		assertUsageReport(t, get(path+"?since=2100-01-01T00:00:00Z"), nothing)
-		assertUsageReport(t, get(path+"?until=2000-01-01T00:00:00Z"), nothing)
+		check(project.AdminToken, path+"?"+window, scope.want)
+		check(project.AdminToken, path+"?since=2100-01-01T00:00:00Z", nothing)
+		check(project.AdminToken, path+"?until=2000-01-01T00:00:00Z", nothing)
 		requestJSONWithHeaders(t, handler, http.MethodGet,
 			path+"?since=2100-01-01T00:00:00Z&until=2000-01-01T00:00:00Z", "", "", http.StatusBadRequest,
 			authHeaders(project.AdminToken))
@@ -174,14 +227,14 @@ func TestUsageRoutes(t *testing.T) {
 		`{"name":"Usage Empty"}`, "idem-usage-empty-project", http.StatusCreated, authHeaders(project.AdminToken))
 	emptyProjectID := testutil.RequireType[string](t, fresh["id"])
 	emptyPath := "/api/v1/orgs/" + project.OrgID + "/projects/" + emptyProjectID + "/usage"
-	assertUsageReport(t, get(emptyPath), nothing)
+	check(project.AdminToken, emptyPath, nothing)
 
-	assertUsageReport(t, get(orgUsagePath+"?include_project_ids="+project.ProjectID), wholeTree)
-	assertUsageReport(t, get(orgUsagePath+"?include_project_ids="+emptyProjectID), nothing)
-	assertUsageReport(t,
-		get(orgUsagePath+"?include_project_ids="+project.ProjectID+"&include_project_ids="+emptyProjectID), wholeTree)
-	assertUsageReport(t, get(orgUsagePath+"?exclude_project_ids="+project.ProjectID), nothing)
-	assertUsageReport(t, get(orgUsagePath+"?exclude_project_ids="+emptyProjectID), wholeTree)
+	check(project.AdminToken, orgUsagePath+"?include_project_ids="+project.ProjectID, wholeTree)
+	check(project.AdminToken, orgUsagePath+"?include_project_ids="+emptyProjectID, nothing)
+	check(project.AdminToken,
+		orgUsagePath+"?include_project_ids="+project.ProjectID+"&include_project_ids="+emptyProjectID, wholeTree)
+	check(project.AdminToken, orgUsagePath+"?exclude_project_ids="+project.ProjectID, nothing)
+	check(project.AdminToken, orgUsagePath+"?exclude_project_ids="+emptyProjectID, wholeTree)
 	for _, query := range []string{
 		"include_project_ids=" + project.ProjectID + "&exclude_project_ids=" + emptyProjectID,
 		"include_project_ids=not-a-project",
@@ -218,16 +271,20 @@ func TestUsageRoutes(t *testing.T) {
 		return requestJSONWithHeaders(t, handler, http.MethodGet, path, "", "", status, authHeaders(token))
 	}
 	viewer := memberToken("usage-viewer@example.com", project.ProjectUUID)
-	assertUsageReport(t, getAs(viewer, orgUsagePath, http.StatusOK), wholeTree)
-	assertUsageReport(t, getAs(viewer, orgUsagePath+"?exclude_project_ids="+project.ProjectID, http.StatusOK), nothing)
+	check(viewer, orgUsagePath, wholeTree)
+	check(viewer, orgUsagePath+"?exclude_project_ids="+project.ProjectID, nothing)
 	emptyViewer := memberToken("usage-empty-viewer@example.com", mustPublicHTTPID(t, publicid.KindProject, emptyProjectID))
-	assertUsageReport(t, getAs(emptyViewer, orgUsagePath, http.StatusOK), nothing)
+	check(emptyViewer, orgUsagePath, nothing)
+	getAs(emptyViewer, "/api/v1/orgs/"+project.OrgID+"/machine-usage?include_project_ids="+project.ProjectID,
+		http.StatusNotFound)
 	getAs(emptyViewer, orgUsagePath+"?include_project_ids="+project.ProjectID, http.StatusNotFound)
 	noProjects := memberToken("usage-no-projects@example.com", uuid.Nil)
-	assertUsageReport(t, getAs(noProjects, orgUsagePath, http.StatusOK), nothing)
+	check(noProjects, orgUsagePath, nothing)
 
 	missingProfilePath := project.ProjectPath + "/agent-profiles/" +
 		testPublicID(t, publicid.KindAgentProfile, httpTestID("usage-missing-profile")) + "/usage"
+	getAs(project.AdminToken, strings.Replace(missingProfilePath, "/usage", "/machine-usage", 1), http.StatusNotFound)
+	getAs(project.AdminToken, project.ProjectPath+"/machine-usage?group_by=model", http.StatusBadRequest)
 	requestJSONWithHeaders(t, handler, http.MethodGet, missingProfilePath, "", "", http.StatusNotFound,
 		authHeaders(project.AdminToken))
 
@@ -236,21 +293,24 @@ func TestUsageRoutes(t *testing.T) {
 	_, err = store.Organizations().DeleteProject(ctx, project.OrgUUID, project.ProjectUUID,
 		httpUserPrincipal(project.AdminUserUUID))
 	require.NoError(t, err, "delete project")
-	assertUsageReport(t, get(orgUsagePath), wholeTree)
-	assertUsageReport(t, get(orgUsagePath+"?exclude_project_ids="+emptyProjectID), wholeTree)
-	assertUsageReport(t, getAs(viewer, orgUsagePath, http.StatusOK), nothing)
+	check(project.AdminToken, orgUsagePath, wholeTree)
+	check(project.AdminToken, orgUsagePath+"?exclude_project_ids="+emptyProjectID, wholeTree)
+	check(viewer, orgUsagePath, nothing)
 }
 
 type expectedUsage struct {
 	modelCalls, withCost                                      int
 	cost                                                      string
 	input, uncached, cacheRead, cacheWrite, output, reasoning int
+	awakeMs, asleepMs                                         int
+	machinePoolID                                             uuid.UUID
 }
 
 func assertUsageReport(t *testing.T, report map[string]any, want expectedUsage) {
 	t.Helper()
 	totals := testutil.RequireType[map[string]any](t, report["totals"])
 	assertUsageTotals(t, "totals", totals, want)
+	require.NotContains(t, report, "by_machine_pool")
 	byModel := testutil.RequireType[[]any](t, report["by_model"])
 	if want.modelCalls == 0 {
 		require.Len(t, byModel, 0, "by_model")
@@ -295,6 +355,165 @@ func assertUsageTotals(t *testing.T, label string, row map[string]any, want expe
 	}
 	withCost := testutil.RequireType[float64](t, cost["model_calls_with_reported_cost"])
 	require.Equal(t, want.withCost, int(withCost), "%s.cost.model_calls_with_reported_cost = %v", label, withCost)
+	require.NotContains(t, row, "machines")
+}
+
+func assertPoolBreakdown(t *testing.T, report map[string]any, want expectedUsage) {
+	t.Helper()
+	byPool := testutil.RequireType[[]any](t, report["by_machine_pool"])
+	if want.machinePoolID == uuid.Nil {
+		require.Len(t, byPool, 0, "by_machine_pool")
+	} else {
+		require.Len(t, byPool, 1, "by_machine_pool")
+		row := testutil.RequireType[map[string]any](t, byPool[0])
+		assertMachineUsageTotals(t, "by_machine_pool[0]", row["totals"], want)
+		require.Equal(t, map[string]any{
+			"machine_pool_id": testPublicID(t, publicid.KindMachinePool, want.machinePoolID), "name": "Usage Pool",
+		}, row["machine_pool"], "by_machine_pool[0].machine_pool")
+	}
+}
+
+func assertMachineUsageTotals(t *testing.T, label string, totals any, want expectedUsage) {
+	t.Helper()
+	require.Equal(t, map[string]any{"awake_ms": float64(want.awakeMs), "asleep_ms": float64(want.asleepMs)}, totals, label)
+}
+
+func TestUsageSourcesAreIndependent(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := openIntegrationDB(t, ctx)
+	var models, machines, configs atomic.Int64
+	trace := &integrationdb.QueryTrace{OnQuery: func(query string) {
+		name, _, _ := strings.Cut(query, "\n")
+		if strings.HasPrefix(name, "-- name: GetAgentConfig ") {
+			configs.Add(1)
+		}
+		if strings.Contains(name, "MachineUsage") {
+			machines.Add(1)
+		}
+		if strings.Contains(name, "ModelUsage") || strings.Contains(name, "ModelCallUsage") {
+			models.Add(1)
+		}
+	}}
+	handler := newIntegrationServer(poolWithQueryTracer(t, ctx, pool, trace))
+	project := bootstrapPublicHTTPProject(t, handler, "usage-sources")
+	agent := createHTTPRuntimeAgent(t, ctx, integrationStoreForHandler(t, handler), project.OrgUUID,
+		project.ProjectUUID, project.AdminUserUUID, "usage-profile")
+	profilePath := project.ProjectPath + "/agent-profiles/" +
+		testPublicID(t, publicid.KindAgentProfile, agent.Agent.AgentProfileID)
+	configs.Store(0)
+	for _, source := range []string{"usage", "machine-usage"} {
+		orgPath := "/api/v1/orgs/" + project.OrgID + "/" + source
+		for _, path := range []string{orgPath, orgPath + "/timeseries", profilePath + "/" + source} {
+			models.Store(0)
+			machines.Store(0)
+			requestJSONWithHeaders(t, handler, http.MethodGet, path, "", "", http.StatusOK, authHeaders(project.AdminToken))
+			used, other := models.Load(), machines.Load()
+			if source == "machine-usage" {
+				used, other = other, used
+			}
+			require.Positive(t, used, path)
+			require.Zero(t, other, path)
+			require.Zero(t, configs.Load(), path)
+		}
+	}
+}
+
+func spawnHTTPProfiledSubagentForTest(
+	t *testing.T,
+	ctx context.Context,
+	store *storage.Store,
+	parent executionstore.LaunchAgentResult,
+	name string,
+) executionstore.AgentRecord {
+	t.Helper()
+	profile, err := store.Execution().CreateAgentProfile(ctx, executionstore.CreateAgentProfileInput{
+		ProjectID: parent.Agent.ProjectID, Name: name, CurrentConfigID: parent.AgentConfig.ID,
+	})
+	require.NoError(t, err, "create %s profile", name)
+	actor, err := executionstore.AgentActorParams(parent.Agent.OrgID, parent.Agent)
+	require.NoError(t, err, "subagent actor params")
+	launch, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
+		ProjectID: parent.Agent.ProjectID, ProfileID: profile.ID,
+		LaunchedBy:   identitystore.PrincipalRecord{Type: identitystore.PrincipalTypeSystem, ID: parent.Agent.ID},
+		MessageActor: actor,
+		Subagent: &executionstore.SubagentLaunch{
+			ParentAgentID: parent.Agent.ID, Key: name, MaxDepth: agentconfig.MaxSubagentDepth,
+		},
+	})
+	require.NoError(t, err, "launch %s", name)
+	return launch.Agent
+}
+
+func createHTTPUsageMachinePool(
+	t *testing.T,
+	ctx context.Context,
+	store *storage.Store,
+	orgID, userID uuid.UUID,
+) executionstore.MachinePoolRecord {
+	t.Helper()
+	providerAuthSecret, _, err := store.Secrets().CreateSecret(ctx, secretstore.CreateSecretInput{
+		OrgID:     orgID,
+		OwnerKind: secretstore.SecretOwnerOrg,
+		Name:      "usage-pool-provider-auth",
+		Material:  secrets.GenericMaterial{Value: "test-token"},
+		Actor:     httpUserPrincipal(userID),
+	})
+	require.NoError(t, err, "create provider auth secret")
+	machinePool, err := store.Execution().CreateMachinePool(ctx, executionstore.CreateMachinePoolInput{
+		OrgID:                         orgID,
+		Name:                          "Usage Pool",
+		Provider:                      "unikraft",
+		DefaultMachineCPU:             new(1),
+		DefaultMachineMemoryMB:        new(1024),
+		DefaultMachineEnv:             json.RawMessage(`{}`),
+		DefaultMachineProviderOptions: json.RawMessage(`{"image":"test","metro":"sfo"}`),
+		ProviderAuthSecretID:          providerAuthSecret.ID,
+		MaxTotalMachines:              1,
+		MaxTotalCPU:                   new(32),
+		MaxTotalMemoryMB:              new(65536),
+		MaxMachineCPU:                 new(32),
+		MaxMachineMemoryMB:            new(65536),
+	})
+	require.NoError(t, err, "create machine pool")
+	return machinePool
+}
+
+func seedHTTPMachineUsageForAgent(
+	t *testing.T,
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	machinePool executionstore.MachinePoolRecord,
+	agent executionstore.AgentRecord,
+	started time.Time,
+	active, asleep time.Duration,
+) {
+	t.Helper()
+	ended, fellAsleep := started.Add(active), started.Add(10*time.Minute)
+	var machineID uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `
+		WITH machine AS (
+			INSERT INTO machines(org_id, machine_pool_id, source_kind, display_name, provider, lifecycle_state,
+				lifecycle_changed_at, provider_resource_id, provider_provision_attempted_at, cpu, memory_mb,
+				provider_options, active_started_at, active_ended_at, deleted_at, created_at, updated_at)
+			VALUES ($1, $2, 'pool', 'usage machine', $3, 'deleted', $7, 'usage-' || $5::uuid::text, $6, 1, 1024,
+				'{}'::jsonb, $6, $7, $7, $6, $7)
+			RETURNING org_id, id
+		)
+		INSERT INTO agent_machine_bindings(org_id, project_id, agent_id, machine_id, binding_kind, state, created_at,
+			updated_at)
+		SELECT machine.org_id, $4, $5, machine.id, 'pool', 'released', $6, $7 FROM machine
+		RETURNING machine_id
+	`, machinePool.OrgID, machinePool.ID, machinePool.Provider, agent.ProjectID, agent.ID, started, ended,
+	).Scan(&machineID), "seed released pool machine")
+	_, err := pool.Exec(ctx, `
+		INSERT INTO machine_usage_periods(
+		    machine_id, period_kind, started_at, ended_at, org_id, project_id,
+		    machine_pool_id, agent_id, agent_profile_id, merged_until
+		)
+		SELECT * FROM machine_usage_rows($1, $2, $3, $4, $5, $6, $7)
+	`, machinePool.OrgID, machineID, machinePool.ID, started, ended, fellAsleep, fellAsleep.Add(asleep))
+	require.NoError(t, err, "queue finished machine usage")
 }
 
 func recordHTTPModelUsageForAgent(

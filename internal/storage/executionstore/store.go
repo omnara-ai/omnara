@@ -32,6 +32,7 @@ type Store struct {
 	cell                 *agentexecution.AgentCell
 	pool                 *storeutil.Pool
 	q                    *dbsqlc.Queries
+	machineReports       *dbsqlc.Queries
 	integrations         *integrationstore.Store
 	machinePoolProviders MachinePoolProviders
 	identity             *identitystore.Store
@@ -51,6 +52,7 @@ func New(pool *pgxpool.Pool, config Config) *Store {
 		),
 		pool:                 db,
 		q:                    dbsqlc.New(db),
+		machineReports:       dbsqlc.New(db.UnpreparedReads()),
 		integrations:         config.Integrations,
 		machinePoolProviders: config.MachinePoolProviders,
 		identity:             config.Identity,
