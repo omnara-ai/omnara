@@ -306,19 +306,21 @@ func TestPrepareOmitsHistoricalImageAboveBedrockPerImageLimit(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(direct.Body), `"type":"image"`)
 
-	client.BedrockGateway = true
+	client.BaseURL = "https://bedrock-runtime.us-west-2.amazonaws.com/gateway/test/anthropic/v1"
 	prepared, err := client.Prepare(t.Context(), input)
 	require.NoError(t, err)
 	require.NotContains(t, string(prepared.Body), `"type":"image"`)
 	require.Contains(t, string(prepared.Body), modelcontext.ArtifactPublicID(historicalID))
 	require.False(t, prepared.MediaPrunedForBodyLimit, "a fixed image limit leaves the historical prefix stable")
 
-	client.BedrockGateway = false
-	client.APIVariant = modelprotocol.APIVariantBedrock
+	client.BaseURL = "https://bedrock-mantle.us-west-2.api.aws/anthropic/v1"
 	metadata := bundle.ResolvedMedia[historicalID]
 	metadata.SizeBytes, metadata.Data = int64(len(data)), nil
 	bundle.ResolvedMedia[historicalID] = metadata
 	require.Empty(t, client.ProjectRenderedMedia(bundle), "skip the download using size alone")
+	client.BaseURL = "https://proxy.example"
+	client.APIVariant = modelprotocol.APIVariantBedrock
+	require.Empty(t, client.ProjectRenderedMedia(bundle))
 	metadata.SizeBytes--
 	bundle.ResolvedMedia[historicalID] = metadata
 	require.Len(t, client.ProjectRenderedMedia(bundle), 1, "the exact limit is allowed")

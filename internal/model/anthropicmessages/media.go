@@ -13,16 +13,16 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 )
 
-// Leave 1 KiB below Anthropic's 32 MB request-body limit.
 const anthropicMessagesRequestBodyLimit = 32_000_000 - 1024
 
-// Anthropic applies its 10 MB image limit after base64 encoding.
-const anthropicMessagesImageBase64Limit = 10_000_000
+// https://platform.claude.com/docs/en/build-with-claude/vision#request-limits
+const (
+	anthropicMessagesImageBase64Limit = 10_000_000
+	anthropicBedrockImageBase64Limit  = 5_000_000
+)
 
-const anthropicBedrockImageBase64Limit = 5_000_000
-
-func (c Client) imageBase64Limit() int {
-	if c.BedrockGateway || c.ModelAPIVariant() == modelprotocol.APIVariantBedrock {
+func imageBase64Limit(provider model.ProviderRoute) int {
+	if provider.IsBedrock() {
 		return anthropicBedrockImageBase64Limit
 	}
 	return anthropicMessagesImageBase64Limit
@@ -42,7 +42,8 @@ func (c Client) buildWithinRequestBodyLimit(
 	limit int,
 	build func(context.Context, model.PrepareInput) (model.PreparedRequest, error),
 ) (model.PreparedRequest, error) {
-	occurrences := c.mediaOccurrences(input.Context)
+	imageLimit := imageBase64Limit(c.providerRoute())
+	occurrences := mediaOccurrences(input.Context, imageLimit)
 	historical := occurrences[:0]
 	for _, occurrence := range occurrences {
 		if !occurrence.Opening {
@@ -50,11 +51,11 @@ func (c Client) buildWithinRequestBodyLimit(
 			continue
 		}
 		media := occurrence.Media
-		if media.Kind == modelcontext.AttachmentKindImage && media.ExceedsBase64Limit(c.imageBase64Limit()) {
+		if media.Kind == modelcontext.AttachmentKindImage && media.ExceedsBase64Limit(imageLimit) {
 			return model.PreparedRequest{}, route.SetupError{
 				Kind: model.ErrorKindInvalidRequest,
 				Err: fmt.Errorf("current image %s exceeds Anthropic's %d byte base64 image limit",
-					occurrence.Media.ArtifactID, c.imageBase64Limit()),
+					occurrence.Media.ArtifactID, imageLimit),
 			}
 		}
 	}
@@ -99,11 +100,12 @@ func (c Client) buildWithinRequestBodyLimit(
 }
 
 func (p protocol) ProjectMedia(bundle modelcontext.Bundle) ([]modelcontext.RenderedMedia, model.ImageModels) {
-	occurrences := p.client.mediaOccurrences(bundle)
+	provider := p.client.providerRoute()
+	occurrences := mediaOccurrences(bundle, imageBase64Limit(provider))
 	if len(occurrences) == 0 {
 		return nil, model.ImageModels{}
 	}
-	models := p.client.providerRoute().ImageModels(p.client.APIVariantOptions)
+	models := provider.ImageModels(p.client.APIVariantOptions)
 	var rendered []modelcontext.RenderedMedia
 	for _, occurrence := range occurrences {
 		item := occurrence.Media
@@ -118,7 +120,7 @@ func (p protocol) ProjectMedia(bundle modelcontext.Bundle) ([]modelcontext.Rende
 	return rendered, models
 }
 
-func (c Client) mediaOccurrences(bundle modelcontext.Bundle) []modelcontext.ResolvedMediaOccurrence {
+func mediaOccurrences(bundle modelcontext.Bundle, imageLimit int) []modelcontext.ResolvedMediaOccurrence {
 	var rendered []modelcontext.ResolvedMediaOccurrence
 	for _, occurrence := range modelcontext.ResolvedMediaOccurrences(bundle) {
 		if occurrence.MessageRole != modelprotocol.RoleUser && !occurrence.IsToolResult() {
@@ -126,7 +128,7 @@ func (c Client) mediaOccurrences(bundle modelcontext.Bundle) []modelcontext.Reso
 		}
 		media := occurrence.Media
 		if media.Kind == modelcontext.AttachmentKindImage {
-			if !occurrence.Opening && media.ExceedsBase64Limit(c.imageBase64Limit()) {
+			if !occurrence.Opening && media.ExceedsBase64Limit(imageLimit) {
 				continue
 			}
 		} else if media.MediaType != "application/pdf" && !modelcontext.IsTextDocumentMediaType(media.MediaType) {

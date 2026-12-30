@@ -13,14 +13,13 @@ import (
 )
 
 const (
-	maxPreviewBytes        = 5_000_000 / 4 * 3 // Fit a 5 MB base64 block.
+	maxPreviewBytes        = 5_000_000 / 4 * 3
 	maxPreviewSourceEdge   = 65_535
 	maxBundlePreviewPixels = 200_000_000
 )
 
 var previewPixels = semaphore.NewWeighted(maxDecodedImagePixels)
 
-// ImagePreviews reuses thumbnails across projections of the same bundle, including shorter history prefixes.
 type ImagePreviews struct {
 	gate   *semaphore.Weighted
 	pixels int

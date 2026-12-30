@@ -64,9 +64,7 @@ func (c Client) supportsPerMessageEffort() bool {
 }
 
 func (c Client) providerRoute() model.ProviderRoute {
-	r := model.ProviderRouteForClient(c, c.endpoint().ResolvedBaseURL())
-	r.BedrockGateway = c.BedrockGateway
-	return r
+	return model.ProviderRouteForClient(c, c.endpoint().ResolvedBaseURL())
 }
 
 func (c Client) Capabilities() model.Capabilities {

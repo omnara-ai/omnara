@@ -43,7 +43,6 @@ type Bundle struct {
 	OutputNoProgressRetries   int                      `json:"output_no_progress_retries,omitempty"`
 }
 
-// MediaProjector selects supported representations before request-specific resizing and pruning.
 type MediaProjector interface {
 	ProjectRenderedMedia(Bundle) []RenderedMedia
 }

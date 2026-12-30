@@ -112,7 +112,7 @@ func TestImageLimitsByRoute(t *testing.T) {
 	native := anthropicmessages.Client{EndpointPath: "/messages", ProviderModelSlug: "private-deployment"}
 	bedrock := anthropicmessages.Client{
 		BaseURL: "https://bedrock-runtime.us-west-2.amazonaws.com", EndpointPath: "/gateway/test/anthropic/v1/messages",
-		ProviderModelSlug: "claude-eng-default", BedrockGateway: true,
+		ProviderModelSlug: "claude-eng-default",
 	}
 	gpt := openairesponses.Client{
 		BaseURL: "https://openrouter.ai/api/v1", EndpointPath: "/responses", ProviderModelSlug: "openai/gpt-5.6",
@@ -124,10 +124,9 @@ func TestImageLimitsByRoute(t *testing.T) {
 	photo := image.NewGray(image.Rect(0, 0, 8001, 80))
 	draw.Draw(photo, image.Rect(0, 0, 4000, 40), image.White, image.Point{}, draw.Src)
 	require.NoError(t, jpeg.Encode(&buf, photo, nil))
-	// EXIF orientation 6 rotates the white upper-left quadrant to the upper right.
-	const exif = "\xff\xe1\x00\x22Exif\x00\x00MM\x00\x2a\x00\x00\x00\x08\x00\x01" +
+	const exifRotate90CW = "\xff\xe1\x00\x22Exif\x00\x00MM\x00\x2a\x00\x00\x00\x08\x00\x01" +
 		"\x01\x12\x00\x03\x00\x00\x00\x01\x00\x06\x00\x00\x00\x00\x00\x00"
-	tagged := append([]byte("\xff\xd8"+exif), buf.Bytes()[2:]...)
+	tagged := append([]byte("\xff\xd8"+exifRotate90CW), buf.Bytes()[2:]...)
 	large := modelcontext.ResolvedMedia{
 		ArtifactID: uuid.NewString(), Kind: modelcontext.AttachmentKindImage, MediaType: "image/jpeg",
 		SizeBytes: int64(len(tagged)), Data: tagged,
