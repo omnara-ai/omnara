@@ -19,10 +19,10 @@ const (
 	responsesContentTypeInputFile  responsesContentType = "input_file"
 )
 
-func (p protocol) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontext.RenderedMedia {
+func (p protocol) ProjectMedia(bundle modelcontext.Bundle) ([]modelcontext.RenderedMedia, model.ImageModels) {
 	occurrences := modelcontext.ResolvedMediaOccurrences(bundle)
 	if len(occurrences) == 0 {
-		return nil
+		return nil, model.ImageModels{}
 	}
 	route := model.ProviderRouteForClient(p.client, p.client.endpoint().ResolvedBaseURL())
 	models := route.ImageModels(p.client.APIVariantOptions)
@@ -44,7 +44,7 @@ func (p protocol) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontex
 			Occurrence: occurrence.Ref, Opening: occurrence.Opening, Media: item, Representation: representation,
 		})
 	}
-	return models.RenderImages(rendered, bundle.ImagePreviews)
+	return rendered, models
 }
 
 func openaiMediaPart(media modelcontext.RenderedMedia) (map[string]any, bool) {

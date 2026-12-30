@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 )
@@ -15,11 +16,11 @@ const (
 	minAudioTokenEstimate  = 256
 )
 
-func (p protocol) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontext.RenderedMedia {
+func (p protocol) ProjectMedia(bundle modelcontext.Bundle) ([]modelcontext.RenderedMedia, model.ImageModels) {
 	var rendered []modelcontext.RenderedMedia
 	occurrences := modelcontext.ResolvedMediaOccurrences(bundle)
 	if len(occurrences) == 0 {
-		return nil
+		return nil, model.ImageModels{}
 	}
 	route := p.client.providerRoute()
 	compat := compatFor(route)
@@ -69,7 +70,7 @@ func (p protocol) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontex
 			TokenEstimate:  tokenEstimate,
 		})
 	}
-	return models.RenderImages(rendered, bundle.ImagePreviews)
+	return rendered, models
 }
 
 // Audio is sent as input_audio only when the model declares audio input and

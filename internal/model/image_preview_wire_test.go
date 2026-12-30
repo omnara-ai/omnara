@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"image"
 	"image/color/palette"
+	"image/draw"
 	"image/gif"
 	"image/jpeg"
 	"image/png"
@@ -40,7 +41,7 @@ func mediaRefs(media modelcontext.ResolvedMedia, count int) json.RawMessage {
 
 func uploadedImageBundle(media modelcontext.ResolvedMedia) modelcontext.Bundle {
 	return modelcontext.Bundle{
-		ImagePreviews: &modelcontext.ImagePreviews{},
+		ImagePreviews: modelcontext.NewImagePreviews(),
 		Messages: []modelcontext.Message{{
 			Role: modelprotocol.RoleUser, Sequence: 1, Content: json.RawMessage(`[{"type":"text","text":"Show the image."}]`),
 		}, {
@@ -121,10 +122,16 @@ func TestImageLimitsByRoute(t *testing.T) {
 	fallback.APIVariantOptions = json.RawMessage(`{"models":["anthropic/claude-opus-4.7"]}`)
 
 	var buf bytes.Buffer
-	require.NoError(t, jpeg.Encode(&buf, image.NewGray(image.Rect(0, 0, 80, 8001)), nil))
+	photo := image.NewGray(image.Rect(0, 0, 8001, 80))
+	draw.Draw(photo, image.Rect(0, 0, 4000, 40), image.White, image.Point{}, draw.Src)
+	require.NoError(t, jpeg.Encode(&buf, photo, nil))
+	// EXIF orientation 6 rotates the white upper-left quadrant to the upper right.
+	const exif = "\xff\xe1\x00\x22Exif\x00\x00MM\x00\x2a\x00\x00\x00\x08\x00\x01" +
+		"\x01\x12\x00\x03\x00\x00\x00\x01\x00\x06\x00\x00\x00\x00\x00\x00"
+	tagged := append([]byte("\xff\xd8"+exif), buf.Bytes()[2:]...)
 	large := modelcontext.ResolvedMedia{
 		ArtifactID: uuid.NewString(), Kind: modelcontext.AttachmentKindImage, MediaType: "image/jpeg",
-		SizeBytes: int64(buf.Len()), Data: buf.Bytes(),
+		SizeBytes: int64(len(tagged)), Data: tagged,
 	}
 	opening := uuid.New()
 	single := modelcontext.Bundle{
@@ -139,9 +146,15 @@ func TestImageLimitsByRoute(t *testing.T) {
 		require.Len(t, request.RenderedMedia, 1)
 		sent := request.RenderedMedia[0].Media.Data
 		require.Contains(t, string(request.Body), base64.StdEncoding.EncodeToString(sent))
-		cfg, err := jpeg.DecodeConfig(bytes.NewReader(sent))
+		preview, err := jpeg.Decode(bytes.NewReader(sent))
 		require.NoError(t, err)
-		require.LessOrEqual(t, cfg.Height, 8000)
+		size := preview.Bounds().Size()
+		require.LessOrEqual(t, size.Y, 8000)
+		require.Greater(t, size.Y, size.X)
+		topRight, _, _, _ := preview.At(3*size.X/4, size.Y/4).RGBA()
+		topLeft, _, _, _ := preview.At(size.X/4, size.Y/4).RGBA()
+		bottomRight, _, _, _ := preview.At(3*size.X/4, 3*size.Y/4).RGBA()
+		require.Greater(t, topRight, max(topLeft, bottomRight))
 	}
 	require.Contains(t, string(projectImages(t, gpt, single).Body), base64.StdEncoding.EncodeToString(large.Data))
 
@@ -156,7 +169,13 @@ func TestImageLimitsByRoute(t *testing.T) {
 	mixed.Messages[0].Content = mediaRefs(doc, 1)
 	original := base64.StdEncoding.EncodeToString(medium.Data)
 	require.Equal(t, 20, strings.Count(string(projectImages(t, native, mixed).Body), original))
-	for _, client := range []model.Client{bedrock, fallback} {
+	chat := openaichatcompletions.Client{
+		BaseURL: "https://gateway.example", EndpointPath: "/chat/completions", ProviderModelSlug: "anthropic/claude-sonnet-5",
+	}
+	responses := openairesponses.Client{
+		BaseURL: chat.BaseURL, EndpointPath: "/responses", ProviderModelSlug: chat.ProviderModelSlug,
+	}
+	for _, client := range []model.Client{bedrock, fallback, chat, responses} {
 		require.Equal(t, 20, strings.Count(string(projectImages(t, client, mixed).Body), "image/jpeg"))
 	}
 }
@@ -183,4 +202,40 @@ func TestUnusableToolImageKeepsArtifactReference(t *testing.T) {
 		require.Contains(t, string(request.Body), modelcontext.ArtifactPublicID(media.ArtifactID))
 		require.Contains(t, string(request.Body), "not included in the current model context")
 	}
+}
+
+func TestOpeningPreviewTakesPriorityOverHistoricalPDF(t *testing.T) {
+	opening := uuid.New()
+	img := testPNG(t, 9000, 8)
+	doc := modelcontext.ResolvedMedia{
+		ArtifactID: uuid.NewString(), Kind: modelcontext.AttachmentKindDocument, MediaType: "application/pdf",
+		Data: make([]byte, modelcontext.MaxResolvedMediaBytes-img.SizeBytes),
+	}
+	bundle := modelcontext.Bundle{
+		OpeningInputIDs: []uuid.UUID{opening},
+		Messages: []modelcontext.Message{
+			{Role: modelprotocol.RoleUser, Sequence: 1, Content: mediaRefs(doc, 1)},
+			{Role: modelprotocol.RoleUser, Sequence: 2, AgentInputID: opening.String(), Content: mediaRefs(img, 1)},
+		},
+		ResolvedMedia: map[string]modelcontext.ResolvedMedia{doc.ArtifactID: doc, img.ArtifactID: img},
+	}
+	client := anthropicmessages.Client{
+		EndpointPath: "/messages", ProviderModelSlug: "claude-sonnet-5",
+		ModelCapabilities: model.Capabilities{ContextWindowTokens: 100_000, InputModalities: []string{"text", "file"}},
+	}
+	bundle.RenderedMedia = model.MediaProjectorForClient(client).ProjectRenderedMedia(bundle)
+	input := model.PrepareForSendInput{Context: bundle, Policy: model.RequestPolicy{MaxOutputTokens: 1024}}
+	_, err := model.PrepareForSend(t.Context(), client, input)
+	var providerErr model.ProviderError
+	require.ErrorAs(t, err, &providerErr)
+	require.Equal(t, "unsupported_input_modality", providerErr.Code)
+
+	client.ModelCapabilities.InputModalities = []string{"text", "file", "image"}
+	prepared, err := model.PrepareForSend(t.Context(), client, input)
+	require.NoError(t, err)
+	require.False(t, prepared.MediaPrunedForBodyLimit)
+	require.Len(t, prepared.RenderedMedia, 1)
+	require.Equal(t, img.ArtifactID, prepared.RenderedMedia[0].Media.ArtifactID)
+	require.Greater(t, prepared.RenderedMedia[0].Media.SizeBytes, img.SizeBytes)
+	require.Contains(t, string(prepared.Body), modelcontext.ArtifactPublicID(doc.ArtifactID))
 }

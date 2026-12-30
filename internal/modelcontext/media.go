@@ -188,7 +188,7 @@ func (b Builder) resolveMedia(
 	}
 	if len(resolved) > 0 {
 		bundle.ResolvedMedia = resolved
-		bundle.ImagePreviews = &ImagePreviews{}
+		bundle.ImagePreviews = NewImagePreviews()
 	} else {
 		bundle.ResolvedMedia = nil
 	}

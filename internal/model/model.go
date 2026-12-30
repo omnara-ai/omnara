@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/omnara-ai/omnara/internal/agentconfig"
@@ -93,18 +94,9 @@ type imagelessMediaProjector struct {
 }
 
 func (p imagelessMediaProjector) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontext.RenderedMedia {
-	opening := make(map[modelcontext.MediaOccurrenceRef]bool)
-	for _, occurrence := range modelcontext.ResolvedMediaOccurrences(bundle) {
-		opening[occurrence.Ref] = occurrence.Opening
-	}
-	var rendered []modelcontext.RenderedMedia
-	for _, media := range p.projector.ProjectRenderedMedia(bundle) {
-		if media.Media.Kind == modelcontext.AttachmentKindImage && !opening[media.Occurrence] {
-			continue
-		}
-		rendered = append(rendered, media)
-	}
-	return rendered
+	return slices.DeleteFunc(p.projector.ProjectRenderedMedia(bundle), func(media modelcontext.RenderedMedia) bool {
+		return media.Media.Kind == modelcontext.AttachmentKindImage && !media.Opening
+	})
 }
 
 func APIVariantForClient(client Client) modelprotocol.APIVariant {
@@ -225,14 +217,10 @@ func PrepareForSend(
 	if err := limits.Validate(input.Policy.MaxOutputTokens, input.ErrorSource); err != nil {
 		return PreparedRequest{}, err
 	}
-	if err := validateRequestModalities(
-		input.Context,
-		client,
-		input.ErrorSource,
-	); err != nil {
+	capabilities := CapabilitiesForClient(client)
+	if err := capabilities.validateRequestModalities(input.Context.RenderedMedia, input.ErrorSource); err != nil {
 		return PreparedRequest{}, err
 	}
-	capabilities := CapabilitiesForClient(client)
 	window := workingInputWindow(capabilities, input.Policy, limits)
 	if input.ReserveFullOutputAllowance {
 		window.OutputReserveTokens = input.Policy.MaxOutputTokens
@@ -268,6 +256,12 @@ func PrepareForSend(
 				applyRequestInputMeasurement(ctx, &prepared, client, render)
 			}
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return PreparedRequest{}, err
+	}
+	if err := capabilities.validateMedia(prepared.RenderedMedia, input.ErrorSource); err != nil {
+		return PreparedRequest{}, err
 	}
 	prepared.MaxOutputTokens = render.Policy.MaxOutputTokens
 	prepared.InputBudget = InputBudgetAssessment{
@@ -355,35 +349,34 @@ func OutputTokenLimitsForClient(
 	}
 }
 
-func validateRequestModalities(bundle modelcontext.Bundle, client Client, errorSource string) error {
-	capabilities := CapabilitiesForClient(client)
-	if len(capabilities.InputModalities) > 0 {
-		if !containsModality(capabilities.InputModalities, modelcontext.InputModalityText) {
+func (c Capabilities) validateMedia(media []modelcontext.RenderedMedia, source string) error {
+	for _, item := range media {
+		if modality := item.InputModality(); modality != "" && !c.AllowsInputModality(modality) {
 			return ProviderError{
-				Kind:    ErrorKindInvalidRequest,
-				Source:  errorSource,
-				Code:    "unsupported_input_modality",
-				Message: "The live model grant does not allow the text input required by this agent request.",
-			}
-		}
-		for _, media := range bundle.RenderedMedia {
-			modality := media.InputModality()
-			if modality != "" && !containsModality(capabilities.InputModalities, modality) {
-				return ProviderError{
-					Kind:   ErrorKindInvalidRequest,
-					Source: errorSource,
-					Code:   "unsupported_input_modality",
-					Message: "The live model grant does not allow " + modality +
-						" input required by this agent request.",
-				}
+				Kind: ErrorKindInvalidRequest, Source: source, Code: "unsupported_input_modality",
+				Message: "The live model grant does not allow " + modality + " input required by this agent request.",
 			}
 		}
 	}
-	if len(capabilities.OutputModalities) > 0 &&
-		!containsModality(capabilities.OutputModalities, modelcontext.InputModalityText) {
+	return nil
+}
+
+func (c Capabilities) validateRequestModalities(media []modelcontext.RenderedMedia, source string) error {
+	if !c.AllowsInputModality(modelcontext.InputModalityText) {
 		return ProviderError{
 			Kind:    ErrorKindInvalidRequest,
-			Source:  errorSource,
+			Source:  source,
+			Code:    "unsupported_input_modality",
+			Message: "The live model grant does not allow the text input required by this agent request.",
+		}
+	}
+	if err := c.validateMedia(media, source); err != nil {
+		return err
+	}
+	if len(c.OutputModalities) > 0 && !containsModality(c.OutputModalities, modelcontext.InputModalityText) {
+		return ProviderError{
+			Kind:    ErrorKindInvalidRequest,
+			Source:  source,
 			Code:    "unsupported_output_modality",
 			Message: "The live model grant does not allow the text output required by this agent runtime.",
 		}

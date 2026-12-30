@@ -68,7 +68,8 @@ func (c Client) Capabilities() model.Capabilities {
 }
 
 func (c Client) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontext.RenderedMedia {
-	return (protocol{client: c}).ProjectRenderedMedia(bundle)
+	media, _ := (protocol{client: c}).ProjectMedia(bundle)
+	return media
 }
 
 type protocol struct {

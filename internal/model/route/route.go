@@ -28,7 +28,7 @@ type Protocol interface {
 	APIFormat() modelprotocol.APIFormat
 	ModelAPIVariant() modelprotocol.APIVariant
 	BuildPayload(model.PrepareInput) (any, error)
-	ProjectRenderedMedia(modelcontext.Bundle) []modelcontext.RenderedMedia
+	ProjectMedia(modelcontext.Bundle) ([]modelcontext.RenderedMedia, model.ImageModels)
 	ParseResponse(context.Context, Response) (model.Response, error)
 }
 
@@ -380,13 +380,6 @@ func (c Client) Capabilities() model.Capabilities {
 	return c.ModelCapabilities
 }
 
-func (c Client) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontext.RenderedMedia {
-	if c.Protocol == nil {
-		return nil
-	}
-	return c.Protocol.ProjectRenderedMedia(bundle)
-}
-
 func (c Client) Prepare(ctx context.Context, input model.PrepareInput) (model.PreparedRequest, error) {
 	prepared, err := c.Project(ctx, input)
 	if err != nil {
@@ -420,7 +413,11 @@ func (c Client) Project(ctx context.Context, input model.PrepareInput) (model.Pr
 	if err != nil {
 		return model.PreparedRequest{}, SetupError{Err: err}
 	}
-	input.Context.RenderedMedia = c.Protocol.ProjectRenderedMedia(input.Context)
+	media, models := c.Protocol.ProjectMedia(input.Context)
+	input.Context.RenderedMedia, err = models.RenderImages(ctx, media, input.Context.ImagePreviews)
+	if err != nil {
+		return model.PreparedRequest{}, err
+	}
 	payload, err := c.Protocol.BuildPayload(input)
 	if err != nil {
 		return model.PreparedRequest{}, SetupError{Err: err}

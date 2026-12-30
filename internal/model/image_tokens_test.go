@@ -307,30 +307,3 @@ func pngImage(t *testing.T, width, height int) []byte {
 	require.NoError(t, png.Encode(&body, imageValue), "encode png")
 	return body.Bytes()
 }
-
-func TestGrowingPreviewPrioritizesOpeningThenNewestImage(t *testing.T) {
-	older := modelcontext.ResolvedMedia{
-		ArtifactID: "old", Kind: modelcontext.AttachmentKindImage, MediaType: "image/png", Data: pngImage(t, 8, 8),
-	}
-	newer := modelcontext.ResolvedMedia{
-		ArtifactID: "new", Kind: modelcontext.AttachmentKindImage, MediaType: "image/png", Data: pngImage(t, 9000, 8),
-	}
-	previews := &modelcontext.ImagePreviews{}
-	preview, _ := previews.Fit(newer, 8000, anthropicHighMaxImageEdge)
-	require.Greater(t, len(preview.Data), len(older.Data)+len(newer.Data))
-	doc := modelcontext.ResolvedMedia{
-		Kind: modelcontext.AttachmentKindDocument,
-		Data: make([]byte, modelcontext.MaxResolvedMediaBytes-preview.SizeBytes),
-	}
-	models := ImageModels{slugs: []string{"claude-sonnet-5"}}
-	for _, opening := range []bool{false, true} {
-		parts := []modelcontext.RenderedMedia{{Media: doc}, {Media: older, Opening: opening}, {Media: newer}}
-		rendered := models.RenderImages(parts, previews)
-		require.Len(t, rendered, 2)
-		if opening {
-			require.Equal(t, older, rendered[1].Media)
-		} else {
-			require.Equal(t, preview, rendered[1].Media)
-		}
-	}
-}

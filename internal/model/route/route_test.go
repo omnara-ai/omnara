@@ -78,8 +78,8 @@ func (p *fakeProtocol) BuildPayload(model.PrepareInput) (any, error) {
 	return p.buildBody, nil
 }
 
-func (p *fakeProtocol) ProjectRenderedMedia(modelcontext.Bundle) []modelcontext.RenderedMedia {
-	return nil
+func (p *fakeProtocol) ProjectMedia(modelcontext.Bundle) ([]modelcontext.RenderedMedia, model.ImageModels) {
+	return nil, model.ImageModels{}
 }
 
 func (p *fakeProtocol) ParseResponse(_ context.Context, response Response) (model.Response, error) {
