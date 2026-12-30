@@ -29,9 +29,8 @@ func (r ProviderRoute) isOpenRouter() bool {
 }
 
 func (r ProviderRoute) ImageModels(options json.RawMessage) ImageModels {
-	models := ImageModels{slugs: []string{r.ProviderModelSlug}}
+	models := ImageModels{slugs: []string{r.ProviderModelSlug}, route: r}
 	if !r.isOpenRouter() {
-		models.nativeAnthropic = r.APIFormat == modelprotocol.APIFormatAnthropicMessages
 		return models
 	}
 	var routing struct {

@@ -108,19 +108,15 @@ func (p protocol) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontex
 	var rendered []modelcontext.RenderedMedia
 	for _, occurrence := range occurrences {
 		item := occurrence.Media
-		if item.Kind == modelcontext.AttachmentKindImage {
-			rendered = append(rendered, models.RenderImage(occurrence))
-			continue
-		}
 		representation := modelcontext.MediaRepresentationInline
 		if modelcontext.IsTextDocumentMediaType(item.MediaType) {
 			representation = modelcontext.MediaRepresentationInlineText
 		}
 		rendered = append(rendered, modelcontext.RenderedMedia{
-			Occurrence: occurrence.Ref, Media: item, Representation: representation,
+			Occurrence: occurrence.Ref, Opening: occurrence.Opening, Media: item, Representation: representation,
 		})
 	}
-	return rendered
+	return models.RenderImages(rendered, bundle.ImagePreviews)
 }
 
 func (c Client) mediaOccurrences(bundle modelcontext.Bundle) []modelcontext.ResolvedMediaOccurrence {

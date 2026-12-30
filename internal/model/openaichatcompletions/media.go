@@ -41,8 +41,6 @@ func (p protocol) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontex
 			if servesClaude && !occurrence.Opening && item.ExceedsBase64Limit(claudeImageBase64Limit) {
 				continue
 			}
-			rendered = append(rendered, models.RenderImage(occurrence))
-			continue
 		case modelcontext.AttachmentKindDocument:
 			if !occurrence.Opening && item.MediaType == "application/pdf" && !routeParsed &&
 				!p.client.ModelCapabilities.AllowsInputModality(modelcontext.InputModalityFile) {
@@ -64,13 +62,14 @@ func (p protocol) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontex
 		}
 		rendered = append(rendered, modelcontext.RenderedMedia{
 			Occurrence:     occurrence.Ref,
+			Opening:        occurrence.Opening,
 			Media:          item,
 			Representation: representation,
 			RouteParsed:    routeParsed,
 			TokenEstimate:  tokenEstimate,
 		})
 	}
-	return rendered
+	return models.RenderImages(rendered, bundle.ImagePreviews)
 }
 
 // Audio is sent as input_audio only when the model declares audio input and

@@ -191,6 +191,7 @@ func TestProjectRenderedMediaOmitsHistoricalImagesAboveClaudeLimit(t *testing.T)
 		resolved := mediaTestResolved()
 		image := resolved[mediaTestImageID]
 		image.SizeBytes = test.sizeBytes
+		image.Data = nil
 		resolved[mediaTestImageID] = image
 		rendered := test.client.ProjectRenderedMedia(modelcontext.Bundle{
 			ToolResults: []modelcontext.ToolResultRef{{

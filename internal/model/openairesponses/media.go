@@ -36,19 +36,15 @@ func (p protocol) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontex
 		if occurrence.MessageRole != modelprotocol.RoleUser && !occurrence.IsToolResult() {
 			continue
 		}
-		if item.Kind == modelcontext.AttachmentKindImage {
-			rendered = append(rendered, models.RenderImage(occurrence))
-			continue
-		}
 		representation := modelcontext.MediaRepresentationInline
 		if rendersAsInputText(item) {
 			representation = modelcontext.MediaRepresentationInlineText
 		}
 		rendered = append(rendered, modelcontext.RenderedMedia{
-			Occurrence: occurrence.Ref, Media: item, Representation: representation,
+			Occurrence: occurrence.Ref, Opening: occurrence.Opening, Media: item, Representation: representation,
 		})
 	}
-	return rendered
+	return models.RenderImages(rendered, bundle.ImagePreviews)
 }
 
 func openaiMediaPart(media modelcontext.RenderedMedia) (map[string]any, bool) {
