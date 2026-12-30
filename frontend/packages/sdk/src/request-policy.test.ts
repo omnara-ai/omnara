@@ -260,7 +260,7 @@ describe('SDK transport retries', () => {
     },
   )
 
-  it('honors Retry-After seconds and dates without retrying early', async () => {
+  it('adds jitter after the server minimum for seconds and dates', async () => {
     vi.setSystemTime(new Date('2026-11-06T00:00:00Z'))
     const fetch = vi
       .fn<typeof globalThis.fetch>()
@@ -268,11 +268,11 @@ describe('SDK transport retries', () => {
       .mockImplementationOnce(() => Promise.resolve(failure(503, 'Fri, 06 Nov 2026 00:00:08 GMT')))
       .mockResolvedValueOnce(Response.json({}))
     const done = createOmnaraClient({ baseUrl, fetch }).get({ url: '/agents' })
-    await vi.advanceTimersByTimeAsync(2_999)
+    await vi.advanceTimersByTimeAsync(3_499)
     expect(fetch).toHaveBeenCalledTimes(1)
     await vi.advanceTimersByTimeAsync(1)
     expect(fetch).toHaveBeenCalledTimes(2)
-    await vi.advanceTimersByTimeAsync(4_999)
+    await vi.advanceTimersByTimeAsync(5_499)
     expect(fetch).toHaveBeenCalledTimes(2)
     await vi.advanceTimersByTimeAsync(1)
     await done

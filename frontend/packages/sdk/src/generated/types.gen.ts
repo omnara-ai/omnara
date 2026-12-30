@@ -543,6 +543,22 @@ export type AgentConfigErrorIssue = {
     column?: number;
 };
 
+export type ClientErrorBody = {
+    /**
+     * Human-readable error message. Do not match on it programmatically.
+     */
+    error: string;
+    code: ClientErrorCode;
+};
+
+export type ServerErrorBody = {
+    /**
+     * Human-readable error message. Do not match on it programmatically.
+     */
+    error: string;
+    code: ServerErrorCode;
+};
+
 export type Error = {
     /**
      * Human-readable error message. Do not match on it programmatically.
@@ -565,7 +581,7 @@ export type Error = {
 /**
  * Known error codes.
  */
-export type ErrorCode = 'invalid_request' | 'unauthorized' | 'forbidden' | 'not_found' | 'conflict' | 'file_content_conflict' | 'file_read_only' | 'expected_digest_required' | 'not_a_file' | 'path_not_found' | 'gone' | 'request_too_large' | 'unsupported_media_type' | 'unprocessable' | 'upstream_unavailable' | 'rate_limited' | 'internal_error' | 'service_unavailable' | 'idempotency_key_conflict' | 'agent_backlog_full' | 'state_transition_conflict' | 'tool_call_already_completed' | 'managed_work_admission_denied' | 'pending_work' | 'not_wake_capable' | 'daemon_runtime_unregistered' | 'validation_failed' | 'csrf_check_failed' | 'authentication_unavailable' | 'machine_token_not_injected' | 'edit_conflict';
+export type ErrorCode = 'invalid_request' | 'unauthorized' | 'forbidden' | 'not_found' | 'conflict' | 'file_content_conflict' | 'file_read_only' | 'expected_digest_required' | 'not_a_file' | 'path_not_found' | 'gone' | 'request_too_large' | 'unsupported_media_type' | 'unprocessable' | 'upstream_unavailable' | 'rate_limited' | 'concurrency_limited' | 'internal_error' | 'service_unavailable' | 'idempotency_key_conflict' | 'agent_backlog_full' | 'state_transition_conflict' | 'tool_call_already_completed' | 'managed_work_admission_denied' | 'pending_work' | 'not_wake_capable' | 'daemon_runtime_unregistered' | 'validation_failed' | 'csrf_check_failed' | 'authentication_unavailable' | 'machine_token_not_injected' | 'edit_conflict';
 
 /**
  * Stable error code carried by 4XX statuses. Subset of the Error code enum whose statuses are client errors.
@@ -6562,29 +6578,17 @@ export type ListEventWebhooksErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListEventWebhooksError = ListEventWebhooksErrors[keyof ListEventWebhooksErrors];
@@ -6630,29 +6634,17 @@ export type CreateEventWebhookErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateEventWebhookError = CreateEventWebhookErrors[keyof CreateEventWebhookErrors];
@@ -6699,29 +6691,17 @@ export type DeleteEventWebhookErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteEventWebhookError = DeleteEventWebhookErrors[keyof DeleteEventWebhookErrors];
@@ -6768,29 +6748,17 @@ export type GetEventWebhookErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetEventWebhookError = GetEventWebhookErrors[keyof GetEventWebhookErrors];
@@ -6837,29 +6805,17 @@ export type UpdateEventWebhookErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateEventWebhookError = UpdateEventWebhookErrors[keyof UpdateEventWebhookErrors];
@@ -6913,29 +6869,17 @@ export type ListOrgOtelExportersErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListOrgOtelExportersError = ListOrgOtelExportersErrors[keyof ListOrgOtelExportersErrors];
@@ -6990,29 +6934,17 @@ export type ListOtelExportersErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListOtelExportersError = ListOtelExportersErrors[keyof ListOtelExportersErrors];
@@ -7058,29 +6990,17 @@ export type CreateOtelExporterErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateOtelExporterError = CreateOtelExporterErrors[keyof CreateOtelExporterErrors];
@@ -7127,29 +7047,17 @@ export type DeleteOtelExporterErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteOtelExporterError = DeleteOtelExporterErrors[keyof DeleteOtelExporterErrors];
@@ -7196,29 +7104,17 @@ export type GetOtelExporterErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetOtelExporterError = GetOtelExporterErrors[keyof GetOtelExporterErrors];
@@ -7265,29 +7161,17 @@ export type UpdateOtelExporterErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateOtelExporterError = UpdateOtelExporterErrors[keyof UpdateOtelExporterErrors];
@@ -7331,29 +7215,17 @@ export type ListPersonalAccessTokensErrors = {
      */
     403: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListPersonalAccessTokensError = ListPersonalAccessTokensErrors[keyof ListPersonalAccessTokensErrors];
@@ -7396,29 +7268,17 @@ export type CreatePersonalAccessTokenErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreatePersonalAccessTokenError = CreatePersonalAccessTokenErrors[keyof CreatePersonalAccessTokenErrors];
@@ -7462,29 +7322,17 @@ export type RevokePersonalAccessTokenErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type RevokePersonalAccessTokenError = RevokePersonalAccessTokenErrors[keyof RevokePersonalAccessTokenErrors];
@@ -7523,29 +7371,17 @@ export type BootstrapDaemonErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type BootstrapDaemonError = BootstrapDaemonErrors[keyof BootstrapDaemonErrors];
@@ -7586,25 +7422,13 @@ export type RecordMachineFailureErrors = {
      */
     403: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type RecordMachineFailureError = RecordMachineFailureErrors[keyof RecordMachineFailureErrors];
@@ -7639,29 +7463,17 @@ export type ListOrganizationsErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListOrganizationsError = ListOrganizationsErrors[keyof ListOrganizationsErrors];
@@ -7710,29 +7522,17 @@ export type CreateOrganizationErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateOrganizationError = CreateOrganizationErrors[keyof CreateOrganizationErrors];
@@ -7784,29 +7584,17 @@ export type DeleteOrganizationErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteOrganizationError = DeleteOrganizationErrors[keyof DeleteOrganizationErrors];
@@ -7854,29 +7642,17 @@ export type CreateAssistantAgentErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateAssistantAgentError = CreateAssistantAgentErrors[keyof CreateAssistantAgentErrors];
@@ -7919,29 +7695,17 @@ export type DeleteCurrentUserErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteCurrentUserError = DeleteCurrentUserErrors[keyof DeleteCurrentUserErrors];
@@ -7976,29 +7740,17 @@ export type GetCurrentUserErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetCurrentUserError = GetCurrentUserErrors[keyof GetCurrentUserErrors];
@@ -8050,29 +7802,17 @@ export type ListPendingInvitationsErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListPendingInvitationsError = ListPendingInvitationsErrors[keyof ListPendingInvitationsErrors];
@@ -8120,29 +7860,17 @@ export type AcceptInvitationErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type AcceptInvitationError = AcceptInvitationErrors[keyof AcceptInvitationErrors];
@@ -8190,29 +7918,17 @@ export type DeclineInvitationErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeclineInvitationError = DeclineInvitationErrors[keyof DeclineInvitationErrors];
@@ -8256,29 +7972,17 @@ export type GetOrgOverviewErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetOrgOverviewError = GetOrgOverviewErrors[keyof GetOrgOverviewErrors];
@@ -8336,29 +8040,17 @@ export type ListBudgetsErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListBudgetsError = ListBudgetsErrors[keyof ListBudgetsErrors];
@@ -8403,29 +8095,17 @@ export type CreateBudgetErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateBudgetError = CreateBudgetErrors[keyof CreateBudgetErrors];
@@ -8471,29 +8151,17 @@ export type DeleteBudgetErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteBudgetError = DeleteBudgetErrors[keyof DeleteBudgetErrors];
@@ -8539,29 +8207,17 @@ export type GetBudgetErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetBudgetError = GetBudgetErrors[keyof GetBudgetErrors];
@@ -8607,29 +8263,17 @@ export type UpdateBudgetErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateBudgetError = UpdateBudgetErrors[keyof UpdateBudgetErrors];
@@ -8686,29 +8330,17 @@ export type GetOrgUsageErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetOrgUsageError = GetOrgUsageErrors[keyof GetOrgUsageErrors];
@@ -8793,29 +8425,17 @@ export type GetOrgUsageTimeseriesErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetOrgUsageTimeseriesError = GetOrgUsageTimeseriesErrors[keyof GetOrgUsageTimeseriesErrors];
@@ -8897,29 +8517,17 @@ export type ListOrgAgentsErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListOrgAgentsError = ListOrgAgentsErrors[keyof ListOrgAgentsErrors];
@@ -8985,29 +8593,17 @@ export type ListOrgAgentProfilesErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListOrgAgentProfilesError = ListOrgAgentProfilesErrors[keyof ListOrgAgentProfilesErrors];
@@ -9064,29 +8660,17 @@ export type ListVisibleProjectsErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListVisibleProjectsError = ListVisibleProjectsErrors[keyof ListVisibleProjectsErrors];
@@ -9140,29 +8724,17 @@ export type CreateProjectErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateProjectError = CreateProjectErrors[keyof CreateProjectErrors];
@@ -9218,29 +8790,17 @@ export type DeleteProjectErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteProjectError = DeleteProjectErrors[keyof DeleteProjectErrors];
@@ -9288,29 +8848,17 @@ export type GetProjectErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetProjectError = GetProjectErrors[keyof GetProjectErrors];
@@ -9362,29 +8910,17 @@ export type UpdateProjectErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateProjectError = UpdateProjectErrors[keyof UpdateProjectErrors];
@@ -9437,29 +8973,17 @@ export type GetProjectUsageErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetProjectUsageError = GetProjectUsageErrors[keyof GetProjectUsageErrors];
@@ -9517,29 +9041,17 @@ export type ListOrgMembersErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListOrgMembersError = ListOrgMembersErrors[keyof ListOrgMembersErrors];
@@ -9583,29 +9095,17 @@ export type GetCurrentOrgMembershipErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetCurrentOrgMembershipError = GetCurrentOrgMembershipErrors[keyof GetCurrentOrgMembershipErrors];
@@ -9653,29 +9153,17 @@ export type UpdateCurrentOrgMembershipErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateCurrentOrgMembershipError = UpdateCurrentOrgMembershipErrors[keyof UpdateCurrentOrgMembershipErrors];
@@ -9727,29 +9215,17 @@ export type RemoveOrgMemberErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type RemoveOrgMemberError = RemoveOrgMemberErrors[keyof RemoveOrgMemberErrors];
@@ -9801,29 +9277,17 @@ export type UpdateOrgMemberErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateOrgMemberError = UpdateOrgMemberErrors[keyof UpdateOrgMemberErrors];
@@ -9871,29 +9335,17 @@ export type ListMemberProjectAccessErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListMemberProjectAccessError = ListMemberProjectAccessErrors[keyof ListMemberProjectAccessErrors];
@@ -9945,29 +9397,17 @@ export type RemoveMemberProjectAccessErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type RemoveMemberProjectAccessError = RemoveMemberProjectAccessErrors[keyof RemoveMemberProjectAccessErrors];
@@ -10023,29 +9463,17 @@ export type SetMemberProjectAccessErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type SetMemberProjectAccessError = SetMemberProjectAccessErrors[keyof SetMemberProjectAccessErrors];
@@ -10098,29 +9526,17 @@ export type ListOrgApiKeysErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListOrgApiKeysError = ListOrgApiKeysErrors[keyof ListOrgApiKeysErrors];
@@ -10168,29 +9584,17 @@ export type CreateOrgApiKeyErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateOrgApiKeyError = CreateOrgApiKeyErrors[keyof CreateOrgApiKeyErrors];
@@ -10238,29 +9642,17 @@ export type GetOrgApiKeyErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetOrgApiKeyError = GetOrgApiKeyErrors[keyof GetOrgApiKeyErrors];
@@ -10312,29 +9704,17 @@ export type UpdateOrgApiKeyErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateOrgApiKeyError = UpdateOrgApiKeyErrors[keyof UpdateOrgApiKeyErrors];
@@ -10382,29 +9762,17 @@ export type RevokeOrgApiKeyErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type RevokeOrgApiKeyError = RevokeOrgApiKeyErrors[keyof RevokeOrgApiKeyErrors];
@@ -10452,29 +9820,17 @@ export type ListOrgApiKeyProjectAccessErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListOrgApiKeyProjectAccessError = ListOrgApiKeyProjectAccessErrors[keyof ListOrgApiKeyProjectAccessErrors];
@@ -10530,29 +9886,17 @@ export type RemoveOrgApiKeyProjectRoleErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type RemoveOrgApiKeyProjectRoleError = RemoveOrgApiKeyProjectRoleErrors[keyof RemoveOrgApiKeyProjectRoleErrors];
@@ -10608,29 +9952,17 @@ export type SetOrgApiKeyProjectRoleErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type SetOrgApiKeyProjectRoleError = SetOrgApiKeyProjectRoleErrors[keyof SetOrgApiKeyProjectRoleErrors];
@@ -10687,29 +10019,17 @@ export type ListOrgInvitationsErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListOrgInvitationsError = ListOrgInvitationsErrors[keyof ListOrgInvitationsErrors];
@@ -10757,29 +10077,17 @@ export type CreateOrgInvitationErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateOrgInvitationError = CreateOrgInvitationErrors[keyof CreateOrgInvitationErrors];
@@ -10831,29 +10139,17 @@ export type DeleteOrgInvitationErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteOrgInvitationError = DeleteOrgInvitationErrors[keyof DeleteOrgInvitationErrors];
@@ -10923,29 +10219,17 @@ export type ListSkillsErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListSkillsError = ListSkillsErrors[keyof ListSkillsErrors];
@@ -11001,29 +10285,17 @@ export type CreateSkillErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateSkillError = CreateSkillErrors[keyof CreateSkillErrors];
@@ -11079,29 +10351,17 @@ export type DeleteSkillErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteSkillError = DeleteSkillErrors[keyof DeleteSkillErrors];
@@ -11153,29 +10413,17 @@ export type GetSkillErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetSkillError = GetSkillErrors[keyof GetSkillErrors];
@@ -11235,29 +10483,17 @@ export type UpdateSkillErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateSkillError = UpdateSkillErrors[keyof UpdateSkillErrors];
@@ -11323,29 +10559,17 @@ export type ListSkillGrantsErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListSkillGrantsError = ListSkillGrantsErrors[keyof ListSkillGrantsErrors];
@@ -11401,29 +10625,17 @@ export type CreateSkillGrantErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateSkillGrantError = CreateSkillGrantErrors[keyof CreateSkillGrantErrors];
@@ -11479,29 +10691,17 @@ export type DeleteSkillGrantErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteSkillGrantError = DeleteSkillGrantErrors[keyof DeleteSkillGrantErrors];
@@ -11557,29 +10757,17 @@ export type GetSkillGrantErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetSkillGrantError = GetSkillGrantErrors[keyof GetSkillGrantErrors];
@@ -11653,29 +10841,17 @@ export type ListProjectAvailableSkillsErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListProjectAvailableSkillsError = ListProjectAvailableSkillsErrors[keyof ListProjectAvailableSkillsErrors];
@@ -11732,29 +10908,17 @@ export type ListOrgMemoryStoresErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListOrgMemoryStoresError = ListOrgMemoryStoresErrors[keyof ListOrgMemoryStoresErrors];
@@ -11823,29 +10987,17 @@ export type ListMemoryStoresErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListMemoryStoresError = ListMemoryStoresErrors[keyof ListMemoryStoresErrors];
@@ -11901,29 +11053,17 @@ export type CreateMemoryStoreErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateMemoryStoreError = CreateMemoryStoreErrors[keyof CreateMemoryStoreErrors];
@@ -11983,29 +11123,17 @@ export type DeleteMemoryStoreErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteMemoryStoreError = DeleteMemoryStoreErrors[keyof DeleteMemoryStoreErrors];
@@ -12065,29 +11193,17 @@ export type GetMemoryStoreErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetMemoryStoreError = GetMemoryStoreErrors[keyof GetMemoryStoreErrors];
@@ -12147,29 +11263,17 @@ export type UpdateMemoryStoreErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateMemoryStoreError = UpdateMemoryStoreErrors[keyof UpdateMemoryStoreErrors];
@@ -12242,29 +11346,17 @@ export type ListMemoryFilesErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListMemoryFilesError = ListMemoryFilesErrors[keyof ListMemoryFilesErrors];
@@ -12333,29 +11425,17 @@ export type DeleteMemoryFileErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteMemoryFileError = DeleteMemoryFileErrors[keyof DeleteMemoryFileErrors];
@@ -12420,29 +11500,17 @@ export type DownloadMemoryFileErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DownloadMemoryFileError = DownloadMemoryFileErrors[keyof DownloadMemoryFileErrors];
@@ -12515,29 +11583,17 @@ export type WriteMemoryFileErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type WriteMemoryFileError = WriteMemoryFileErrors[keyof WriteMemoryFileErrors];
@@ -12621,29 +11677,17 @@ export type ListSecretsErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListSecretsError = ListSecretsErrors[keyof ListSecretsErrors];
@@ -12695,29 +11739,17 @@ export type CreateSecretErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateSecretError = CreateSecretErrors[keyof CreateSecretErrors];
@@ -12777,29 +11809,17 @@ export type StartSecretMcpoAuthErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type StartSecretMcpoAuthError = StartSecretMcpoAuthErrors[keyof StartSecretMcpoAuthErrors];
@@ -12855,29 +11875,17 @@ export type DeleteSecretErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteSecretError = DeleteSecretErrors[keyof DeleteSecretErrors];
@@ -12929,29 +11937,17 @@ export type GetSecretErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetSecretError = GetSecretErrors[keyof GetSecretErrors];
@@ -13007,29 +12003,17 @@ export type UpdateSecretErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateSecretError = UpdateSecretErrors[keyof UpdateSecretErrors];
@@ -13085,29 +12069,17 @@ export type CreateSecretVersionErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateSecretVersionError = CreateSecretVersionErrors[keyof CreateSecretVersionErrors];
@@ -13173,29 +12145,17 @@ export type ListSecretGrantsErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListSecretGrantsError = ListSecretGrantsErrors[keyof ListSecretGrantsErrors];
@@ -13251,29 +12211,17 @@ export type CreateSecretGrantErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateSecretGrantError = CreateSecretGrantErrors[keyof CreateSecretGrantErrors];
@@ -13329,29 +12277,17 @@ export type DeleteSecretGrantErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteSecretGrantError = DeleteSecretGrantErrors[keyof DeleteSecretGrantErrors];
@@ -13407,29 +12343,17 @@ export type GetSecretGrantErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetSecretGrantError = GetSecretGrantErrors[keyof GetSecretGrantErrors];
@@ -13477,19 +12401,13 @@ export type ResolveAgentConfigToolsErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
 };
 
 export type ResolveAgentConfigToolsError = ResolveAgentConfigToolsErrors[keyof ResolveAgentConfigToolsErrors];
@@ -13543,29 +12461,17 @@ export type EditAgentConfigsErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type EditAgentConfigsError = EditAgentConfigsErrors[keyof EditAgentConfigsErrors];
@@ -13617,29 +12523,17 @@ export type CreateAgentConfigErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateAgentConfigError = CreateAgentConfigErrors[keyof CreateAgentConfigErrors];
@@ -13674,29 +12568,17 @@ export type GetToolCatalogErrors = {
      */
     403: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetToolCatalogError = GetToolCatalogErrors[keyof GetToolCatalogErrors];
@@ -13752,25 +12634,13 @@ export type ListMcpServersErrors = {
      */
     500: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListMcpServersError = ListMcpServersErrors[keyof ListMcpServersErrors];
@@ -13834,29 +12704,17 @@ export type ListMcpServerToolsErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListMcpServerToolsError = ListMcpServerToolsErrors[keyof ListMcpServerToolsErrors];
@@ -13912,29 +12770,17 @@ export type GetAgentConfigErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetAgentConfigError = GetAgentConfigErrors[keyof GetAgentConfigErrors];
@@ -13995,29 +12841,17 @@ export type GetAgentConfigGeneratedSourceErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetAgentConfigGeneratedSourceError = GetAgentConfigGeneratedSourceErrors[keyof GetAgentConfigGeneratedSourceErrors];
@@ -14087,29 +12921,17 @@ export type ListAgentProfilesErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListAgentProfilesError = ListAgentProfilesErrors[keyof ListAgentProfilesErrors];
@@ -14167,29 +12989,17 @@ export type CreateAgentProfileErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateAgentProfileError = CreateAgentProfileErrors[keyof CreateAgentProfileErrors];
@@ -14249,29 +13059,17 @@ export type DeleteAgentProfileErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteAgentProfileError = DeleteAgentProfileErrors[keyof DeleteAgentProfileErrors];
@@ -14327,29 +13125,17 @@ export type GetAgentProfileErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetAgentProfileError = GetAgentProfileErrors[keyof GetAgentProfileErrors];
@@ -14405,29 +13191,17 @@ export type RenameAgentProfileErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type RenameAgentProfileError = RenameAgentProfileErrors[keyof RenameAgentProfileErrors];
@@ -14488,29 +13262,17 @@ export type GetAgentProfileUsageErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetAgentProfileUsageError = GetAgentProfileUsageErrors[keyof GetAgentProfileUsageErrors];
@@ -14572,29 +13334,17 @@ export type UpdateAgentProfileErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateAgentProfileError = UpdateAgentProfileErrors[keyof UpdateAgentProfileErrors];
@@ -14650,29 +13400,17 @@ export type CreateIntegrationOAuthSetupErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateIntegrationOAuthSetupError = CreateIntegrationOAuthSetupErrors[keyof CreateIntegrationOAuthSetupErrors];
@@ -14728,29 +13466,17 @@ export type CreateIntegrationSlackSetupErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateIntegrationSlackSetupError = CreateIntegrationSlackSetupErrors[keyof CreateIntegrationSlackSetupErrors];
@@ -14806,29 +13532,17 @@ export type CreateIntegrationGitHubSetupErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateIntegrationGitHubSetupError = CreateIntegrationGitHubSetupErrors[keyof CreateIntegrationGitHubSetupErrors];
@@ -14884,29 +13598,17 @@ export type InspectIntegrationGitHubInstallationsErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type InspectIntegrationGitHubInstallationsError = InspectIntegrationGitHubInstallationsErrors[keyof InspectIntegrationGitHubInstallationsErrors];
@@ -14980,29 +13682,17 @@ export type ListCronTriggersErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListCronTriggersError = ListCronTriggersErrors[keyof ListCronTriggersErrors];
@@ -15060,29 +13750,17 @@ export type CreateCronTriggerErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateCronTriggerError = CreateCronTriggerErrors[keyof CreateCronTriggerErrors];
@@ -15138,29 +13816,17 @@ export type DeleteCronTriggerErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteCronTriggerError = DeleteCronTriggerErrors[keyof DeleteCronTriggerErrors];
@@ -15212,29 +13878,17 @@ export type GetCronTriggerErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetCronTriggerError = GetCronTriggerErrors[keyof GetCronTriggerErrors];
@@ -15290,29 +13944,17 @@ export type UpdateCronTriggerErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateCronTriggerError = UpdateCronTriggerErrors[keyof UpdateCronTriggerErrors];
@@ -15374,29 +14016,17 @@ export type RunCronTriggerErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type RunCronTriggerError = RunCronTriggerErrors[keyof RunCronTriggerErrors];
@@ -15482,29 +14112,17 @@ export type ListAgentsErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListAgentsError = ListAgentsErrors[keyof ListAgentsErrors];
@@ -15566,29 +14184,17 @@ export type CreateAgentErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateAgentError = CreateAgentErrors[keyof CreateAgentErrors];
@@ -15653,29 +14259,17 @@ export type GetAgentErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetAgentError = GetAgentErrors[keyof GetAgentErrors];
@@ -15740,29 +14334,17 @@ export type ListAgentSubagentsErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListAgentSubagentsError = ListAgentSubagentsErrors[keyof ListAgentSubagentsErrors];
@@ -15823,29 +14405,17 @@ export type GetAgentUsageErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetAgentUsageError = GetAgentUsageErrors[keyof GetAgentUsageErrors];
@@ -15897,29 +14467,17 @@ export type ArchiveAgentErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ArchiveAgentError = ArchiveAgentErrors[keyof ArchiveAgentErrors];
@@ -15981,29 +14539,17 @@ export type UpdateAgentConfigErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateAgentConfigError = UpdateAgentConfigErrors[keyof UpdateAgentConfigErrors];
@@ -16069,29 +14615,17 @@ export type CreateAgentInputErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateAgentInputError = CreateAgentInputErrors[keyof CreateAgentInputErrors];
@@ -16165,29 +14699,17 @@ export type ListProjectToolCallsErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListProjectToolCallsError = ListProjectToolCallsErrors[keyof ListProjectToolCallsErrors];
@@ -16258,29 +14780,17 @@ export type ListToolCallsErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListToolCallsError = ListToolCallsErrors[keyof ListToolCallsErrors];
@@ -16336,29 +14846,17 @@ export type GetToolCallErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetToolCallError = GetToolCallErrors[keyof GetToolCallErrors];
@@ -16418,29 +14916,17 @@ export type SubmitToolCallResultErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type SubmitToolCallResultError = SubmitToolCallResultErrors[keyof SubmitToolCallResultErrors];
@@ -16501,29 +14987,17 @@ export type ListTurnsErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListTurnsError = ListTurnsErrors[keyof ListTurnsErrors];
@@ -16588,29 +15062,17 @@ export type ListTurnEventsErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListTurnEventsError = ListTurnEventsErrors[keyof ListTurnEventsErrors];
@@ -16671,29 +15133,17 @@ export type GetTurnTraceErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetTurnTraceError = GetTurnTraceErrors[keyof GetTurnTraceErrors];
@@ -16758,29 +15208,17 @@ export type ListEventsErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListEventsError = ListEventsErrors[keyof ListEventsErrors];
@@ -16841,29 +15279,17 @@ export type StreamEventsErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type StreamEventsError = StreamEventsErrors[keyof StreamEventsErrors];
@@ -16919,29 +15345,17 @@ export type CancelAgentErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CancelAgentError = CancelAgentErrors[keyof CancelAgentErrors];
@@ -17003,29 +15417,17 @@ export type ListProjectInteractionsErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListProjectInteractionsError = ListProjectInteractionsErrors[keyof ListProjectInteractionsErrors];
@@ -17098,29 +15500,17 @@ export type ListAgentInteractionsErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListAgentInteractionsError = ListAgentInteractionsErrors[keyof ListAgentInteractionsErrors];
@@ -17180,29 +15570,17 @@ export type ResolveAgentInteractionErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ResolveAgentInteractionError = ResolveAgentInteractionErrors[keyof ResolveAgentInteractionErrors];
@@ -17267,29 +15645,17 @@ export type ListQueuedBacklogInputsErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListQueuedBacklogInputsError = ListQueuedBacklogInputsErrors[keyof ListQueuedBacklogInputsErrors];
@@ -17349,29 +15715,17 @@ export type CancelQueuedBacklogInputErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CancelQueuedBacklogInputError = CancelQueuedBacklogInputErrors[keyof CancelQueuedBacklogInputErrors];
@@ -17431,29 +15785,17 @@ export type MoveQueuedBacklogInputErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type MoveQueuedBacklogInputError = MoveQueuedBacklogInputErrors[keyof MoveQueuedBacklogInputErrors];
@@ -17513,29 +15855,17 @@ export type PromoteQueuedInputToSteeringErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type PromoteQueuedInputToSteeringError = PromoteQueuedInputToSteeringErrors[keyof PromoteQueuedInputToSteeringErrors];
@@ -17595,29 +15925,17 @@ export type DemoteSteeringInputToQueuedErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DemoteSteeringInputToQueuedError = DemoteSteeringInputToQueuedErrors[keyof DemoteSteeringInputToQueuedErrors];
@@ -17677,29 +15995,17 @@ export type GetArtifactErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetArtifactError = GetArtifactErrors[keyof GetArtifactErrors];
@@ -17759,29 +16065,17 @@ export type GetArtifactContentErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetArtifactContentError = GetArtifactContentErrors[keyof GetArtifactContentErrors];
@@ -17855,29 +16149,17 @@ export type ListVisibleProjectMachinesErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListVisibleProjectMachinesError = ListVisibleProjectMachinesErrors[keyof ListVisibleProjectMachinesErrors];
@@ -17943,29 +16225,17 @@ export type ListProjectMachineGrantsErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListProjectMachineGrantsError = ListProjectMachineGrantsErrors[keyof ListProjectMachineGrantsErrors];
@@ -18023,29 +16293,17 @@ export type CreateProjectMachineGrantErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateProjectMachineGrantError = CreateProjectMachineGrantErrors[keyof CreateProjectMachineGrantErrors];
@@ -18105,29 +16363,17 @@ export type DeleteProjectMachineGrantErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteProjectMachineGrantError = DeleteProjectMachineGrantErrors[keyof DeleteProjectMachineGrantErrors];
@@ -18183,29 +16429,17 @@ export type GetProjectMachineGrantErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetProjectMachineGrantError = GetProjectMachineGrantErrors[keyof GetProjectMachineGrantErrors];
@@ -18289,29 +16523,17 @@ export type ListProjectAvailableSecretsErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListProjectAvailableSecretsError = ListProjectAvailableSecretsErrors[keyof ListProjectAvailableSecretsErrors];
@@ -18367,29 +16589,17 @@ export type GetProjectAvailableSecretErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetProjectAvailableSecretError = GetProjectAvailableSecretErrors[keyof GetProjectAvailableSecretErrors];
@@ -18453,29 +16663,17 @@ export type ListActorsErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListActorsError = ListActorsErrors[keyof ListActorsErrors];
@@ -18527,29 +16725,17 @@ export type PutActorErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type PutActorError = PutActorErrors[keyof PutActorErrors];
@@ -18605,29 +16791,17 @@ export type GetActorErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetActorError = GetActorErrors[keyof GetActorErrors];
@@ -18697,29 +16871,17 @@ export type ListVisibleMachinesErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListVisibleMachinesError = ListVisibleMachinesErrors[keyof ListVisibleMachinesErrors];
@@ -18773,29 +16935,17 @@ export type CreateMachineErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateMachineError = CreateMachineErrors[keyof CreateMachineErrors];
@@ -18851,29 +17001,17 @@ export type ConnectByoMachineErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ConnectByoMachineError = ConnectByoMachineErrors[keyof ConnectByoMachineErrors];
@@ -18921,29 +17059,17 @@ export type DeleteMachineErrors = {
      */
     404: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteMachineError = DeleteMachineErrors[keyof DeleteMachineErrors];
@@ -18995,29 +17121,17 @@ export type GetMachineErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetMachineError = GetMachineErrors[keyof GetMachineErrors];
@@ -19069,29 +17183,17 @@ export type UpdateMachineErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateMachineError = UpdateMachineErrors[keyof UpdateMachineErrors];
@@ -19153,29 +17255,17 @@ export type ListModelProviderConfigsErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListModelProviderConfigsError = ListModelProviderConfigsErrors[keyof ListModelProviderConfigsErrors];
@@ -19223,29 +17313,17 @@ export type CreateModelProviderConfigErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateModelProviderConfigError = CreateModelProviderConfigErrors[keyof CreateModelProviderConfigErrors];
@@ -19297,29 +17375,17 @@ export type DeleteModelProviderConfigErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteModelProviderConfigError = DeleteModelProviderConfigErrors[keyof DeleteModelProviderConfigErrors];
@@ -19371,29 +17437,17 @@ export type GetModelProviderConfigErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetModelProviderConfigError = GetModelProviderConfigErrors[keyof GetModelProviderConfigErrors];
@@ -19445,29 +17499,17 @@ export type UpdateModelProviderConfigErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateModelProviderConfigError = UpdateModelProviderConfigErrors[keyof UpdateModelProviderConfigErrors];
@@ -19519,29 +17561,17 @@ export type GetModelCatalogErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetModelCatalogError = GetModelCatalogErrors[keyof GetModelCatalogErrors];
@@ -19602,29 +17632,17 @@ export type ListConfiguredModelsErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListConfiguredModelsError = ListConfiguredModelsErrors[keyof ListConfiguredModelsErrors];
@@ -19676,29 +17694,17 @@ export type CreateConfiguredModelErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateConfiguredModelError = CreateConfiguredModelErrors[keyof CreateConfiguredModelErrors];
@@ -19754,29 +17760,17 @@ export type DeleteConfiguredModelErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteConfiguredModelError = DeleteConfiguredModelErrors[keyof DeleteConfiguredModelErrors];
@@ -19832,29 +17826,17 @@ export type GetConfiguredModelErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetConfiguredModelError = GetConfiguredModelErrors[keyof GetConfiguredModelErrors];
@@ -19910,29 +17892,17 @@ export type UpdateConfiguredModelErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateConfiguredModelError = UpdateConfiguredModelErrors[keyof UpdateConfiguredModelErrors];
@@ -19998,29 +17968,17 @@ export type ListProjectModelGrantsErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListProjectModelGrantsError = ListProjectModelGrantsErrors[keyof ListProjectModelGrantsErrors];
@@ -20072,29 +18030,17 @@ export type CreateProjectModelGrantErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateProjectModelGrantError = CreateProjectModelGrantErrors[keyof CreateProjectModelGrantErrors];
@@ -20150,29 +18096,17 @@ export type DeleteProjectModelGrantErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteProjectModelGrantError = DeleteProjectModelGrantErrors[keyof DeleteProjectModelGrantErrors];
@@ -20228,29 +18162,17 @@ export type GetProjectModelGrantErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetProjectModelGrantError = GetProjectModelGrantErrors[keyof GetProjectModelGrantErrors];
@@ -20306,29 +18228,17 @@ export type UpdateProjectModelGrantErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateProjectModelGrantError = UpdateProjectModelGrantErrors[keyof UpdateProjectModelGrantErrors];
@@ -20390,29 +18300,17 @@ export type ListMachinePoolsErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListMachinePoolsError = ListMachinePoolsErrors[keyof ListMachinePoolsErrors];
@@ -20460,29 +18358,17 @@ export type CreateMachinePoolErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateMachinePoolError = CreateMachinePoolErrors[keyof CreateMachinePoolErrors];
@@ -20538,29 +18424,17 @@ export type CheckMachinePoolConnectionErrors = {
      */
     424: MachinePoolConnectionCheckError;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CheckMachinePoolConnectionError = CheckMachinePoolConnectionErrors[keyof CheckMachinePoolConnectionErrors];
@@ -20612,29 +18486,17 @@ export type DeleteMachinePoolErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteMachinePoolError = DeleteMachinePoolErrors[keyof DeleteMachinePoolErrors];
@@ -20686,29 +18548,17 @@ export type GetMachinePoolErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetMachinePoolError = GetMachinePoolErrors[keyof GetMachinePoolErrors];
@@ -20760,29 +18610,17 @@ export type UpdateMachinePoolErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateMachinePoolError = UpdateMachinePoolErrors[keyof UpdateMachinePoolErrors];
@@ -20852,29 +18690,17 @@ export type ListProjectMachinePoolGrantsErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListProjectMachinePoolGrantsError = ListProjectMachinePoolGrantsErrors[keyof ListProjectMachinePoolGrantsErrors];
@@ -20932,29 +18758,17 @@ export type CreateProjectMachinePoolGrantErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateProjectMachinePoolGrantError = CreateProjectMachinePoolGrantErrors[keyof CreateProjectMachinePoolGrantErrors];
@@ -21014,29 +18828,17 @@ export type DeleteProjectMachinePoolGrantErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteProjectMachinePoolGrantError = DeleteProjectMachinePoolGrantErrors[keyof DeleteProjectMachinePoolGrantErrors];
@@ -21092,29 +18894,17 @@ export type GetProjectMachinePoolGrantErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetProjectMachinePoolGrantError = GetProjectMachinePoolGrantErrors[keyof GetProjectMachinePoolGrantErrors];
@@ -21170,29 +18960,17 @@ export type UpdateProjectMachinePoolGrantErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateProjectMachinePoolGrantError = UpdateProjectMachinePoolGrantErrors[keyof UpdateProjectMachinePoolGrantErrors];
@@ -21253,29 +19031,17 @@ export type ListByoMachineDaemonTokensErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListByoMachineDaemonTokensError = ListByoMachineDaemonTokensErrors[keyof ListByoMachineDaemonTokensErrors];
@@ -21327,29 +19093,17 @@ export type CreateByoMachineDaemonTokenErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateByoMachineDaemonTokenError = CreateByoMachineDaemonTokenErrors[keyof CreateByoMachineDaemonTokenErrors];
@@ -21405,29 +19159,17 @@ export type RevokeMachineDaemonTokenErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type RevokeMachineDaemonTokenError = RevokeMachineDaemonTokenErrors[keyof RevokeMachineDaemonTokenErrors];
@@ -21474,29 +19216,17 @@ export type RegisterMachineDaemonRuntimeErrors = {
      */
     410: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type RegisterMachineDaemonRuntimeError = RegisterMachineDaemonRuntimeErrors[keyof RegisterMachineDaemonRuntimeErrors];
@@ -21548,29 +19278,17 @@ export type SocketMachineDaemonRuntimeErrors = {
      */
     410: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type SocketMachineDaemonRuntimeError = SocketMachineDaemonRuntimeErrors[keyof SocketMachineDaemonRuntimeErrors];
@@ -21613,29 +19331,17 @@ export type EndMachineDaemonRuntimeErrors = {
      */
     410: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type EndMachineDaemonRuntimeError = EndMachineDaemonRuntimeErrors[keyof EndMachineDaemonRuntimeErrors];
@@ -21687,29 +19393,17 @@ export type SleepMachineDaemonRuntimeErrors = {
      */
     410: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type SleepMachineDaemonRuntimeError = SleepMachineDaemonRuntimeErrors[keyof SleepMachineDaemonRuntimeErrors];
@@ -21749,29 +19443,17 @@ export type GetDaemonGitCredentialsErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetDaemonGitCredentialsError = GetDaemonGitCredentialsErrors[keyof GetDaemonGitCredentialsErrors];
@@ -21822,29 +19504,17 @@ export type GetDaemonSkillArchiveErrors = {
      */
     410: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetDaemonSkillArchiveError = GetDaemonSkillArchiveErrors[keyof GetDaemonSkillArchiveErrors];
@@ -21896,29 +19566,17 @@ export type DownloadDaemonFileErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DownloadDaemonFileError = DownloadDaemonFileErrors[keyof DownloadDaemonFileErrors];
@@ -21979,29 +19637,17 @@ export type UploadDaemonFileErrors = {
      */
     500: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UploadDaemonFileError = UploadDaemonFileErrors[keyof UploadDaemonFileErrors];
@@ -22058,25 +19704,13 @@ export type ListOrgIntegrationsErrors = {
      */
     404: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListOrgIntegrationsError = ListOrgIntegrationsErrors[keyof ListOrgIntegrationsErrors];
@@ -22141,25 +19775,13 @@ export type ListIntegrationsErrors = {
      */
     409: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListIntegrationsError = ListIntegrationsErrors[keyof ListIntegrationsErrors];
@@ -22211,25 +19833,13 @@ export type CreateIntegrationErrors = {
      */
     409: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateIntegrationError = CreateIntegrationErrors[keyof CreateIntegrationErrors];
@@ -22285,25 +19895,13 @@ export type DeleteIntegrationErrors = {
      */
     409: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteIntegrationError = DeleteIntegrationErrors[keyof DeleteIntegrationErrors];
@@ -22359,25 +19957,13 @@ export type GetIntegrationErrors = {
      */
     409: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetIntegrationError = GetIntegrationErrors[keyof GetIntegrationErrors];
@@ -22433,25 +20019,13 @@ export type UpdateIntegrationErrors = {
      */
     409: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateIntegrationError = UpdateIntegrationErrors[keyof UpdateIntegrationErrors];
@@ -22516,25 +20090,13 @@ export type ListIntegrationSubscriptionsErrors = {
      */
     409: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListIntegrationSubscriptionsError = ListIntegrationSubscriptionsErrors[keyof ListIntegrationSubscriptionsErrors];
@@ -22590,25 +20152,13 @@ export type CreateIntegrationSubscriptionErrors = {
      */
     409: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateIntegrationSubscriptionError = CreateIntegrationSubscriptionErrors[keyof CreateIntegrationSubscriptionErrors];
@@ -22668,25 +20218,13 @@ export type DeleteIntegrationSubscriptionErrors = {
      */
     409: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteIntegrationSubscriptionError = DeleteIntegrationSubscriptionErrors[keyof DeleteIntegrationSubscriptionErrors];
@@ -22746,25 +20284,13 @@ export type GetIntegrationSubscriptionErrors = {
      */
     409: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetIntegrationSubscriptionError = GetIntegrationSubscriptionErrors[keyof GetIntegrationSubscriptionErrors];
@@ -22820,29 +20346,17 @@ export type ConfigureIntegrationErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ConfigureIntegrationError = ConfigureIntegrationErrors[keyof ConfigureIntegrationErrors];
@@ -22898,29 +20412,17 @@ export type DisconnectIntegrationErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DisconnectIntegrationError = DisconnectIntegrationErrors[keyof DisconnectIntegrationErrors];
@@ -22981,29 +20483,17 @@ export type ListIntegrationGitHubRepositoriesErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListIntegrationGitHubRepositoriesError = ListIntegrationGitHubRepositoriesErrors[keyof ListIntegrationGitHubRepositoriesErrors];
@@ -23055,29 +20545,17 @@ export type ListIntegrationDefinitionsErrors = {
      */
     409: Error;
     /**
-     * The service dependency required to satisfy the request is unavailable.
+     * The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
      */
     503: Error;
     /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     * Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListIntegrationDefinitionsError = ListIntegrationDefinitionsErrors[keyof ListIntegrationDefinitionsErrors];

@@ -722,21 +722,20 @@ describe('AgentChatSession streaming', () => {
     session.disconnect()
   })
 
-  it('reopens the stream from the last cursor on reconnect', async () => {
+  it('shows a long retry delay and reopens from the last cursor on reconnect', async () => {
     const session = startSession()
     const stream = await connection(0)
     stream.fail(
       new AgentEventStreamError({
         kind: 'http',
-        message: 'Agent event stream request failed with HTTP 401',
-        status: 401,
+        message: 'Too many requests',
+        status: 429,
+        retryAfterMs: 61_000,
       }),
     )
     await waitForSnapshot(session, (s) => s.status === 'error')
 
-    expect(session.getData().streamError?.message).toBe(
-      'Agent event stream request failed with HTTP 401',
-    )
+    expect(session.getData().streamError?.message).toBe('Too many requests (retry after 61s)')
     session.reconnect()
 
     expect(read(session).error).toBeUndefined()

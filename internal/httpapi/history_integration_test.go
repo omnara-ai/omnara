@@ -139,14 +139,15 @@ func TestHistoryAdmissionAcrossTransports(t *testing.T) {
 	batch := "[" + historyCall(1) + "," + historyCall(2) + "," + historyCall(3) + "]"
 	writer, resume := blockHistoryFlush(t, api, mcpRequest(batch))
 	require.Contains(t, scrapeHistoryMetrics(set), `omnara_api_history_delivering{class="small"} 2`)
-	require.Contains(t, writer.Body.String(), "rate_limited")
-	require.Contains(t, writer.Body.String(), "retry after 1s")
+	require.Contains(t, writer.Body.String(), "concurrency_limited")
+	require.Contains(t, writer.Body.String(), `\"retry_after_seconds\":1`)
 
 	for _, suffix := range []string{"/events?limit=500", "/turns", "/events/stream"} {
 		rec := get(suffix)
 		require.Equal(t, http.StatusTooManyRequests, rec.Code, "%s: %s", suffix, rec.Body)
 		require.Equal(t, "1", rec.Header().Get("Retry-After"))
-		require.Contains(t, rec.Body.String(), `"rate_limited"`)
+		require.Contains(t, rec.Body.String(), `"concurrency_limited"`)
+		require.NotContains(t, rec.Body.String(), "retry_after_seconds")
 	}
 	liveCtx, closeLive := context.WithCancel(ctx)
 	defer closeLive()
@@ -476,6 +477,7 @@ func TestBulkHistoryAdmissionAndLiveTail(t *testing.T) {
 	require.Contains(t, interrupted.Body.String(), "id: 100\n")
 	require.Contains(t, interrupted.Body.String(), "event: error\n")
 	require.Contains(t, interrupted.Body.String(), `"code":"service_unavailable"`)
+	require.Contains(t, interrupted.Body.String(), "retry: 1000\nevent: error\n")
 	require.Contains(t, scrapeHistoryMetrics(set), `omnara_api_history_rejections_total{class="bulk",reason="timeout"} 2`)
 	release()
 

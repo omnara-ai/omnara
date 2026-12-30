@@ -120,10 +120,14 @@ func TestDiscordHTTPSetupRejectsUnverifiedIdentity(t *testing.T) {
 			}
 			body["credential_secret_id"] = secretID
 			integration := createSetupHTTPIntegration(t, handler, project, "discord", integrationdefinition.DiscordThread)
-			response := requestJSONWithHeaders(t, handler, http.MethodPost,
-				integrationSetupPath(t, project, integration), integrationHTTPJSON(t, body),
-				"", tc.want, authHeaders(project.AdminToken))
-			require.NotContains(t, integrationHTTPJSON(t, response), "private-discord-token")
+			req := newJSONRequest(http.MethodPost, integrationSetupPath(t, project, integration), integrationHTTPJSON(t, body))
+			req.Header.Set("Authorization", "Bearer "+project.AdminToken)
+			response := performRequest(handler, req)
+			require.Equal(t, tc.want, response.Code)
+			require.NotContains(t, response.Body.String(), "private-discord-token")
+			if tc.want == http.StatusTooManyRequests {
+				require.Equal(t, "60", response.Header().Get("Retry-After"))
+			}
 			var count int
 			require.NoError(t, integrationPoolForHandler(t, handler).QueryRow(t.Context(),
 				`SELECT count(*) FROM integrations WHERE project_id=$1 AND state='active'`, project.ProjectUUID).

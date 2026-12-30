@@ -50,6 +50,11 @@ export const agentEventsStreamOp = customOp({
       path: { ...path, agentID },
       query: { after_sequence: afterSequence, stream_deltas: options.deltas === true },
       signal: abort.signal,
+      onConnectionStateChange(state) {
+        if (state.state === 'reconnecting' && state.error.retryAfterMs) {
+          console.error(`Reconnecting to the event stream in ${Math.ceil(state.delayMs / 1000)}s`)
+        }
+      },
     })
     for await (const frame of frames) console.log(JSON.stringify(frame))
   },

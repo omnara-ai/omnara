@@ -40,7 +40,8 @@ INTEGRATION_STORAGE_STORES_PACKAGES := \
 INTEGRATION_STORAGE_PACKAGES := $(INTEGRATION_STORAGE_CORE_PACKAGES) $(INTEGRATION_STORAGE_STORES_PACKAGES)
 INTEGRATION_HTTPAPI_PACKAGES := \
 	./internal/httpapi \
-	./internal/httpapi/auth
+	./internal/httpapi/auth \
+	./internal/ratelimit
 INTEGRATION_RUNTIME_PACKAGES := \
 	./internal/integration \
 	./internal/maintenance \

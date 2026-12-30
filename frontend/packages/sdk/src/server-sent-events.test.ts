@@ -2,20 +2,24 @@ import { describe, expect, it } from 'vitest'
 
 import { createServerSentEventParser } from './server-sent-events'
 
+const message = (data: string) => ({ kind: 'message', data })
+
 describe('createServerSentEventParser', () => {
-  it('returns message data and ignores comments and other fields', () => {
+  it('keeps retry delays in order and ignores malformed retry fields', () => {
     const parser = createServerSentEventParser()
 
     expect(
-      parser.push(': heartbeat\n\nid: 7\nevent: model_output\nretry: 5000\ndata: {"a":1}\n\n'),
-    ).toEqual(['{"a":1}'])
+      parser.push(
+        ': heartbeat\n\nretry: 5000\n\nid: 7\nretry: 0.5\nretry: -3\ndata: x\n\nretry:0\n\n',
+      ),
+    ).toEqual([{ kind: 'retry', delayMs: 5000 }, message('x'), { kind: 'retry', delayMs: 0 }])
   })
 
   it('joins data lines with LF and strips one leading space per value', () => {
     const parser = createServerSentEventParser()
 
     expect(parser.push('data: first\ndata:second\ndata:  third\ndata\n\n')).toEqual([
-      'first\nsecond\n third\n',
+      message('first\nsecond\n third\n'),
     ])
   })
 
@@ -25,16 +29,20 @@ describe('createServerSentEventParser', () => {
     expect(parser.push('data: {"a"')).toEqual([])
     expect(parser.push(':1,"b"')).toEqual([])
     expect(parser.push(':2}\n')).toEqual([])
-    expect(parser.push('\ndata: 3\n\ndata: 4\n\ndata: 5')).toEqual(['{"a":1,"b":2}', '3', '4'])
-    expect(parser.push('\n\n')).toEqual(['5'])
+    expect(parser.push('\ndata: 3\n\ndata: 4\n\ndata: 5')).toEqual([
+      message('{"a":1,"b":2}'),
+      message('3'),
+      message('4'),
+    ])
+    expect(parser.push('\n\n')).toEqual([message('5')])
   })
 
   it('treats CRLF and bare CR as line endings, including a CRLF split across chunks', () => {
     const parser = createServerSentEventParser()
 
     expect(parser.push('data: 1\r')).toEqual([])
-    expect(parser.push('\n\r\ndata: 2\r\rdata: 3\r\n')).toEqual(['1', '2'])
-    expect(parser.push('\r\n')).toEqual(['3'])
+    expect(parser.push('\n\r\ndata: 2\r\rdata: 3\r\n')).toEqual([message('1'), message('2')])
+    expect(parser.push('\r\n')).toEqual([message('3')])
   })
 
   it('does not dispatch a message without data', () => {
@@ -48,6 +56,6 @@ describe('createServerSentEventParser', () => {
 
     expect(parser.push('data: x\r')).toEqual([])
     expect(parser.push('')).toEqual([])
-    expect(parser.push('\n\n')).toEqual(['x'])
+    expect(parser.push('\n\n')).toEqual([message('x')])
   })
 })

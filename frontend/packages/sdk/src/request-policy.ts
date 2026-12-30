@@ -209,7 +209,7 @@ export async function requestWithPolicy<T>(
         if (!retryableStatuses.has(response.status) || attempt >= retries)
           return exposeResponse(response)
         const retryAfterMs = parseRetryAfter(response.headers.get('Retry-After')) ?? 0
-        const delay = Math.max(retryDelay(attempt + 1), retryAfterMs)
+        const delay = retryDelay(attempt + 1, retryAfterMs)
         if (retryAfterMs > retryAfterMaximumDelayMs || Date.now() + delay >= expiresAt)
           return exposeResponse(response)
         void response.body?.cancel().catch(() => undefined)

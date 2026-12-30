@@ -16,10 +16,9 @@ import (
 )
 
 const (
-	historyExtraBytes   = 64 * 1024 * 1024
-	historyActiveOrgs   = 2
-	historyRetrySeconds = "1"
-	historyRetryHint    = ", retry after " + historyRetrySeconds + "s"
+	historyExtraBytes = 64 * 1024 * 1024
+	historyActiveOrgs = 2
+	historyRetryDelay = time.Second
 )
 
 type historyBudget struct {
@@ -166,7 +165,8 @@ func (q *historyQueue) reserve(stats *historyStats, id uuid.UUID) (*historyRead,
 		stats.last.orgOutstanding = org.outstanding
 		if org.outstanding >= q.perOrg {
 			q.reject(stats, metrics.HistoryOrganizationLimit)
-			return nil, apierror.FromCode(openapi.ErrorCodeRateLimited, "too many concurrent history reads"+historyRetryHint)
+			return nil, apierror.FromCode(openapi.ErrorCodeConcurrencyLimited, "reduce parallel history reads").
+				WithRetryAfter(historyRetryDelay)
 		}
 	}
 	if q.outstanding >= q.total {
@@ -187,7 +187,8 @@ func (q *historyQueue) reserve(stats *historyStats, id uuid.UUID) (*historyRead,
 }
 
 func historyBusy() error {
-	return apierror.FromCode(openapi.ErrorCodeServiceUnavailable, "history capacity exhausted"+historyRetryHint)
+	return apierror.FromCode(openapi.ErrorCodeServiceUnavailable, "history capacity exhausted").
+		WithRetryAfter(historyRetryDelay)
 }
 
 func (q *historyQueue) scheduleLocked() {

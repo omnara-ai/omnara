@@ -1,5 +1,7 @@
+export type ServerSentEvent = { kind: 'message'; data: string } | { kind: 'retry'; delayMs: number }
+
 export interface ServerSentEventParser {
-  push(chunk: string): string[]
+  push(chunk: string): ServerSentEvent[]
 }
 
 // Dispatch rules: https://html.spec.whatwg.org/multipage/server-sent-events.html#event-stream-interpretation
@@ -20,12 +22,11 @@ export function createServerSentEventParser(): ServerSentEventParser {
         parts[parts.length - 1] = last.slice(0, -1)
         text = `\n${text}`
       }
-      const messages: string[] = []
+      const messages: ServerSentEvent[] = []
       let from = 0
       for (let end = text.indexOf('\n\n'); end !== -1; end = text.indexOf('\n\n', from)) {
-        const data = messageData(parts.join('') + text.slice(from, end))
+        parseBlock(parts.join('') + text.slice(from, end), messages)
         parts = []
-        if (data != null) messages.push(data)
         from = end + 2
       }
       if (from < text.length) parts.push(text.slice(from))
@@ -34,12 +35,17 @@ export function createServerSentEventParser(): ServerSentEventParser {
   }
 }
 
-function messageData(block: string): string | undefined {
+function parseBlock(block: string, messages: ServerSentEvent[]): void {
   const data: string[] = []
   for (const line of block.split('\n')) {
+    if (line.startsWith('retry:')) {
+      const match = /^retry: ?([0-9]+)$/.exec(line)
+      if (match) messages.push({ kind: 'retry', delayMs: Number(match[1]) })
+      continue
+    }
     if (line !== 'data' && !line.startsWith('data:')) continue
     const value = line.slice('data:'.length)
     data.push(value.startsWith(' ') ? value.slice(1) : value)
   }
-  return data.length === 0 ? undefined : data.join('\n')
+  if (data.length > 0) messages.push({ kind: 'message', data: data.join('\n') })
 }
