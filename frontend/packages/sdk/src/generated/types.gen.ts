@@ -1830,6 +1830,9 @@ export type McpoAuthStartMetadata = {
 
 export type McpoAuthStartResponse = {
     flow_id: McpoAuthFlowId;
+    /**
+     * Anyone who approves this link grants the specified secret owner access to their provider account. No Omnara sign-in is required to approve.
+     */
     authorization_url: string;
     expires_at: Timestamp;
 };
@@ -2793,7 +2796,7 @@ export type CronExpression = string;
 export type CronTimezone = string;
 
 /**
- * Go text/template rendered on each firing to produce the message sent to the target. The template receives a `trigger` value with `name`, `fired_at`, `last_fired_at`, and `local_date` fields. Timestamps remain UTC; local_date is the scheduled occurrence's ISO date in the schedule timezone. Required for agent and profile targets; omitted for integration targets, which use their own settings. Rendering is capped at 64 KiB of output and one second of wall-clock time, and `printf` width and precision specifiers are capped at 1024; a firing whose template fails to render is recorded in `failure_report` without sending a message.
+ * Message sent to the target on each firing. The placeholders `{{.trigger.name}}`, `{{.trigger.fired_at}}`, `{{.trigger.last_fired_at}}`, and `{{.trigger.local_date}}` are filled in; other expressions are rejected. Timestamps remain UTC; local_date is the scheduled occurrence's ISO date in the schedule timezone. Required for agent and profile targets; omitted for integration targets, which use their own settings. Rendering is capped at 64 KiB of output; a firing whose template fails to render is recorded in `failure_report` without sending a message.
  */
 export type CronMessageTemplate = string;
 
@@ -4279,7 +4282,7 @@ export type OAuthTokenSetSecretMaterial = {
      */
     id_token?: string;
     /**
-     * URL of the MCP server the tokens were issued for.
+     * URL of the MCP server the tokens were issued for. When set, the access token is only sent to this exact URL.
      */
     mcp_url?: string;
     /**

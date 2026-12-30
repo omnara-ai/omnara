@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/httpapi/apierror"
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
 	"github.com/omnara-ai/omnara/internal/publicid"
@@ -223,7 +224,7 @@ func parseSecretOwnerInput(
 	}
 }
 
-func parseSecretMaterial(
+func (s strictOpenAPIServer) parseSecretMaterial(
 	input openapi.SecretMaterial,
 	receivedAt time.Time,
 ) (secrets.Material, *apierror.ResponseError) {
@@ -246,11 +247,21 @@ func parseSecretMaterial(
 			apiErr := apierror.FromCode(openapi.ErrorCodeInvalidRequest, "invalid OAuth token-set material")
 			return nil, &apiErr
 		}
+		mcpURL := valueOrEmpty(material.McpUrl)
+		if mcpURL != "" {
+			mcpURL, err = agentconfig.ValidateMCPURL(
+				mcpURL, s.server.agentConfigOptions.AllowInsecureLocalMCPHTTP, s.server.endpointAllowlist,
+			)
+			if err != nil {
+				apiErr := apierror.FromCode(openapi.ErrorCodeInvalidRequest, "mcp_url is invalid: "+err.Error())
+				return nil, &apiErr
+			}
+		}
 		oauth := secrets.OAuthTokenSetMaterial{
 			AccessToken:         material.AccessToken,
 			AccessTokenLifetime: oauthAccessTokenLifetime(material.AccessTokenExpiresInSeconds, receivedAt),
 			IDToken:             valueOrEmpty(material.IdToken),
-			MCPURL:              valueOrEmpty(material.McpUrl),
+			MCPURL:              mcpURL,
 			Scopes:              valueOrEmpty(material.Scopes),
 			TokenType:           valueOrEmpty(material.TokenType),
 		}
@@ -352,7 +363,7 @@ func (s strictOpenAPIServer) CreateSecret(
 		return nil, *ownerErr
 	}
 	metadata := request.Body.Metadata
-	material, materialErr := parseSecretMaterial(request.Body.Material, receivedAt)
+	material, materialErr := s.parseSecretMaterial(request.Body.Material, receivedAt)
 	if materialErr != nil {
 		return nil, *materialErr
 	}
@@ -542,7 +553,7 @@ func (s strictOpenAPIServer) CreateSecretVersion(
 	if principalErr != nil {
 		return nil, *principalErr
 	}
-	material, materialErr := parseSecretMaterial(request.Body.Material, receivedAt)
+	material, materialErr := s.parseSecretMaterial(request.Body.Material, receivedAt)
 	if materialErr != nil {
 		return nil, *materialErr
 	}

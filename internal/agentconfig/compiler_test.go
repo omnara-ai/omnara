@@ -350,6 +350,11 @@ mcp:
 	}
 }
 
+func TestValidateMCPURLErrorOmitsURL(t *testing.T) {
+	_, err := ValidateMCPURL("https://user:hunter2@example.com:bad/mcp?key=hunter2", false, nil)
+	require.EqualError(t, err, "url could not be parsed")
+}
+
 func TestCompileYAMLAllowsMCPURLUserinfo(t *testing.T) {
 	source := validAgentSource(`
 mcp:

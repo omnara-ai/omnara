@@ -4,6 +4,7 @@ package executionstore_test
 
 import (
 	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -171,12 +172,12 @@ func TestCronTriggerIntegrationRenderFailureSkips(t *testing.T) {
 	t.Parallel()
 	f, _ := cronIntegrationFixture(t)
 	broken, err := f.store.Execution().CreateCronTrigger(f.ctx, executionstore.CreateCronTriggerInput{
-		ProjectID: testProjectID, Name: "broken-opening", Enabled: true, CronExpression: "0 9 * * *",
+		ProjectID: testProjectID, Name: "broken-opening-with-a-long-name", Enabled: true, CronExpression: "0 9 * * *",
 		Timezone: "UTC", IdempotencyKey: "broken-opening",
 		Target: executionstore.CronTriggerTarget{
 			Kind: executionstore.CronTriggerTargetIntegration, ID: f.integration.ID,
 			Settings: cronIntegrationSettings(t, f.profile.ID, "C123",
-				`{{if eq .trigger.name "schedule"}}Daily{{end}}`, "Report."),
+				strings.Repeat("{{.trigger.name}}", 100), "Report."),
 		},
 	})
 	require.NoError(t, err)

@@ -96,6 +96,7 @@ func TestPublicCanonicalSecretsAndProjectAvailability(t *testing.T) {
 		"missing owner":                `{"name":"bad","material":{"kind":"generic","value":"x"}}`,
 		"missing project id":           `{"owner":{"kind":"project"},"name":"bad","material":{"kind":"generic","value":"x"}}`,
 		"user id not allowed":          `{"owner":{"kind":"user","user_id":"usr_agjaaaaaaaaaaaaaaaaaaaaaae"},"name":"bad","material":{"kind":"generic","value":"x"}}`,
+		"malformed mcp url":            `{"owner":{"kind":"org"},"name":"bad","material":{"kind":"oauth_token_set","access_token":"access","mcp_url":"mcp.example.com/mcp"}}`,
 		"incomplete refresh":           `{"owner":{"kind":"org"},"name":"bad","material":{"kind":"oauth_token_set","access_token":"access","refresh":{"refresh_token":"refresh"}}}`,
 		"aws external id without role": `{"owner":{"kind":"org"},"name":"bad","material":{"kind":"aws_credentials","access_key_id":"AKIAEXAMPLE","secret_access_key":"secret","external_id":"external"}}`,
 	} {

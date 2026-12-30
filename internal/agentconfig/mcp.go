@@ -190,7 +190,7 @@ func ValidateMCPURL(raw string, allowInsecureLocalHTTP bool, endpointAllowlist *
 	}
 	parsed, err := url.Parse(raw)
 	if err != nil {
-		return "", fmt.Errorf("url is invalid: %w", err)
+		return "", errors.New("url could not be parsed")
 	}
 	if parsed.Host == "" || parsed.Hostname() == "" {
 		return "", errors.New("url host is required")
