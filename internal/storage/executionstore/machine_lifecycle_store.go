@@ -25,6 +25,7 @@ const (
 	poolMachineDeletionLeaseDuration     = 2 * time.Minute
 	StaleMachineBootstrapAge             = 5 * time.Minute
 	missingProviderResourceFinalityAge   = 24 * time.Hour
+	deletedPoolMachineRecheckAge         = time.Hour
 	machineDeletingReason                = "machine_deleting"
 )
 
@@ -93,6 +94,11 @@ type PoolMachineCleanupCandidate struct {
 }
 
 type ExpiredIdlePoolMachine struct {
+	OrgID     uuid.UUID
+	MachineID uuid.UUID
+}
+
+type DeletedPoolMachine struct {
 	OrgID     uuid.UUID
 	MachineID uuid.UUID
 }
@@ -643,6 +649,23 @@ func (s *Store) ListExpiredIdlePoolMachines(
 	out := make([]ExpiredIdlePoolMachine, 0, len(rows))
 	for _, row := range rows {
 		out = append(out, ExpiredIdlePoolMachine{OrgID: row.OrgID, MachineID: row.MachineID})
+	}
+	return out, nil
+}
+
+func (s *Store) ListDeletedPoolMachinesForRecheck(ctx context.Context) ([]DeletedPoolMachine, error) {
+	rows, err := s.q.ListDeletedPoolMachinesForRecheck(
+		ctx,
+		dbsqlc.ListDeletedPoolMachinesForRecheckParams{
+			RecheckAgeSeconds: int64(deletedPoolMachineRecheckAge / time.Second),
+		},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list deleted pool machines for recheck: %w", err)
+	}
+	out := make([]DeletedPoolMachine, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, DeletedPoolMachine{OrgID: row.OrgID, MachineID: row.MachineID})
 	}
 	return out, nil
 }

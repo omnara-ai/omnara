@@ -29,6 +29,7 @@ const (
 	providerRuntimeDiscoveryInterval = 5 * time.Minute
 	providerRuntimeRecheckInterval   = 30 * time.Second
 	idleMachineReconcileInterval     = time.Minute
+	lateResourceReconcileInterval    = 5 * time.Minute
 	deniedMachineReconcileInterval   = time.Hour
 	memoryCleanupInterval            = time.Hour
 	expiredDataCleanupInterval       = 5 * time.Minute
@@ -86,6 +87,8 @@ func Run(ctx context.Context, options Options) {
 		{"cleanup_pool_machines", interval, interval, cleanupPoolMachines(log, machinePools)},
 		{"delete_idle_pool_machines", idleMachineReconcileInterval, interval,
 			deleteIdlePoolMachines(log, machinePools.ReconcileIdleDeletion)},
+		{"delete_late_pool_resources", lateResourceReconcileInterval, interval,
+			deleteLatePoolResources(log, machinePools.ReconcileLateResources)},
 		{"delete_denied_pool_machines", deniedMachineReconcileInterval, interval,
 			deleteDeniedPoolMachines(log, machinePools)},
 		{"archive_idle_agents", idleAgentArchiveInterval, interval,

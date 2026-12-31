@@ -218,6 +218,19 @@ func TestProviderWakeRequestsSandboxURL(t *testing.T) {
 	}
 }
 
+func TestProviderInspectFindsVMByAllocationName(t *testing.T) {
+	name, err := machineName()
+	require.NoError(t, err)
+	target := ownedVM(t, vmStateRunning, 2, 4096)
+	api := &fakeAPI{getFunc: func(string) (vm, bool, error) { return target, true, nil }}
+	resourceID, found, err := newTestProvider(api).InspectMachine(context.Background(), testInstallationID(),
+		testMachineID(), testProvisioning(t), "")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, target.ID, resourceID)
+	require.Equal(t, []string{name}, api.getLookups)
+}
+
 func TestProviderDeleteChecksOwnership(t *testing.T) {
 	foreign := ownedVM(t, vmStateRunning, 2, 4096)
 	foreign.Metadata[installationMarkerKey] = "someone-else"

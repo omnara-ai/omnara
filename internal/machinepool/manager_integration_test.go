@@ -1762,6 +1762,7 @@ type captureProvider struct {
 	provisionErr          error
 	validateConfigErr     error
 	prepare               func(executionstore.MachineProvisioningConfig) (executionstore.MachineResourceFacts, error)
+	provision             func() (providers.ProvisionMachineResult, error)
 	installationID        uuid.UUID
 	machineID             uuid.UUID
 	inspectResourceID     string
@@ -1772,6 +1773,7 @@ type captureProvider struct {
 	deleteInstallationID  uuid.UUID
 	deleteMachineID       uuid.UUID
 	deletedResourceIDs    []string
+	deleteErrors          []error
 	wakeInputs            []providers.WakeMachineInput
 	wakeErrors            []error
 	beforeWake            func(context.Context) error
@@ -1809,6 +1811,9 @@ func (p *captureProvider) ProvisionMachine(
 	p.provisioning = &machineProvisioning
 	p.machineEnv = machineEnv
 	p.machineToken = machineToken
+	if p.provision != nil {
+		return p.provision()
+	}
 	return providers.ProvisionMachineResult{ProviderResourceID: p.provisionResourceID}, p.provisionErr
 }
 
@@ -1862,6 +1867,10 @@ func (p *captureProvider) DeleteMachine(
 	p.deleteInstallationID = installationID
 	p.deleteMachineID = machineID
 	p.deletedResourceIDs = append(p.deletedResourceIDs, providerResourceID)
+	attempt := len(p.deletedResourceIDs) - 1
+	if attempt < len(p.deleteErrors) {
+		return p.deleteErrors[attempt]
+	}
 	return nil
 }
 

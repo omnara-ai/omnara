@@ -1,6 +1,7 @@
 package machinepool
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -226,8 +227,10 @@ func (m Manager) ProvisionMachine(ctx context.Context, orgID, machineID uuid.UUI
 		providerProvisioning.DaemonToken.Token,
 		machineEnv,
 		firstAttempt,
+		func(ctx context.Context) bool { return m.ownsProvisioning(ctx, machine) },
 	)
 	cancel()
+	var cleanupErr error
 	if provisionResult.ProviderResourceID != "" {
 		observation, err := m.Execution.RecordPoolMachineProvisioningResource(
 			ctx,
@@ -239,34 +242,41 @@ func (m Manager) ProvisionMachine(ctx context.Context, orgID, machineID uuid.UUI
 			},
 		)
 		if err != nil {
-			return err
+			return errors.Join(err, m.deleteLateResource(
+				ctx, provider, installationID, machine, machineProvisioning, provisionResult.ProviderResourceID,
+			))
 		}
 		machine.ProviderResourceID = observation.ProviderResourceID
 		machine.UpdatedAt = observation.UpdatedAt
+	} else {
+		cleanupErr = m.deleteLateResource(ctx, provider, installationID, machine, machineProvisioning, "")
 	}
 	if errors.Is(provisionErr, providers.ErrPermanent) {
-		return m.cleanupFailedProvision(ctx, machine, "provider_error", provisionErr.Error(), provisionErr)
+		return errors.Join(
+			m.cleanupFailedProvision(ctx, machine, "provider_error", provisionErr.Error(), provisionErr),
+			cleanupErr,
+		)
 	}
 	if provisionErr != nil {
-		return m.handleProvisionFailure(
+		return errors.Join(m.handleProvisionFailure(
 			ctx,
 			machine,
 			provisionBackoff(machine.ProvisionAttempts),
 			"provider_error",
 			provisionErr.Error(),
 			provisionErr,
-		)
+		), cleanupErr)
 	}
 	if provisionResult.ProviderResourceID == "" {
 		err := errors.New("provider did not return a resource id")
-		return m.handleProvisionFailure(
+		return errors.Join(m.handleProvisionFailure(
 			ctx,
 			machine,
 			provisionBackoff(machine.ProvisionAttempts),
 			"provider_missing_resource_id",
 			err.Error(),
 			err,
-		)
+		), cleanupErr)
 	}
 	err = m.Execution.CompletePoolMachineProvisioning(
 		ctx,
@@ -287,6 +297,7 @@ func provisionMachineWithRetry(
 	machineToken string,
 	machineEnv map[string]string,
 	firstAttempt bool,
+	ownsProvisioning func(context.Context) bool,
 ) (providers.ProvisionMachineResult, error) {
 	var observed providers.ProvisionMachineResult
 	var provisionErr error
@@ -329,8 +340,56 @@ func provisionMachineWithRetry(
 		if err := waitForProviderProvisionRetry(ctx, providerProvisionRetryDelay(attempt, err)); err != nil {
 			return observed, provisionErr
 		}
+		if !ownsProvisioning(ctx) {
+			break
+		}
 	}
 	return observed, provisionErr
+}
+
+func (m Manager) ownsProvisioning(ctx context.Context, machine executionstore.MachineRecord) bool {
+	current, err := m.Execution.GetMachine(ctx, machine.OrgID, machine.ID)
+	return err == nil && current.LifecycleState == executionstore.MachineLifecycleStateProvisioning &&
+		current.ProvisionAttempts == machine.ProvisionAttempts
+}
+
+func (m Manager) deleteLateResource(
+	ctx context.Context,
+	deleter providers.MachineDeleter,
+	installationID uuid.UUID,
+	machine executionstore.MachineRecord,
+	machineProvisioning executionstore.MachineProvisioningConfig,
+	providerResourceID string,
+) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), DefaultImmediateDeletionTimeout)
+	defer cancel()
+	for attempt := 0; ; attempt++ {
+		lookupCtx, cancelLookup := context.WithTimeout(ctx, providerInspectionTimeout)
+		current, err := m.Execution.GetMachine(lookupCtx, machine.OrgID, machine.ID)
+		cancelLookup()
+		if err == nil {
+			if current.ProviderResourceID == "" || !machineDeletionStarted(current.LifecycleState) {
+				return nil
+			}
+			providerResourceID = cmp.Or(providerResourceID, current.ProviderResourceID)
+			deleteCtx, cancelDelete := context.WithTimeout(ctx, providerDeletionTimeout)
+			err = deleter.DeleteMachine(deleteCtx, installationID, machine.ID, machineProvisioning, providerResourceID)
+			cancelDelete()
+			if err == nil {
+				return nil
+			}
+		}
+		if attempt == providerProvisionRetryAttempts-1 ||
+			waitForProviderProvisionRetry(ctx, providerProvisionRetryDelay(attempt, err)) != nil {
+			return fmt.Errorf("clean up late resource %q for pool machine %s: %w", providerResourceID, machine.ID, err)
+		}
+	}
+}
+
+func machineDeletionStarted(state executionstore.MachineLifecycleState) bool {
+	return state == executionstore.MachineLifecycleStateDeleting ||
+		state == executionstore.MachineLifecycleStateDeleteFailed ||
+		state == executionstore.MachineLifecycleStateDeleted
 }
 
 func providerProvisionRetryDelay(attempt int, err error) time.Duration {
@@ -507,6 +566,67 @@ func (m Manager) ReconcileManagedWorkDeniedDeletion(
 		},
 	)
 	return len(candidates), err
+}
+
+func (m Manager) ReconcileLateResources(ctx context.Context, logger *slog.Logger) (int, error) {
+	candidates, err := m.Execution.ListDeletedPoolMachinesForRecheck(ctx)
+	if err != nil || len(candidates) == 0 {
+		return 0, err
+	}
+	installationID, err := m.Identity.GetInstallationID(ctx)
+	if err != nil {
+		return 0, err
+	}
+	_, _, err = runBoundedReconcile(
+		ctx,
+		len(candidates),
+		poolMachineReconcileConcurrency,
+		func(ctx context.Context, i int) error {
+			candidate := candidates[i]
+			resourceID, err := m.recheckDeletedMachine(ctx, installationID, candidate)
+			if err != nil {
+				return fmt.Errorf("recheck deleted pool machine %s: %w", candidate.MachineID, err)
+			}
+			if resourceID != "" {
+				logger.Info(
+					"requested deletion of late machine resource",
+					"org_id", candidate.OrgID,
+					"machine_id", candidate.MachineID,
+					"provider_resource_id", resourceID,
+				)
+			}
+			return nil
+		},
+	)
+	return len(candidates), err
+}
+
+func (m Manager) recheckDeletedMachine(
+	ctx context.Context,
+	installationID uuid.UUID,
+	candidate executionstore.DeletedPoolMachine,
+) (string, error) {
+	machine, err := m.Execution.GetMachine(ctx, candidate.OrgID, candidate.MachineID)
+	if err != nil {
+		return "", err
+	}
+	machineProvisioning, err := executionstore.MachineProvisioningFromRecord(machine)
+	if err != nil {
+		return "", err
+	}
+	provider, _, _, err := m.providerForMachine(ctx, machine, machineProvisioning, true)
+	if err != nil {
+		return "", err
+	}
+	inspectCtx, cancelInspect := context.WithTimeout(ctx, providerInspectionTimeout)
+	defer cancelInspect()
+	resourceID, found, err := provider.InspectMachine(inspectCtx, installationID, machine.ID, machineProvisioning, "")
+	if err != nil || !found {
+		return "", err
+	}
+	deleteCtx, cancelDelete := context.WithTimeout(ctx, providerDeletionTimeout)
+	defer cancelDelete()
+	return resourceID, provider.DeleteMachine(deleteCtx, installationID, machine.ID, machineProvisioning, resourceID)
 }
 
 func (m Manager) DeleteMachines(ctx context.Context, machines []executionstore.MachineRecord) (int, error) {

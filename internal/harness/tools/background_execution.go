@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/omnara-ai/omnara/internal/errutil"
 	"github.com/omnara-ai/omnara/observability/metrics"
 )
 
@@ -150,7 +151,7 @@ func (r *BackgroundExecutionRunner) runTask(ctx context.Context, task background
 		}
 	}()
 	if err := task.run(ctx); err != nil &&
-		!(errors.Is(err, context.Canceled) && ctx.Err() != nil) {
+		!(ctx.Err() != nil && errutil.OnlyMatches(err, context.Canceled)) {
 		r.log.Error("background execution failed", "task", task.label, "error", err)
 	}
 }

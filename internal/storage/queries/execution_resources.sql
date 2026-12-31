@@ -660,6 +660,18 @@ FROM expired_idle_pool_machine_candidates
 ORDER BY org_id, machine_id
 LIMIT sqlc.arg(limit_count)::integer;
 
+-- name: ListDeletedPoolMachinesForRecheck :many
+SELECT machine.org_id, machine.id AS machine_id
+FROM machines machine
+JOIN machine_pools pool ON pool.org_id = machine.org_id
+  AND pool.id = machine.machine_pool_id
+WHERE machine.source_kind = 'pool'
+  AND machine.deleted_at IS NOT NULL
+  AND machine.provider_provision_attempted_at > statement_timestamp()
+    - sqlc.arg(recheck_age_seconds)::bigint * interval '1 second'
+  AND (pool.management_kind = 'cluster' OR pool.provider_auth_secret_id IS NOT NULL)
+ORDER BY machine.provider_provision_attempted_at DESC, machine.id;
+
 -- name: ListManagedWorkDeniedPoolMachines :many
 SELECT machine.org_id, machine.id AS machine_id, machine.lifecycle_version
 FROM machines machine

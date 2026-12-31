@@ -1821,6 +1821,48 @@ func (q *Queries) ListClusterManagedMachinePoolsByName(ctx context.Context, arg 
 	return items, nil
 }
 
+const listDeletedPoolMachinesForRecheck = `-- name: ListDeletedPoolMachinesForRecheck :many
+SELECT machine.org_id, machine.id AS machine_id
+FROM machines machine
+JOIN machine_pools pool ON pool.org_id = machine.org_id
+  AND pool.id = machine.machine_pool_id
+WHERE machine.source_kind = 'pool'
+  AND machine.deleted_at IS NOT NULL
+  AND machine.provider_provision_attempted_at > statement_timestamp()
+    - $1::bigint * interval '1 second'
+  AND (pool.management_kind = 'cluster' OR pool.provider_auth_secret_id IS NOT NULL)
+ORDER BY machine.provider_provision_attempted_at DESC, machine.id
+`
+
+type ListDeletedPoolMachinesForRecheckParams struct {
+	RecheckAgeSeconds int64
+}
+
+type ListDeletedPoolMachinesForRecheckRow struct {
+	OrgID     uuid.UUID
+	MachineID uuid.UUID
+}
+
+func (q *Queries) ListDeletedPoolMachinesForRecheck(ctx context.Context, arg ListDeletedPoolMachinesForRecheckParams) ([]ListDeletedPoolMachinesForRecheckRow, error) {
+	rows, err := q.db.Query(ctx, listDeletedPoolMachinesForRecheck, arg.RecheckAgeSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListDeletedPoolMachinesForRecheckRow{}
+	for rows.Next() {
+		var i ListDeletedPoolMachinesForRecheckRow
+		if err := rows.Scan(&i.OrgID, &i.MachineID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listExpiredIdlePoolMachines = `-- name: ListExpiredIdlePoolMachines :many
 SELECT org_id, machine_id
 FROM expired_idle_pool_machine_candidates
