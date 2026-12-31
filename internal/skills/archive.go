@@ -20,8 +20,6 @@ import (
 	"syscall"
 	"unicode/utf8"
 
-	"golang.org/x/text/cases"
-	"golang.org/x/text/unicode/norm"
 	"gopkg.in/yaml.v3"
 )
 
@@ -155,7 +153,7 @@ type Metadata struct {
 }
 
 func ExtractMetadata(raw []byte) (Metadata, error) {
-	layout, err := inspectArchive(raw, true)
+	layout, err := InspectArchive(raw)
 	if err != nil {
 		return Metadata{}, err
 	}
@@ -172,11 +170,7 @@ func ExtractMetadata(raw []byte) (Metadata, error) {
 	return Metadata{ArchiveLayout: layout, Name: name, Description: description}, nil
 }
 
-func InspectStoredArchive(raw []byte) (ArchiveLayout, error) {
-	return inspectArchive(raw, false)
-}
-
-func inspectArchive(raw []byte, requirePortablePaths bool) (ArchiveLayout, error) {
+func InspectArchive(raw []byte) (ArchiveLayout, error) {
 	if len(raw) == 0 {
 		return ArchiveLayout{}, errEmptyArchive
 	}
@@ -191,7 +185,7 @@ func inspectArchive(raw []byte, requirePortablePaths bool) (ArchiveLayout, error
 	if err != nil {
 		return ArchiveLayout{}, err
 	}
-	return validateLayout(format, entries, requirePortablePaths)
+	return validateLayout(format, entries)
 }
 
 func DetectFormat(raw []byte) (ArchiveFormat, bool) {
@@ -524,7 +518,7 @@ func isMacOSMetadata(cleaned string) bool {
 	return last == ".DS_Store" || strings.HasPrefix(last, "._")
 }
 
-func validateLayout(format ArchiveFormat, entries []archiveEntry, requirePortablePaths bool) (ArchiveLayout, error) {
+func validateLayout(format ArchiveFormat, entries []archiveEntry) (ArchiveLayout, error) {
 	if len(entries) == 0 {
 		return ArchiveLayout{}, errEmptyArchive
 	}
@@ -576,7 +570,7 @@ func validateLayout(format ArchiveFormat, entries []archiveEntry, requirePortabl
 			hasSkillMd = true
 		}
 	}
-	if err := validateArchivePaths(entries, requirePortablePaths); err != nil {
+	if err := validateArchivePaths(entries); err != nil {
 		return ArchiveLayout{}, err
 	}
 	slices.SortFunc(files, func(a, b FileEntry) int { return strings.Compare(a.Path, b.Path) })
@@ -586,55 +580,26 @@ func validateLayout(format ArchiveFormat, entries []archiveEntry, requirePortabl
 	return ArchiveLayout{Format: format, RootDir: rootDir, SkillMd: skillMd, Files: files}, nil
 }
 
-func validateArchivePaths(entries []archiveEntry, portable bool) error {
-	type path struct {
-		parent int
-		rest   string
-		isDir  bool
-	}
-	type key struct {
-		parent int
-		name   string
-	}
-	type node struct {
-		id    int
-		name  string
-		isDir bool
-	}
-
-	paths := make([]path, len(entries))
+func validateArchivePaths(entries []archiveEntry) error {
+	paths := make([]string, len(entries))
 	for i, entry := range entries {
-		paths[i] = path{rest: entry.Path, isDir: entry.IsDir}
-	}
-	seen := make(map[key]node, len(paths))
-	fold := cases.Fold()
-	for len(paths) > 1 {
-		clear(seen)
-		next := paths[:0]
-		for _, p := range paths {
-			name, tail, more := strings.Cut(p.rest, "/")
-			k := key{parent: p.parent, name: name}
-			if portable {
-				k.name = norm.NFD.String(fold.String(norm.NFD.String(name)))
-			}
-			isDir := more || p.isDir
-			current, found := seen[k]
-			switch {
-			case !found:
-				current = node{id: len(seen) + 1, name: name, isDir: isDir}
-				seen[k] = current
-			case current.name != name:
-				return fmt.Errorf("skill archive names %q and %q conflict on case-insensitive filesystems", current.name, name)
-			case current.isDir != isDir:
-				return fmt.Errorf("%w: %q", archiveError("skill archive uses a name as both a file and a directory"), name)
-			case !isDir:
-				return fmt.Errorf("%w %q", archiveError("skill archive contains duplicate file"), name)
-			}
-			if more {
-				next = append(next, path{parent: current.id, rest: tail, isDir: p.isDir})
-			}
+		paths[i] = entry.Path
+		if entry.IsDir {
+			paths[i] += "/"
 		}
-		paths = next
+	}
+	slices.Sort(paths)
+	for i, name := range paths {
+		if strings.HasSuffix(name, "/") {
+			continue
+		}
+		if i > 0 && paths[i-1] == name {
+			return fmt.Errorf("%w %q", archiveError("skill archive contains duplicate file"), name)
+		}
+		prefix := name + "/"
+		if j, _ := slices.BinarySearch(paths, prefix); j < len(paths) && strings.HasPrefix(paths[j], prefix) {
+			return fmt.Errorf("%w: %q", archiveError("skill archive uses a name as both a file and a directory"), name)
+		}
 	}
 	return nil
 }

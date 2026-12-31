@@ -129,7 +129,7 @@ func skillAPIError(ctx context.Context, err error) apierror.ResponseError {
 }
 
 func inspectSkillArchive(ctx context.Context, skillID, revisionID string, raw []byte) (skills.ArchiveLayout, error) {
-	layout, err := skills.InspectStoredArchive(raw)
+	layout, err := skills.InspectArchive(raw)
 	if err != nil {
 		logpkg.Attach(ctx, logpkg.Fields{
 			"skill.id":            skillID,

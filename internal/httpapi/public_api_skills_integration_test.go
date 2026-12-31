@@ -303,11 +303,17 @@ func TestPublicSkillArchiveRecovery(t *testing.T) {
 	project := bootstrapPublicHTTPProject(t, handler, "skill-repair")
 
 	basePath := "/api/v1/orgs/" + project.OrgID + "/skills"
-	valid := buildPublicSkillZip(t, "guide")
+	const md = "---\nname: guide\ndescription: original\n---\n\n# Instructions\n"
+	valid := testutil.MustZip(t, map[string]string{
+		"guide/SKILL.md":   md,
+		"guide/README.md":  "a",
+		"guide/readme.md":  "b",
+		"guide/café":       "c",
+		"guide/cafe\u0301": "d",
+	})
 	prefixed := append([]byte("prefix"), valid...)
 	requestSkillUpload(t, handler, basePath, `{"kind":"org"}`, prefixed, project.AdminToken, http.StatusBadRequest)
 
-	const md = "---\nname: guide\ndescription: original\n---\n\n# Instructions\n"
 	storeRevision := func(entry, body, description string) skillstore.SkillRecord {
 		t.Helper()
 		record, err := project.Store.Skills().CreateSkillRevision(ctx, skillstore.CreateSkillInput{
@@ -356,7 +362,7 @@ func TestPublicSkillArchiveRecovery(t *testing.T) {
 	repaired := get()
 	require.Equal(t, float64(2), repaired["revision"])
 	require.NotContains(t, repaired, "archive_error")
-	require.Len(t, repaired["files"], 2)
+	require.Len(t, repaired["files"], 5)
 	require.NoError(t, download(repaired))
 	var conflict apierror.ResponseError
 	require.ErrorAs(t, download(got), &conflict)

@@ -2633,8 +2633,7 @@ paths:
       summary: Create skill
       description: >-
         Creates a skill or adds a revision if the owner already has a skill
-        with the `name` from `SKILL.md`. The owner cannot change. Within each
-        directory, names must be unique after Unicode normalization and case folding.
+        with the `name` from `SKILL.md`. The owner cannot change.
       security:
         - bearerAuth: []
         - browserSessionCookie: []

@@ -1358,7 +1358,7 @@ export const listSkills = <ThrowOnError extends boolean = true>(options: Options
 /**
  * Create skill
  *
- * Creates a skill or adds a revision if the owner already has a skill with the `name` from `SKILL.md`. The owner cannot change. Within each directory, names must be unique after Unicode normalization and case folding.
+ * Creates a skill or adds a revision if the owner already has a skill with the `name` from `SKILL.md`. The owner cannot change.
  */
 export const createSkill = <ThrowOnError extends boolean = true>(options: Options<CreateSkillData, ThrowOnError>): RequestResult<CreateSkillResponses, CreateSkillErrors, ThrowOnError> => (options.client ?? client).post<CreateSkillResponses, CreateSkillErrors, ThrowOnError>({
     ...formDataBodySerializer,

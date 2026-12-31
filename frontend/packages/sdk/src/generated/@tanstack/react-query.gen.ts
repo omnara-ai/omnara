@@ -1660,7 +1660,7 @@ export const listSkillsInfiniteOptions = (options: Options<ListSkillsData>): Omi
 /**
  * Create skill
  *
- * Creates a skill or adds a revision if the owner already has a skill with the `name` from `SKILL.md`. The owner cannot change. Within each directory, names must be unique after Unicode normalization and case folding.
+ * Creates a skill or adds a revision if the owner already has a skill with the `name` from `SKILL.md`. The owner cannot change.
  */
 export const createSkillMutation = (options?: Partial<Options<CreateSkillData>>): UseMutationOptions<CreateSkillResponse, CreateSkillError, Options<CreateSkillData>> => {
     const mutationOptions: UseMutationOptions<CreateSkillResponse, CreateSkillError, Options<CreateSkillData>> = {

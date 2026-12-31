@@ -131,6 +131,7 @@ func TestExtractMetadataRejectsInvalidLayouts(t *testing.T) {
 			files: map[string]string{
 				"pdf-tools/SKILL.md": sampleSkillMd,
 				"pdf-tools/bin":      "x",
+				"pdf-tools/bin-old":  "y",
 				"pdf-tools/bin/run":  "z",
 			},
 			want: "both a file and a directory",
@@ -153,26 +154,6 @@ func TestExtractMetadataRejectsInvalidLayouts(t *testing.T) {
 			require.Error(t, err, "error")
 			require.Contains(t, err.Error(), test.want, "error")
 		})
-	}
-}
-
-func TestNewSkillRevisionsRequirePortablePaths(t *testing.T) {
-	for _, pair := range [][2]string{
-		{"README.md", "readme.md"},
-		{"bin", "BIN/run"},
-		{"Scripts/run", "scripts/check"},
-		{"café", "cafe\u0301"},
-		{"\u03aa\u0301", "\u0390"},
-	} {
-		raw := testutil.MustZip(t, map[string]string{
-			"pdf-tools/SKILL.md":   sampleSkillMd,
-			"pdf-tools/" + pair[0]: "a",
-			"pdf-tools/" + pair[1]: "b",
-		})
-		_, err := ExtractMetadata(raw)
-		require.ErrorContains(t, err, "case-insensitive", pair)
-		_, err = InspectStoredArchive(raw)
-		require.NoError(t, err, "stored revision with %v", pair)
 	}
 }
 
@@ -443,7 +424,7 @@ func TestSkillArchiveRejectsAmbiguousPaths(t *testing.T) {
 				"pdf-tools/run":      "first",
 				"./pdf-tools/run":    "second",
 			})
-			_, err = InspectStoredArchive(raw)
+			_, err = InspectArchive(raw)
 			require.Equal(t, "skill archive contains duplicate file", ArchiveErrorReason(err))
 			require.ErrorIs(t, ExtractInto(tc.format, raw, t.TempDir()), os.ErrExist)
 		})

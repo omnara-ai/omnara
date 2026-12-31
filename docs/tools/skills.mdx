@@ -46,7 +46,7 @@ Write the description as a trigger—“Use when…”—because it helps the mo
 | `description` | Required, up to 1,024 characters. |
 | `SKILL.md` | Must sit directly inside the top-level directory, up to 256 KB. |
 | Archive | Up to 25 MB and 1,000 entries. Symlinks are rejected; macOS metadata (`__MACOSX/`, `.DS_Store`, `._*`) is ignored. |
-| Paths | Use relative paths like `templates/example.md` without `..` segments. Names in each folder must be unique regardless of case, so `README.md` and `readme.md` conflict. |
+| Paths | Use relative paths like `templates/example.md` without `..` segments. Files like `README.md` and `readme.md` can prevent installation on case-insensitive filesystems. |
 
 <Tabs>
 <Tab title="API">
