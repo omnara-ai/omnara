@@ -93,6 +93,7 @@ export function AgentConfigBasicForm({
               readOnly={presetReadOnly}
             />
           )}
+          <ToolLoadStatus catalog={toolCatalog} form={form} />
           <fieldset disabled={form.locked} className="flex min-w-0 flex-col gap-3 empty:hidden">
             {Object.keys(form.interactionHandlers).length > 0 && (
               <AgentConfigSectionCard title="Integration capabilities" action={null}>
@@ -103,19 +104,6 @@ export function AgentConfigBasicForm({
                   </p>
                 </div>
               </AgentConfigSectionCard>
-            )}
-            {(form.toolsPending || toolCatalog.isPending) && (
-              <p role="status" className="text-muted-foreground flex items-center gap-2 text-sm">
-                <Spinner className="size-4" /> Loading built-in tools…
-              </p>
-            )}
-            {form.toolsError && (
-              <p className="text-destructive text-sm" role="alert">
-                {form.toolsErrorMessage}{' '}
-                <button type="button" className="underline" onClick={form.retryTools}>
-                  Retry
-                </button>
-              </p>
             )}
             {form.isManaged('skills') && (
               <AgentConfigSkillsField
@@ -183,6 +171,37 @@ export function AgentConfigBasicForm({
         </Collapsible>
       </div>
     </FieldGroup>
+  )
+}
+
+function ToolLoadStatus({
+  catalog,
+  form,
+}: {
+  catalog: ReturnType<typeof useToolCatalog>
+  form: AgentBuilderForm
+}) {
+  function retryTools() {
+    if (catalog.isLoadingError) void catalog.refetch()
+    if (form.toolsError) form.retryTools()
+  }
+
+  return (
+    <>
+      {(catalog.isPending || form.toolsPending) && (
+        <p role="status" className="text-muted-foreground flex items-center gap-2 text-sm">
+          <Spinner className="size-4" /> Loading tools…
+        </p>
+      )}
+      {(catalog.isLoadingError || form.toolsError) && (
+        <p className="text-destructive text-sm" role="alert">
+          {form.toolsError ? form.toolsErrorMessage : 'Couldn’t load tools.'}{' '}
+          <button type="button" className="underline" onClick={retryTools}>
+            Retry
+          </button>
+        </p>
+      )}
+    </>
   )
 }
 

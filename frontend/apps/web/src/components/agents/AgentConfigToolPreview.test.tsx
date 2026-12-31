@@ -1,6 +1,7 @@
 /** @vitest-environment happy-dom */
 import { OmnaraClientProvider } from '@omnara/react'
 import {
+  type CompiledAgentConfig,
   createOmnaraClient,
   schemas,
   type ToolCatalog,
@@ -159,7 +160,7 @@ function testProviders(routes: FakeRoute[] = []) {
         }),
     },
   ])
-  const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1' })
+  const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', maxRetries: 0 })
   client.setConfig({ fetch: api.fetch })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return function Providers({ children }: { children: ReactNode }) {
@@ -201,14 +202,18 @@ tools:
 function BasicFormHarness({
   source = includedSource,
   projectId = 'project-test',
+  saved,
 }: {
   source?: string
   projectId?: string
+  saved?: CompiledAgentConfig
 }) {
-  const form = useAgentBuilderForm(createBasicConfigSession(source, 'yaml'), undefined, {
-    orgId: 'org-test',
-    projectId,
-  })
+  const form = useAgentBuilderForm(
+    createBasicConfigSession(source, 'yaml'),
+    undefined,
+    { orgId: 'org-test', projectId },
+    saved,
+  )
   return (
     <>
       <button
@@ -489,30 +494,51 @@ it('includes configured MCP servers in previews and removes them after deletion'
   })
 })
 
-it('shows a preview failure and lets the user retry without editing the draft', async () => {
-  let attempts = 0
+const savedConfig: CompiledAgentConfig = {
+  instruction: 'Test included tools.',
+  model: { configured_model_id: 'model-test' },
+  tools: { storage_read: { enabled: true, permission: alwaysAllowProfile.default_permission } },
+}
+
+it.each([
+  { scenario: 'preview', failCatalog: false, failPreview: true },
+  { scenario: 'catalog', failCatalog: true, failPreview: false },
+  { scenario: 'both', failCatalog: true, failPreview: true },
+  {
+    scenario: 'catalog in a saved configuration',
+    failCatalog: true,
+    failPreview: false,
+    saved: savedConfig,
+  },
+])('retries only failed tool requests ($scenario)', async ({ failCatalog, failPreview, saved }) => {
+  const unavailable = () => jsonResponse({ code: 'internal_error', message: 'Unavailable' }, 500)
+  const loadCatalog = vi.fn(() => Response.json(includedCatalog))
+  const loadPreview = vi.fn(() => toolResponse(['storage_read']))
+  if (failCatalog) loadCatalog.mockImplementationOnce(unavailable)
+  if (failPreview) loadPreview.mockImplementationOnce(unavailable)
   Providers = testProviders([
+    { method: 'GET', path: '/api/v1/tool-catalog', respond: loadCatalog },
     {
       method: 'POST',
       path: '/api/v1/orgs/org-test/projects/project-test/agent-configs/tools',
-      respond: () => {
-        attempts += 1
-        return attempts === 1
-          ? jsonResponse({ code: 'internal_error', message: 'Unavailable' }, 500)
-          : jsonResponse({ tools: [] })
-      },
+      respond: loadPreview,
     },
   ])
-  await renderAndFlush(<BasicFormHarness />)
+  await renderAndFlush(<BasicFormHarness saved={saved} />)
   await vi.waitFor(() => {
+    expect(loadingIndicator()).toBeNull()
     expect(container.querySelector('[role="alert"]')?.textContent).toContain('Couldn’t load tools')
   })
+  expect(container.querySelector('[role="alert"] button')?.closest('fieldset[disabled]')).toBeNull()
+  const draft = container.querySelector('output')?.textContent
   click('[role="alert"] button')
   await vi.waitFor(() => {
-    expect(attempts).toBe(2)
+    expect(builtInToolsTrigger()).not.toBeNull()
     expect(container.querySelector('[role="alert"]')).toBeNull()
   })
-  expect(builtInToolsTrigger()).toBeNull()
+  expect(loadCatalog).toHaveBeenCalledTimes(failCatalog ? 2 : 1)
+  expect(loadPreview).toHaveBeenCalledTimes(saved ? 0 : failPreview ? 2 : 1)
+  expect(container.querySelector('output')?.textContent).toBe(draft)
 })
 
 function clickLabel(label: string) {
