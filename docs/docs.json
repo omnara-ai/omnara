@@ -85,7 +85,8 @@
                   "migrate/mastra",
                   "migrate/claude-managed-agents",
                   "migrate/openai-agents",
-                  "migrate/google-adk"
+                  "migrate/google-adk",
+                  "migrate/foundry-agent-service"
                 ]
               }
             ]
