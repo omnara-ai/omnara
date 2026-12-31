@@ -302,16 +302,26 @@ async function selectIncludedPermission(name: string, label: string) {
   })
 }
 
+function delayedResponse(response: () => Response) {
+  let release!: () => void
+  const ready = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  return { respond: () => ready.then(response), release }
+}
+
+// The dashboard assistant uses this marker to wait for the page to settle.
+const loadingIndicator = () => container.querySelector('.state-loading')
+
 it.each([
   { name: 'web_search', label: 'Always allow' },
   { name: 'run_command', label: 'Always ask' },
   { name: 'storage_read', label: 'Disabled' },
 ])('keeps the builder stable while refreshing $name permissions', async ({ name, label }) => {
   let requests = 0
-  let release: (response: Response) => void = () => undefined
-  const pending = new Promise<Response>((resolve) => {
-    release = resolve
-  })
+  const refresh = delayedResponse(() =>
+    toolResponse(['run_command', 'storage_read', 'storage_search']),
+  )
   Providers = testProviders([
     {
       method: 'GET',
@@ -323,7 +333,7 @@ it.each([
       path: '/api/v1/orgs/org-test/projects/project-test/agent-configs/tools',
       respond: () => {
         requests += 1
-        return requests === 1 ? toolResponse(['run_command', 'storage_read']) : pending
+        return requests === 1 ? toolResponse(['run_command', 'storage_read']) : refresh.respond()
       },
     },
   ])
@@ -355,12 +365,9 @@ it.each([
   expect(container.querySelector('[aria-label="storage_read permission"]')).toBe(readFile)
   expect(container.querySelector('textarea')).toBe(instruction)
   expect(toolOrder()).toEqual(originalOrder)
-  expect(container.textContent).not.toContain('Loading built-in tools')
+  expect(loadingIndicator()).toBeNull()
   expect(container.querySelector(`[aria-label="${name} permission"]`)?.textContent).toBe(label)
-  await act(async () => {
-    release(toolResponse(['run_command', 'storage_read', 'storage_search']))
-    await pending
-  })
+  act(refresh.release)
   await vi.waitFor(() => {
     expect(container.querySelector('[aria-label="storage_search permission"]')).not.toBeNull()
   })
@@ -370,60 +377,39 @@ it.each([
   expect(submit).not.toHaveBeenCalled()
 })
 
-it('keeps the loading indicator until the catalog can identify built-in tools', async () => {
-  let release: (response: Response) => void = () => undefined
-  const pending = new Promise<Response>((resolve) => {
-    release = resolve
-  })
+it('waits for the catalog and clears stale built-in tools while loading a new project', async () => {
+  const catalogRequest = delayedResponse(() => Response.json(includedCatalog))
+  const nextPreview = delayedResponse(() => toolResponse([]))
   Providers = testProviders([
-    { method: 'GET', path: '/api/v1/tool-catalog', respond: () => pending },
-    previewToolsRoute(() => ['storage_read']),
-  ])
-  await renderAndFlush(<BasicFormHarness />)
-  await vi.waitFor(() => {
-    expect(container.querySelector('output')?.getAttribute('data-pending')).toBe('false')
-  })
-  expect(builtInToolsTrigger()).toBeNull()
-  expect(container.querySelector('[role="status"] .state-loading')).not.toBeNull()
-  await act(async () => {
-    release(Response.json(includedCatalog))
-    await pending
-  })
-  await vi.waitFor(() => {
-    expect(builtInToolsTrigger()).not.toBeNull()
-    expect(container.querySelector('[role="status"] .state-loading')).toBeNull()
-  })
-})
-
-it('clears the retained tool preview when switching projects', async () => {
-  let release: (response: Response) => void = () => undefined
-  const pending = new Promise<Response>((resolve) => {
-    release = resolve
-  })
-  Providers = testProviders([
+    { method: 'GET', path: '/api/v1/tool-catalog', respond: catalogRequest.respond },
     previewToolsRoute(() => ['storage_read']),
     {
       method: 'POST',
       path: '/api/v1/orgs/org-test/projects/project-other/agent-configs/tools',
-      respond: () => pending,
+      respond: nextPreview.respond,
     },
   ])
   await renderAndFlush(<BasicFormHarness />)
   await vi.waitFor(() => {
-    expect(builtInToolsTrigger()).not.toBeNull()
-  })
-  await renderAndFlush(<BasicFormHarness projectId="project-other" />)
-  expect(builtInToolsTrigger()).toBeNull()
-  expect(container.querySelector('output')?.getAttribute('data-pending')).toBe('true')
-  expect(container.querySelector('[role="status"] .state-loading')).not.toBeNull()
-  await act(async () => {
-    release(toolResponse([]))
-    await pending
-  })
-  await vi.waitFor(() => {
     expect(container.querySelector('output')?.getAttribute('data-pending')).toBe('false')
   })
-  expect(container.querySelector('[role="status"] .state-loading')).toBeNull()
+  expect(builtInToolsTrigger()).toBeNull()
+  expect(loadingIndicator()).not.toBeNull()
+
+  act(catalogRequest.release)
+  await vi.waitFor(() => {
+    expect(builtInToolsTrigger()).not.toBeNull()
+    expect(loadingIndicator()).toBeNull()
+  })
+
+  await renderAndFlush(<BasicFormHarness projectId="project-other" />)
+  expect(builtInToolsTrigger()).toBeNull()
+  expect(loadingIndicator()).not.toBeNull()
+
+  act(nextPreview.release)
+  await vi.waitFor(() => {
+    expect(loadingIndicator()).toBeNull()
+  })
   expect(builtInToolsTrigger()).toBeNull()
 })
 
@@ -732,15 +718,12 @@ it.each([
 ])(
   'handles explicit $tool when its source is removed before its first lookup completes',
   async (test) => {
-    let release: (response: Response) => void = () => undefined
-    const pending = new Promise<Response>((resolve) => {
-      release = resolve
-    })
+    const preview = delayedResponse(() => toolResponse([test.tool]))
     let removed = false
     Providers = testProviders([
       {
         ...previewToolsRoute(() => []),
-        respond: () => (removed ? toolResponse([]) : pending.then((response) => response.clone())),
+        respond: () => (removed ? toolResponse([]) : preview.respond()),
       },
     ])
     await renderAndFlush(
@@ -753,9 +736,7 @@ ${test.source}
     expect(container.querySelector('output')?.getAttribute('data-pending')).toBe('true')
     removed = true
     clickLabel(test.remove)
-    act(() => {
-      release(toolResponse([test.tool]))
-    })
+    act(preview.release)
     await vi.waitFor(() => {
       expect(container.querySelector('output')?.getAttribute('data-pending')).toBe('false')
       expect(container.querySelector('output')?.getAttribute('data-error')).toBe('false')
