@@ -47,7 +47,7 @@ type DiscoverFunc func(
 
 const (
 	discoveryRequestTimeout  = 10 * time.Second
-	discoveryMaxResponseSize = 1024 * 1024
+	discoveryMaxResponseSize = 4 * 1024 * 1024
 	discoveryPageLimit       = "1000"
 )
 
