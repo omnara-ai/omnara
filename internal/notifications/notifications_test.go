@@ -653,15 +653,34 @@ func TestRoutedPublisherRequeuesEventWebhookWakeupDuringPublish(t *testing.T) {
 	}
 }
 
+type hookedRecorder struct {
+	recordingRecorder
+	onDrop func()
+}
+
+func (r *hookedRecorder) RecordNotification(intent, result, reason string) {
+	r.recordingRecorder.RecordNotification(intent, result, reason)
+	if result == "dropped" {
+		r.onDrop()
+	}
+}
+
 func TestRoutedPublisherQueuesEventWebhookWakeupAfterDrop(t *testing.T) {
-	publisher := &RoutedPublisher{queue: make(chan PostCommitIntent, 1)}
+	recorder := &hookedRecorder{}
+	publisher := &RoutedPublisher{recorder: recorder, queue: make(chan PostCommitIntent, 1)}
+	recorder.onDrop = func() {
+		<-publisher.queue
+		publisher.PublishPostCommit(context.Background(), EventWebhookDeliveriesCommitted{})
+	}
 	publisher.queue <- AgentEventCommitted{AgentID: uuid.New()}
-	publisher.PublishPostCommit(t.Context(), EventWebhookDeliveriesCommitted{})
-	<-publisher.queue
 
 	publisher.PublishPostCommit(t.Context(), EventWebhookDeliveriesCommitted{})
 
-	require.Len(t, publisher.queue, 1, "a dropped wakeup must not suppress later ones")
+	require.Len(t, publisher.queue, 1, "a dropped wakeup must not suppress one committed while the drop is recorded")
+	require.Equal(t, []recordingEntry{
+		{Intent: "event_webhook", Result: "dropped", Reason: "queue_full"},
+		{Intent: "event_webhook", Result: "queued", Reason: "none"},
+	}, recorder.snapshot())
 }
 
 func TestRoutedPublisherRecordsEventWebhookPublishFailure(t *testing.T) {

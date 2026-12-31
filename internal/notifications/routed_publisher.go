@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -37,7 +36,8 @@ type RoutedPublisher struct {
 	queue chan PostCommitIntent
 	// Event-webhook wakeups are identical, so at most one waits in queue at a
 	// time and a burst of them cannot crowd out intents that are never retried.
-	eventWebhookQueued atomic.Bool
+	eventWebhookMu     sync.Mutex
+	eventWebhookQueued bool
 	cancelRun          context.CancelFunc
 	closed             chan struct{}
 	close              sync.Once
@@ -121,30 +121,47 @@ func (p *RoutedPublisher) PublishPostCommit(ctx context.Context, intent PostComm
 	default:
 		return
 	}
-	_, eventWebhook := intent.(EventWebhookDeliveriesCommitted)
-	if eventWebhook && !p.eventWebhookQueued.CompareAndSwap(false, true) {
-		p.record(intent, "skipped", "already_queued")
-		return
+	var result, reason string
+	if _, ok := intent.(EventWebhookDeliveriesCommitted); ok {
+		result, reason = p.enqueueEventWebhook(ctx, intent)
+	} else {
+		result, reason = p.enqueue(ctx, intent)
 	}
+	p.record(intent, result, reason)
+}
+
+func (p *RoutedPublisher) enqueue(ctx context.Context, intent PostCommitIntent) (result, reason string) {
 	select {
 	case p.queue <- intent:
-		p.record(intent, "queued", "none")
-		return
+		return "queued", "none"
 	case <-ctx.Done():
-		p.record(intent, "dropped", "context_canceled")
+		return "dropped", "context_canceled"
 	default:
-		p.record(intent, "dropped", "queue_full")
+		return "dropped", "queue_full"
 	}
-	if eventWebhook {
-		p.eventWebhookQueued.Store(false)
+}
+
+func (p *RoutedPublisher) enqueueEventWebhook(
+	ctx context.Context,
+	intent PostCommitIntent,
+) (result, reason string) {
+	p.eventWebhookMu.Lock()
+	defer p.eventWebhookMu.Unlock()
+	if p.eventWebhookQueued {
+		return "skipped", "already_queued"
 	}
+	result, reason = p.enqueue(ctx, intent)
+	p.eventWebhookQueued = result == "queued"
+	return result, reason
 }
 
 // dequeued must run before intent is published, so that a commit landing
 // during the publish queues its own wakeup.
 func (p *RoutedPublisher) dequeued(intent PostCommitIntent) {
 	if _, ok := intent.(EventWebhookDeliveriesCommitted); ok {
-		p.eventWebhookQueued.Store(false)
+		p.eventWebhookMu.Lock()
+		p.eventWebhookQueued = false
+		p.eventWebhookMu.Unlock()
 	}
 }
 
