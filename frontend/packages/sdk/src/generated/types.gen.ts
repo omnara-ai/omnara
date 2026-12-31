@@ -853,7 +853,7 @@ export type ProjectModelGrantId = string;
 /**
  * Wire protocol the model endpoint speaks.
  */
-export type ModelApiFormat = 'openai-responses' | 'openai-chat-completions' | 'anthropic-messages';
+export type ModelApiFormat = 'openai-responses' | 'openai-chat-completions' | 'anthropic-messages' | 'gemini-interactions';
 
 /**
  * How the credential is sent: as a bearer token, in the header named by auth_options.header_name, or signed with AWS SigV4.
@@ -887,9 +887,9 @@ export type ModelCacheRetention = 'none' | 'short' | 'long';
 export type CreateModelProviderConfigRequest = {
     name: ResourceName;
     /**
-     * Built-in provider settings: openai, openrouter, anthropic, or openlake. A preset fills in api_format, api_variant, base_url, endpoint_path, auth_kind, and auth_options, so omit those when using one.
+     * Built-in provider settings: openai, openrouter, anthropic, gemini, or openlake. A preset fills in api_format, api_variant, base_url, endpoint_path, auth_kind, and auth_options, so omit those when using one.
      */
-    preset?: 'openai' | 'openrouter' | 'anthropic' | 'openlake';
+    preset?: 'openai' | 'openrouter' | 'anthropic' | 'gemini' | 'openlake';
     api_format?: ModelApiFormat;
     api_variant?: ModelProviderApiVariant;
     /**
@@ -1388,7 +1388,7 @@ export type CreateProjectModelGrantRequest = {
      */
     default_reasoning_effort?: string;
     /**
-     * Reasoning efforts this project may use, limited to the configured model's. If this excludes the inherited default_reasoning_effort, set default_reasoning_effort too.
+     * Reasoning efforts this project may use, limited to the configured model's. Requires a default_reasoning_effort from this list, set here or inherited from the configured model.
      */
     supported_reasoning_efforts?: Array<string>;
     /**
@@ -1434,7 +1434,7 @@ export type UpdateProjectModelGrantRequest = {
      */
     default_reasoning_effort?: string | null;
     /**
-     * Reasoning efforts this project may use, limited to the configured model's. If this excludes the inherited default_reasoning_effort, set default_reasoning_effort too.
+     * Reasoning efforts this project may use, limited to the configured model's. Requires a default_reasoning_effort from this list, set here or inherited from the configured model.
      */
     supported_reasoning_efforts?: Array<string>;
     /**
@@ -3647,7 +3647,7 @@ export type ModelOutputEvent = {
     content_blocks: Array<ModelOutputContentBlock>;
     usage?: ModelUsage;
     /**
-     * Facts the provider reported about this call, keyed by provider (for example `openrouter.provider` names the upstream that served an OpenRouter request). Present only when the provider reported something.
+     * Facts the provider reported about this call. Facts shared across providers, such as `service_tier`, are top-level fields. Provider-specific facts are nested under the provider's name (for example `openrouter.provider` names the upstream that served an OpenRouter request). Present only when the provider reported something.
      */
     provider_metadata?: {
         [key: string]: unknown;

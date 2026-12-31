@@ -20,6 +20,12 @@ const (
 	anthropicHighMaxImageEdge       = 2_576
 	anthropicHighMaxImageTokens     = 4_784
 	openAIUnknownImageTokens        = 25_501
+	geminiSmallImageMaxEdge         = 384
+	geminiImageTileEdge             = 768
+	geminiImageTokensPerTile        = 258
+	geminiUnknownImageTokens        = 2_064
+	gemini3DefaultImageTokens       = 1_120
+	gemini3SmallImageTokens         = 560
 )
 
 type imageResolutionLimits struct {
@@ -293,6 +299,26 @@ func tileImageTokens(width, height, base, perTile int) int {
 	}
 	tiles := int(math.Ceil(w/512) * math.Ceil(h/512))
 	return base + tiles*perTile
+}
+
+func geminiImageTokenEstimateForDimensions(providerModelSlug string, width, height int) int {
+	known := width > 0 && height > 0
+	small := known && width <= geminiSmallImageMaxEdge && height <= geminiSmallImageMaxEdge
+	name := normalizedProviderModelName(providerModelSlug)
+	if strings.HasPrefix(name, "gemini-3") || strings.HasPrefix(name, "gemini-4") {
+		if small {
+			return gemini3SmallImageTokens
+		}
+		return gemini3DefaultImageTokens
+	}
+	switch {
+	case !known:
+		return geminiUnknownImageTokens
+	case small:
+		return geminiImageTokensPerTile
+	default:
+		return ceilDiv(width, geminiImageTileEdge) * ceilDiv(height, geminiImageTileEdge) * geminiImageTokensPerTile
+	}
 }
 
 func ceilDiv(value, divisor int) int {

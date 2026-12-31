@@ -60,6 +60,25 @@ func TestRequestPolicyAllowsProviderReplayAfterCutoff(t *testing.T) {
 	require.True(t, (RequestPolicy{}).AllowsProviderReplay(1), "zero cutoff did not allow replay")
 }
 
+func TestProviderReplaySlugsCompatibleAcrossSameFamilySwitches(t *testing.T) {
+	for _, tc := range []struct {
+		apiFormat      modelprotocol.APIFormat
+		source, target string
+		want           bool
+	}{
+		{modelprotocol.APIFormatGeminiInteractions, "gemini-4-hydrogen", "gemini-4-hydrogen", true},
+		{modelprotocol.APIFormatGeminiInteractions, "gemini-4-hydrogen", "models/gemini-3.1-pro-preview", true},
+		{modelprotocol.APIFormatGeminiInteractions, "gemini-3-flash-preview", "gemini-2.5-flash", true},
+		{modelprotocol.APIFormatGeminiInteractions, "gemini-4-hydrogen", "gemma-4-31b-it", false},
+		{modelprotocol.APIFormatAnthropicMessages, "gemini-4-hydrogen", "gemini-3-flash-preview", false},
+		{modelprotocol.APIFormatOpenAIResponses, "gemini-4-hydrogen", "gemini-3-flash-preview", false},
+		{modelprotocol.APIFormatAnthropicMessages, "claude-sonnet-4-5", "claude-opus-4-1", true},
+	} {
+		require.Equal(t, tc.want, ProviderReplaySlugsCompatible(tc.apiFormat, tc.source, tc.target),
+			"%s %s -> %s", tc.apiFormat, tc.source, tc.target)
+	}
+}
+
 func TestPrepareForSendAssessesSerializedRequestEstimate(t *testing.T) {
 	bundle := modelcontext.Bundle{}
 	client := prepareForSendClient{prepared: PreparedRequest{
@@ -208,6 +227,15 @@ func TestPrepareForSendEnforcesLiveModalities(t *testing.T) {
 	require.Equal(t, "unsupported_input_modality", providerErr.Code, "file modality error")
 
 	client.capabilities.InputModalities = []string{"text", "image", "file"}
+	bundle.RenderedMedia[0].Media.Kind = modelcontext.AttachmentKindAudio
+	prepareInput.Context = bundle
+	_, err = PrepareForSend(context.Background(), client, prepareInput)
+	require.ErrorAs(t, err, &providerErr, "audio modality error")
+	require.Equal(t, "unsupported_input_modality", providerErr.Code, "audio modality error")
+	require.Contains(t, providerErr.Message, "audio input", "audio modality error")
+
+	bundle.RenderedMedia[0].Media.Kind = modelcontext.AttachmentKindDocument
+	prepareInput.Context = bundle
 	client.capabilities.OutputModalities = []string{"audio"}
 	_, err = PrepareForSend(context.Background(), client, prepareInput)
 	require.ErrorAs(t, err, &providerErr, "output modality error")

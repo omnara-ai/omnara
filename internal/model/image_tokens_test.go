@@ -25,6 +25,24 @@ func TestProviderImageTokenEstimates(t *testing.T) {
 	}
 }
 
+func TestGeminiImageTokenEstimates(t *testing.T) {
+	for _, tc := range []struct {
+		slug          string
+		width, height int
+		want          int
+	}{
+		{"models/gemini-3.5-flash", 384, 384, 560},
+		{"gemini-4-hydrogen", 1024, 1024, 1_120},
+		{"gemini-4-hydrogen", 0, 0, 1_120},
+		{"gemini-2.5-flash", 384, 384, 258},
+		{"gemini-2.5-flash", 1024, 1024, 1_032},
+		{"gemini-2.5-flash", 0, 0, 2_064},
+	} {
+		assert.Equal(t, tc.want, geminiImageTokenEstimateForDimensions(tc.slug, tc.width, tc.height),
+			"%s %dx%d", tc.slug, tc.width, tc.height)
+	}
+}
+
 func TestAnthropicImageTokenEstimateMatchesDocumentedResolutionTiers(t *testing.T) {
 	tests := []struct {
 		name              string

@@ -54,6 +54,7 @@ const (
 func discoverModels(
 	ctx context.Context,
 	client *http.Client,
+	modelsDev *modelsDevCatalog,
 	providerConfig modelstore.ModelProviderConfigRecord,
 	apiKey string,
 	headers map[string]string,
@@ -80,6 +81,9 @@ func discoverModels(
 	}
 	ctx, cancel := context.WithTimeout(ctx, discoveryRequestTimeout)
 	defer cancel()
+	if providerConfig.APIFormat == modelprotocol.APIFormatGeminiInteractions {
+		return discoverGeminiModels(ctx, client, modelsDev, providerConfig.BaseURL, auth)
+	}
 	if providerConfig.APIVariant == modelprotocol.APIVariantOpenRouter {
 		body, err := getDiscoveryEndpoint(
 			ctx, client, providerConfig.BaseURL, "/key", "OpenRouter key endpoint",
@@ -175,6 +179,134 @@ func discoverModels(
 		models = append(models, entry.model)
 	}
 	return models, nil
+}
+
+func discoverGeminiModels(
+	ctx context.Context,
+	client *http.Client,
+	modelsDev *modelsDevCatalog,
+	baseURL string,
+	auth route.Auth,
+) ([]DiscoveredModel, error) {
+	entries, err := fetchGeminiModelEntries(ctx, client, baseURL, auth)
+	if err != nil || len(entries) == 0 {
+		return nil, err
+	}
+	catalog := modelsDev.googleModels(ctx)
+	var models []DiscoveredModel
+	seenSlugs := make(map[string]struct{}, len(entries))
+	for _, entry := range entries {
+		slug := strings.TrimPrefix(strings.TrimSpace(entry.Name), "models/")
+		if slug == "" {
+			slug = strings.TrimSpace(entry.BaseModelID)
+		}
+		if slug == "" {
+			continue
+		}
+		model, supported := discoveredGeminiModel(entry, slug, catalog)
+		if !supported {
+			continue
+		}
+		if _, seen := seenSlugs[slug]; seen {
+			continue
+		}
+		seenSlugs[slug] = struct{}{}
+		models = append(models, model)
+	}
+	return models, nil
+}
+
+func fetchGeminiModelEntries(
+	ctx context.Context,
+	client *http.Client,
+	baseURL string,
+	auth route.Auth,
+) ([]geminiDiscoveredModel, error) {
+	const maxGeminiDiscoveryPages = 20
+	var (
+		entries    []geminiDiscoveredModel
+		seenTokens = make(map[string]struct{})
+		pageToken  string
+	)
+	for range maxGeminiDiscoveryPages {
+		path := "/models?pageSize=" + discoveryPageLimit
+		if pageToken != "" {
+			path += "&pageToken=" + url.QueryEscape(pageToken)
+		}
+		body, err := getDiscoveryEndpoint(
+			ctx, client, baseURL, path, "models endpoint",
+			auth, discoveryMaxResponseSize,
+		)
+		if err != nil {
+			return nil, err
+		}
+		var decoded struct {
+			Models        []geminiDiscoveredModel `json:"models"`
+			NextPageToken string                  `json:"nextPageToken"`
+		}
+		if err := json.Unmarshal(body, &decoded); err != nil || decoded.Models == nil {
+			return nil, errors.New("models endpoint returned an unrecognized response")
+		}
+		entries = append(entries, decoded.Models...)
+		nextPageToken := strings.TrimSpace(decoded.NextPageToken)
+		if nextPageToken == "" {
+			return entries, nil
+		}
+		if _, repeated := seenTokens[nextPageToken]; repeated {
+			return nil, errors.New("models endpoint returned a repeated pagination token")
+		}
+		seenTokens[nextPageToken] = struct{}{}
+		pageToken = nextPageToken
+	}
+	return nil, errors.New("models endpoint exceeded the maximum number of discovery pages")
+}
+
+type geminiDiscoveredModel struct {
+	Name                       string   `json:"name"`
+	BaseModelID                string   `json:"baseModelId"`
+	DisplayName                string   `json:"displayName"`
+	InputTokenLimit            int      `json:"inputTokenLimit"`
+	OutputTokenLimit           int      `json:"outputTokenLimit"`
+	SupportedGenerationMethods []string `json:"supportedGenerationMethods"`
+	Thinking                   *bool    `json:"thinking"`
+}
+
+// geminiModelSupportsChat guesses from the slug alone, for models missing from
+// models.dev.
+func geminiModelSupportsChat(slug string) bool {
+	lower := strings.ToLower(slug)
+	for _, marker := range nonChatModelMarkers {
+		if strings.Contains(lower, marker) {
+			return false
+		}
+	}
+	name := lower[strings.LastIndexByte(lower, '/')+1:]
+	if strings.HasPrefix(name, "gemini-1.") || strings.HasPrefix(name, "gemini-2.0") {
+		return false
+	}
+	if strings.HasPrefix(lower, "gemma") || strings.Contains(lower, "/gemma") {
+		return (strings.HasPrefix(lower, "gemma-4") || strings.Contains(lower, "/gemma-4")) &&
+			strings.HasSuffix(lower, "-it")
+	}
+	for _, marker := range []string{
+		"imagen",
+		"veo",
+		"lyria",
+		"aqa",
+		"deep-research",
+		"nano-banana",
+		"image",
+		"robotics",
+		"computer-use",
+		"native-audio",
+		"tts",
+		"live",
+	} {
+		if strings.Contains(lower, marker) {
+			return false
+		}
+	}
+	return true
 }
 
 func fetchModelEntries(

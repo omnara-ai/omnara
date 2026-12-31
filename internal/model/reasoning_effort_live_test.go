@@ -97,6 +97,25 @@ func TestLiveAnthropicReasoningEffort(t *testing.T) {
 	})
 }
 
+func TestLiveGeminiReasoningEffort(t *testing.T) {
+	client, err := liveGeminiClient(context.Background())
+	if err != nil {
+		t.Skipf("neither GEMINI_API_KEY nor Google ADC is configured: %v", err)
+	}
+	client.ModelCapabilities = model.Capabilities{SupportsReasoning: true}
+	for _, effort := range []string{"", "low", "high"} {
+		name := "effort " + effort
+		if effort == "" {
+			name = "provider default effort"
+		}
+		t.Run(name, func(t *testing.T) {
+			_, response := liveReasoningRespond(t, client, effort, "What is 17 * 23? Reply with only the number.")
+			require.Contains(t, response.Text(), "391", "response text")
+			t.Logf("reasoning parts=%d usage=%+v", liveReasoningParts(response), response.Usage)
+		})
+	}
+}
+
 func liveReasoningRespond(
 	t *testing.T,
 	client model.Client,
@@ -121,7 +140,9 @@ func liveReasoningRespond(
 		},
 	})
 	require.NoError(t, err, "prepare")
-	modeltest.RequireSafetyIdentifier(t, prepared.Body)
+	if client.APIFormat() != modelprotocol.APIFormatGeminiInteractions {
+		modeltest.RequireSafetyIdentifier(t, prepared.Body)
+	}
 	response, err := client.Respond(ctx, model.Request{ProviderRequest: prepared.Body})
 	require.NoError(t, err, "respond request: %s", prepared.Body)
 	return prepared, response

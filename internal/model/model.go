@@ -83,19 +83,22 @@ func MediaProjectorForClient(client Client) modelcontext.MediaProjector {
 	if !ok {
 		return nil
 	}
-	if CapabilitiesForClient(client).AllowsInputModality(modelcontext.InputModalityImage) {
-		return projector
-	}
-	return imagelessMediaProjector{projector: projector}
+	return modalityMediaProjector{projector: projector, capabilities: CapabilitiesForClient(client)}
 }
 
-type imagelessMediaProjector struct {
-	projector modelcontext.MediaProjector
+// modalityMediaProjector omits historical media whose input modality the model
+// does not allow, so a conversation survives a switch to a model with fewer
+// modalities. Opening media is kept so that sending it reports the unsupported
+// modality instead of silently dropping what the user just attached.
+type modalityMediaProjector struct {
+	projector    modelcontext.MediaProjector
+	capabilities Capabilities
 }
 
-func (p imagelessMediaProjector) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontext.RenderedMedia {
+func (p modalityMediaProjector) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontext.RenderedMedia {
 	return slices.DeleteFunc(p.projector.ProjectRenderedMedia(bundle), func(media modelcontext.RenderedMedia) bool {
-		return media.Media.Kind == modelcontext.AttachmentKindImage && !media.Opening
+		modality := media.InputModality()
+		return modality != "" && !p.capabilities.AllowsInputModality(modality) && !media.Opening
 	})
 }
 
@@ -133,13 +136,30 @@ func ProviderReplayIdentityForClient(
 	}
 }
 
+// GeminiSkipThoughtSignature is the documented placeholder signature that lets
+// Gemini accept a function call whose original thought signature is unavailable.
+const GeminiSkipThoughtSignature = "skip_thought_signature_validator"
+
 // ProviderReplaySlugsCompatible reports whether replay produced under one model
 // slug can be sent to another on the same provider route. Claude models accept
-// each other's signed thinking, so a conversation's replay outlives a switch.
+// each other's signed thinking, and Gemini models accept each other's signed
+// thought steps, so a conversation's replay outlives a switch.
 func ProviderReplaySlugsCompatible(apiFormat modelprotocol.APIFormat, source, target string) bool {
-	return source == target ||
-		apiFormat == modelprotocol.APIFormatAnthropicMessages &&
-			IsClaudeFamilyModelSlug(source) && IsClaudeFamilyModelSlug(target)
+	if source == target {
+		return true
+	}
+	switch apiFormat {
+	case modelprotocol.APIFormatAnthropicMessages:
+		return IsClaudeFamilyModelSlug(source) && IsClaudeFamilyModelSlug(target)
+	case modelprotocol.APIFormatGeminiInteractions:
+		return isGeminiFamilyModelSlug(source) && isGeminiFamilyModelSlug(target)
+	default:
+		return false
+	}
+}
+
+func isGeminiFamilyModelSlug(providerModelSlug string) bool {
+	return strings.HasPrefix(normalizedProviderModelName(providerModelSlug), "gemini-")
 }
 
 func CapabilitiesForClient(client Client) Capabilities {

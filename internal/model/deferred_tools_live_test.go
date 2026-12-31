@@ -30,10 +30,11 @@ import (
 const liveDeferredToolsProviderConfigID = "live-deferred-tools"
 
 type liveDeferredToolsRoute struct {
-	name        string
-	keyEnv      string
-	client      func(apiKey string) model.Client
-	unsupported bool
+	name         string
+	keyEnv       string
+	client       func(apiKey string) model.Client
+	geminiClient func(ctx context.Context) (model.Client, error)
+	unsupported  bool
 }
 
 func liveDeferredToolsRoutes() []liveDeferredToolsRoute {
@@ -92,9 +93,18 @@ func liveDeferredToolsRoutes() []liveDeferredToolsRoute {
 			}
 		}
 	}
+	gemini := func(ctx context.Context) (model.Client, error) {
+		client, err := liveGeminiClient(ctx)
+		if err != nil {
+			return nil, err
+		}
+		client.ModelProviderConfigID = liveDeferredToolsProviderConfigID
+		return client, nil
+	}
 	return []liveDeferredToolsRoute{
 		{name: "anthropic opus", keyEnv: "ANTHROPIC_API_KEY", client: anthropic("claude-opus-5")},
 		{name: "anthropic sonnet", keyEnv: "ANTHROPIC_API_KEY", client: anthropic(modeltest.LiveAnthropicProviderModelSlug)},
+		{name: "gemini", geminiClient: gemini},
 		{name: "openai responses", keyEnv: "OPENAI_API_KEY", client: openAIResponses(modeltest.LiveOpenAIProviderModelSlug)},
 		{name: "openai responses gpt-5.4", keyEnv: "OPENAI_API_KEY", client: openAIResponses("gpt-5.4")},
 		{
@@ -121,11 +131,20 @@ func liveDeferredToolsRoutes() []liveDeferredToolsRoute {
 func TestLiveDeferredToolsLoadAfterSearch(t *testing.T) {
 	for _, r := range liveDeferredToolsRoutes() {
 		t.Run(r.name, func(t *testing.T) {
-			apiKey := strings.TrimSpace(os.Getenv(r.keyEnv))
-			if apiKey == "" {
-				t.Skipf("%s is not set", r.keyEnv)
+			var client model.Client
+			if r.geminiClient != nil {
+				var err error
+				client, err = r.geminiClient(context.Background())
+				if err != nil {
+					t.Skipf("neither GEMINI_API_KEY nor Google ADC is configured: %v", err)
+				}
+			} else {
+				apiKey := strings.TrimSpace(os.Getenv(r.keyEnv))
+				if apiKey == "" {
+					t.Skipf("%s is not set", r.keyEnv)
+				}
+				client = r.client(apiKey)
 			}
-			client := r.client(apiKey)
 			specs := liveDeferredToolSpecs(t)
 			bundle := modelcontext.Bundle{
 				SafetyIdentifier: modeltest.LiveSafetyIdentifier,
@@ -204,7 +223,9 @@ func liveDeferredRespond(t *testing.T, client model.Client, bundle modelcontext.
 	if err != nil {
 		return model.Response{}, err
 	}
-	modeltest.RequireSafetyIdentifier(t, prepared.Body)
+	if client.APIFormat() != modelprotocol.APIFormatGeminiInteractions {
+		modeltest.RequireSafetyIdentifier(t, prepared.Body)
+	}
 	return client.Respond(ctx, model.Request{ProviderRequest: prepared.Body})
 }
 

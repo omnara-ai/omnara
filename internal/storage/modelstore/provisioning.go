@@ -184,7 +184,7 @@ func validatePreparedDefaultModelProviderTemplate(template DefaultModelProviderT
 		); err != nil {
 			return err
 		}
-		if _, err := ValidateAPIVariantOptions(input.APIVariantOptions); err != nil {
+		if _, err := ValidateAPIVariantOptions(apiFormat, input.APIVariantOptions); err != nil {
 			return err
 		}
 	}

@@ -36,6 +36,7 @@ func (r ProviderRoute) isBedrock() bool {
 type ImageModels struct {
 	slugs             []string
 	anthropicMessages bool
+	gemini            bool
 	multiModel        bool
 	maxImageBytes     int
 }
@@ -47,6 +48,9 @@ const (
 )
 
 func (r ProviderRoute) ImageModels(options json.RawMessage) ImageModels {
+	if r.APIFormat == modelprotocol.APIFormatGeminiInteractions {
+		return ImageModels{slugs: []string{r.ProviderModelSlug}, gemini: true}
+	}
 	router := r.isOpenRouter()
 	if !router && r.APIFormat == modelprotocol.APIFormatAnthropicMessages {
 		limit := anthropicImageBytes

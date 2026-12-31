@@ -1,5 +1,7 @@
 package modelprotocol
 
+import "slices"
+
 type APIFormat string
 
 type APIVariant string
@@ -12,6 +14,7 @@ const (
 	APIFormatOpenAIResponses       APIFormat = "openai-responses"
 	APIFormatOpenAIChatCompletions APIFormat = "openai-chat-completions"
 	APIFormatAnthropicMessages     APIFormat = "anthropic-messages"
+	APIFormatGeminiInteractions    APIFormat = "gemini-interactions"
 
 	APIVariantDefault    APIVariant = "default"
 	APIVariantOpenRouter APIVariant = "openrouter"
@@ -33,3 +36,14 @@ const (
 	ErrorKindCanceled            ErrorKind = "canceled"
 	ErrorKindUnknown             ErrorKind = "unknown"
 )
+
+var supportedVariants = map[APIFormat][]APIVariant{
+	APIFormatOpenAIChatCompletions: {APIVariantDefault, APIVariantOpenRouter, APIVariantBedrock},
+	APIFormatOpenAIResponses:       {APIVariantDefault, APIVariantBedrock},
+	APIFormatAnthropicMessages:     {APIVariantDefault, APIVariantBedrock},
+	APIFormatGeminiInteractions:    {APIVariantDefault},
+}
+
+func SupportsVariant(format APIFormat, variant APIVariant) bool {
+	return slices.Contains(supportedVariants[format], variant)
+}

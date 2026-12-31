@@ -11780,11 +11780,12 @@ components:
       description: >-
         Wire protocol the model endpoint speaks.
       type: string
-      enum: [openai-responses, openai-chat-completions, anthropic-messages]
+      enum: [openai-responses, openai-chat-completions, anthropic-messages, gemini-interactions]
       x-enum-varnames:
         - ModelAPIFormatOpenaiResponses
         - ModelAPIFormatOpenaiChatCompletions
         - ModelAPIFormatAnthropicMessages
+        - ModelAPIFormatGeminiInteractions
     ModelProviderAuthKind:
       description: >-
         How the credential is sent: as a bearer token, in the header named by
@@ -11849,11 +11850,11 @@ components:
           $ref: '#/components/schemas/ResourceName'
         preset:
           description: >-
-            Built-in provider settings: openai, openrouter, anthropic, or openlake. A preset fills in api_format,
+            Built-in provider settings: openai, openrouter, anthropic, gemini, or openlake. A preset fills in api_format,
             api_variant, base_url, endpoint_path, auth_kind, and auth_options, so omit those when using
             one.
           type: string
-          enum: [openai, openrouter, anthropic, openlake]
+          enum: [openai, openrouter, anthropic, gemini, openlake]
         api_format:
           $ref: '#/components/schemas/ModelAPIFormat'
         api_variant:
@@ -12451,7 +12452,7 @@ components:
           description: Reasoning effort this project uses by default, such as low or high. Omit to inherit the configured model's.
         supported_reasoning_efforts:
           type: array
-          description: Reasoning efforts this project may use, limited to the configured model's. If this excludes the inherited default_reasoning_effort, set default_reasoning_effort too.
+          description: Reasoning efforts this project may use, limited to the configured model's. Requires a default_reasoning_effort from this list, set here or inherited from the configured model.
           items:
             type: string
         input_modalities:
@@ -12502,7 +12503,7 @@ components:
           description: Reasoning effort this project uses by default. Null inherits the configured model's.
         supported_reasoning_efforts:
           type: array
-          description: Reasoning efforts this project may use, limited to the configured model's. If this excludes the inherited default_reasoning_effort, set default_reasoning_effort too.
+          description: Reasoning efforts this project may use, limited to the configured model's. Requires a default_reasoning_effort from this list, set here or inherited from the configured model.
           items:
             type: string
         input_modalities:
@@ -16095,9 +16096,11 @@ components:
         provider_metadata:
           type: object
           description: >-
-            Facts the provider reported about this call, keyed by provider
-            (for example `openrouter.provider` names the upstream that served
-            an OpenRouter request). Present only when the provider reported
+            Facts the provider reported about this call. Facts shared across
+            providers, such as `service_tier`, are top-level fields.
+            Provider-specific facts are nested under the provider's name (for
+            example `openrouter.provider` names the upstream that served an
+            OpenRouter request). Present only when the provider reported
             something.
           x-go-type: json.RawMessage
           x-go-type-skip-optional-pointer: true
