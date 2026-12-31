@@ -293,35 +293,33 @@ func TestBedrockDiscoveryValidatesSharedCatalogWithoutReturningModels(t *testing
 	}
 }
 
-func TestDiscoverModelsNormalizesMalformedLimitsAndDuplicateSlugs(t *testing.T) {
+func TestDiscoverModelsNormalizesLimitsAndDuplicateSlugs(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"data":[
 			{"id":"gpt-duplicate","created":100,"context_length":4096},
 			{"id":" gpt-duplicate ","created":200,"context_length":8192},
+			{"id":"gateway/auto","created":175,"context_window":65536,"max_tokens":4096},
+			{"id":"mixed","created":160,"context_length":32768,"context_window":16384},
 			{"id":"gpt-malformed","created":150,
-			 "context_length":"unknown","max_output_tokens":{"unexpected":true}},
+			 "context_length":"unknown","context_window":{"unexpected":true},"max_output_tokens":{"unexpected":true}},
 			{"id":"gpt-out-of-range","created":125,
 			 "context_length":1,"max_output_tokens":2147483648}
 		]}`))
 	}))
 	defer server.Close()
 
-	config := discoveryProviderConfig(server.URL, modelprotocol.APIFormatOpenAIResponses,
+	config := discoveryProviderConfig(server.URL, modelprotocol.APIFormatOpenAIChatCompletions,
 		modelstore.ModelProviderAuthKindBearerToken, `{}`)
-	models, err := discoverWithLoopback(context.Background(), config, "sk", nil)
-	require.NoError(t, err, "DiscoverModels")
-	if len(models) != 3 || models[0].Slug != "gpt-duplicate" ||
-		models[1].Slug != "gpt-malformed" || models[2].Slug != "gpt-out-of-range" {
-		t.Fatalf("normalized models = %+v", models)
-	}
-	if models[0].ContextWindowTokens == nil || *models[0].ContextWindowTokens != 8192 {
-		t.Fatalf("newest duplicate was not retained: %+v", models[0])
-	}
-	for _, model := range models[1:] {
-		require.Nil(t, model.ContextWindowTokens, "unusable optional limits were not omitted: %+v", model)
-		require.Nil(t, model.MaxOutputTokens, "unusable optional limits were not omitted: %+v", model)
-	}
+	models, err := discoverWithLoopback(t.Context(), config, "sk", nil)
+	require.NoError(t, err)
+	require.Equal(t, []DiscoveredModel{
+		{Slug: "gpt-duplicate", ContextWindowTokens: new(8192)},
+		{Slug: "gateway/auto", ContextWindowTokens: new(65536), MaxOutputTokens: new(4096)},
+		{Slug: "mixed", ContextWindowTokens: new(32768)},
+		{Slug: "gpt-malformed"},
+		{Slug: "gpt-out-of-range"},
+	}, models)
 }
 
 func TestDiscoverModelsAnthropicHeadersAndDisplayNames(t *testing.T) {
