@@ -15,10 +15,9 @@ import (
 )
 
 const (
-	modelsDevBaseURL        = "https://models.dev"
-	modelsDevCatalogPath    = "/experimental/v2.0/providers/google.json"
-	modelsDevRequestTimeout = 6 * time.Second
-	// The Google catalog is about 110 KB.
+	modelsDevBaseURL         = "https://models.dev"
+	modelsDevCatalogPath     = "/experimental/v2.0/providers/google.json"
+	modelsDevRequestTimeout  = 6 * time.Second
 	modelsDevMaxResponseSize = 4 * 1024 * 1024
 	modelsDevInteractionsAPI = "interactions"
 )
@@ -52,7 +51,6 @@ func (m modelsDevModel) supportsInteractionsChat() bool {
 	return interactions && m.Capabilities.Tools.Supported && slices.Contains(m.Modalities.Output, "text")
 }
 
-// modelsDevCatalog caches the Google models listed by models.dev.
 type modelsDevCatalog struct {
 	baseURL string
 	client  *http.Client
@@ -175,11 +173,11 @@ func discoveredGeminiModel(
 	}
 
 	contextWindowTokens := modelTokenCount(known.Limit.Context)
-	if contextWindowTokens == nil && entry.InputTokenLimit >= 2 && entry.InputTokenLimit <= math.MaxInt32 {
+	if entry.InputTokenLimit >= 2 && entry.InputTokenLimit <= math.MaxInt32 {
 		contextWindowTokens = &entry.InputTokenLimit
 	}
 	maxOutputTokens := modelTokenCount(known.Limit.Output)
-	if maxOutputTokens == nil && entry.OutputTokenLimit > 0 && entry.OutputTokenLimit <= math.MaxInt32 {
+	if entry.OutputTokenLimit > 0 && entry.OutputTokenLimit <= math.MaxInt32 {
 		maxOutputTokens = &entry.OutputTokenLimit
 	}
 

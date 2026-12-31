@@ -39,9 +39,8 @@ type catalogModel struct {
 }
 
 type LimitsCatalog struct {
-	baseURL string
-	client  *http.Client
-	// modelsDev is optional; without it Gemini discovery uses heuristics.
+	baseURL   string
+	client    *http.Client
 	modelsDev *modelsDevCatalog
 
 	mu           sync.Mutex

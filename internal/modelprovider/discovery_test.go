@@ -770,16 +770,15 @@ func TestDiscoverModelsGeminiUsesModelsDev(t *testing.T) {
 	require.Equal(t, map[string]DiscoveredModel{
 		"gemini-robotics-er-2-preview": {
 			Slug: "gemini-robotics-er-2-preview", DisplayName: "Robotics",
-			ContextWindowTokens: new(131072), MaxOutputTokens: new(65536),
+			ContextWindowTokens: new(1000), MaxOutputTokens: new(500),
 			SupportsReasoning: new(true), SupportedReasoningEfforts: []string{"minimal", "high"},
 		},
-		// models.dev lists a budget but no efforts.
+		// The provider reports no limits, and models.dev lists a budget but no efforts.
 		"gemini-2.5-pro": {
 			Slug: "gemini-2.5-pro", DisplayName: "gemini-2.5-pro",
 			ContextWindowTokens: new(1048576), MaxOutputTokens: new(65536),
 			SupportsReasoning: new(true), SupportedReasoningEfforts: []string{"low", "medium", "high"},
 		},
-		// models.dev has no limits, so the provider's are kept.
 		"gemini-9-plain": {
 			Slug: "gemini-9-plain", DisplayName: "gemini-9-plain",
 			ContextWindowTokens: new(2000), MaxOutputTokens: new(1000), SupportsReasoning: new(false),
