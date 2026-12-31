@@ -434,13 +434,7 @@ func (e Executor) provisionMachineForToolCall(
 	if e.MachinePoolManager == nil {
 		return errors.New("pool machine manager is required")
 	}
-	attemptCtx, cancel := context.WithTimeout(ctx, machinepool.DefaultImmediateProvisioningTimeout)
-	defer cancel()
-	return e.MachinePoolManager.ProvisionMachine(
-		attemptCtx,
-		record.Machine.OrgID,
-		record.Machine.ID,
-	)
+	return e.MachinePoolManager.ProvisionMachine(ctx, record.Machine.OrgID, record.Machine.ID)
 }
 
 func (e Executor) deleteMachineForToolCall(

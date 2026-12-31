@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/omnara-ai/omnara/internal/executionpolicy"
+	"github.com/omnara-ai/omnara/internal/machinepool"
 	"github.com/omnara-ai/omnara/internal/machinepool/provideroptions"
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
@@ -674,6 +675,10 @@ func TestCreateMachineCompletesWithDurableProvisioningIntent(t *testing.T) {
 		provision: func(ctx context.Context, orgID, machineID uuid.UUID) error {
 			if orgID != toolsTestOrgID {
 				return errors.New("provision manager received the wrong organization")
+			}
+			if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <
+				machinepool.DefaultImmediateProvisioningTimeout+machinepool.DefaultImmediateDeletionTimeout {
+				return errors.New("deadline is too short to provision and clean up")
 			}
 			record, err := fixture.Store.Execution().GetPoolMachineByCreateToolCall(ctx, toolsTestProjectID,
 				fixture.Launch.Agent.ID, toolCallID)

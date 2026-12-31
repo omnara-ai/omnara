@@ -103,13 +103,11 @@ func (m Manager) StartLaunchProvisioning(
 		return
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(
-			context.WithoutCancel(parent),
-			DefaultImmediateProvisioningTimeout,
-		)
+		cleanupCtx := context.WithoutCancel(parent)
+		ctx, cancel := context.WithTimeout(cleanupCtx, DefaultImmediateProvisioningTimeout)
 		defer cancel()
 		for _, machineID := range machineIDs {
-			if err := m.ProvisionMachine(ctx, orgID, machineID); err != nil {
+			if err := m.provisionMachine(ctx, cleanupCtx, orgID, machineID); err != nil {
 				logger.Warn(
 					"launch machine provisioning failed",
 					"org_id", orgID,
@@ -121,7 +119,13 @@ func (m Manager) StartLaunchProvisioning(
 	}()
 }
 
-func (m Manager) ProvisionMachine(ctx context.Context, orgID, machineID uuid.UUID) error {
+func (m Manager) ProvisionMachine(parent context.Context, orgID, machineID uuid.UUID) error {
+	ctx, cancel := context.WithTimeout(parent, DefaultImmediateProvisioningTimeout)
+	defer cancel()
+	return m.provisionMachine(ctx, parent, orgID, machineID)
+}
+
+func (m Manager) provisionMachine(ctx, cleanupCtx context.Context, orgID, machineID uuid.UUID) error {
 	claim, claimed, err := m.Execution.ClaimPoolMachineForProvisioning(ctx, orgID, machineID)
 	if err != nil || !claimed {
 		return err
@@ -245,13 +249,13 @@ func (m Manager) ProvisionMachine(ctx context.Context, orgID, machineID uuid.UUI
 		)
 		if err != nil {
 			return errors.Join(err, m.deleteLateResource(
-				ctx, provider, installationID, machine, machineProvisioning, provisionResult.ProviderResourceID,
+				cleanupCtx, provider, installationID, machine, machineProvisioning, provisionResult.ProviderResourceID,
 			))
 		}
 		machine.ProviderResourceID = observation.ProviderResourceID
 		machine.UpdatedAt = observation.UpdatedAt
 	} else {
-		cleanupErr = m.deleteLateResource(ctx, provider, installationID, machine, machineProvisioning, "")
+		cleanupErr = m.deleteLateResource(cleanupCtx, provider, installationID, machine, machineProvisioning, "")
 	}
 	if errors.Is(provisionErr, providers.ErrPermanent) {
 		return errors.Join(
@@ -492,7 +496,7 @@ func (m Manager) ReconcileProvisioning(ctx context.Context, limit int32) (int, e
 		poolMachineReconcileConcurrency,
 		func(ctx context.Context, i int) error {
 			machine := machines[i]
-			return m.ProvisionMachine(ctx, machine.OrgID, machine.ID)
+			return m.provisionMachine(ctx, ctx, machine.OrgID, machine.ID)
 		},
 	)
 	return started, err
@@ -630,7 +634,7 @@ func (m Manager) recheckDeletedMachine(
 	if err != nil || !found {
 		return "", err
 	}
-	return resourceID, m.deleteLateResource(inspectCtx, provider, installationID, machine, machineProvisioning, resourceID)
+	return resourceID, m.deleteLateResource(ctx, provider, installationID, machine, machineProvisioning, resourceID)
 }
 
 func (m Manager) DeleteMachines(ctx context.Context, machines []executionstore.MachineRecord) (int, error) {

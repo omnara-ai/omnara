@@ -149,14 +149,32 @@ func TestManagerReportsUndeletedLateSandbox(t *testing.T) {
 func TestManagerRetriesLateSandboxDeletionWithoutCredential(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name         string
-		beforeDelete func(context.Context) error
+		name                string
+		provisioningExpired bool
+		beforeDelete        func(context.Context) error
+		wantErr             error
 	}{
-		{name: "slow delete", beforeDelete: waitForDeleteTimeout},
-		{name: "provider retry delay", beforeDelete: rateLimitDelete("5")},
+		{
+			name:         "slow delete",
+			beforeDelete: waitForDeleteTimeout,
+			wantErr:      storeerr.ErrStateTransitionConflict,
+		},
+		{
+			name:         "provider retry delay",
+			beforeDelete: rateLimitDelete("6"),
+			wantErr:      storeerr.ErrStateTransitionConflict,
+		},
+		{
+			name:                "provisioning expired",
+			provisioningExpired: true,
+			beforeDelete:        rateLimitDelete("6"),
+			wantErr:             context.Canceled,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
+			ctx, expire := context.WithCancel(context.Background())
+			defer expire()
 			f := newProvisionDeletionFixture(t)
 			f.provider.inspectFound = true
 			f.provider.provision = func() (providers.ProvisionMachineResult, error) {
@@ -166,11 +184,14 @@ func TestManagerRetriesLateSandboxDeletionWithoutCredential(t *testing.T) {
 					f.provider.beforeDelete = nil
 					return test.beforeDelete(ctx)
 				}
+				if test.provisioningExpired {
+					expire()
+				}
 				return providers.ProvisionMachineResult{ProviderResourceID: "late-sandbox"}, nil
 			}
 
-			err := f.provisionMachine(context.Background())
-			require.ErrorIs(t, err, storeerr.ErrStateTransitionConflict)
+			err := f.manager.provisionMachine(ctx, context.Background(), f.orgID, f.machineID)
+			require.ErrorIs(t, err, test.wantErr)
 			require.NotErrorIs(t, err, errLateResourceNotDeleted)
 			require.Equal(t, []string{"sandbox", "late-sandbox", "late-sandbox"}, f.provider.deletedResourceIDs)
 		})
@@ -294,6 +315,26 @@ func TestManagerDeletesSandboxCreatedAfterProvisioningGivesUp(t *testing.T) {
 	f.provider.inspectFound = false
 	require.NoError(t, f.reconcileLateResources(t, 1))
 	require.Equal(t, deletedIDs, f.provider.deletedResourceIDs)
+}
+
+func TestManagerRecheckHonorsProviderRetryDelay(t *testing.T) {
+	t.Parallel()
+	f := newProvisionDeletionFixture(t)
+	f.provider.inspectFound = true
+	f.provider.provision = func() (providers.ProvisionMachineResult, error) {
+		return providers.ProvisionMachineResult{}, providers.ErrPermanent
+	}
+	require.ErrorIs(t, f.provisionMachine(context.Background()), providers.ErrPermanent)
+
+	f.provider.inspectResourceID = "late-sandbox"
+	f.provider.beforeDelete = func(ctx context.Context) error {
+		f.provider.beforeDelete = nil
+		return rateLimitDelete("11")(ctx)
+	}
+	start := time.Now()
+	require.NoError(t, f.reconcileLateResources(t, 1))
+	require.GreaterOrEqual(t, time.Since(start), 11*time.Second)
+	require.Equal(t, []string{"sandbox", "late-sandbox", "late-sandbox"}, f.provider.deletedResourceIDs)
 }
 
 func TestManagerDeletesSandboxCreatedAfterPoolDeletion(t *testing.T) {
