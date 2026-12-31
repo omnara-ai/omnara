@@ -1774,6 +1774,7 @@ type captureProvider struct {
 	deleteMachineID       uuid.UUID
 	deletedResourceIDs    []string
 	deleteErrors          []error
+	beforeDelete          func(context.Context) error
 	wakeInputs            []providers.WakeMachineInput
 	wakeErrors            []error
 	beforeWake            func(context.Context) error
@@ -1858,7 +1859,7 @@ func (*captureProvider) CheckConnection(context.Context, executionstore.MachineP
 }
 
 func (p *captureProvider) DeleteMachine(
-	_ context.Context,
+	ctx context.Context,
 	installationID uuid.UUID,
 	machineID uuid.UUID,
 	_ executionstore.MachineProvisioningConfig,
@@ -1867,6 +1868,11 @@ func (p *captureProvider) DeleteMachine(
 	p.deleteInstallationID = installationID
 	p.deleteMachineID = machineID
 	p.deletedResourceIDs = append(p.deletedResourceIDs, providerResourceID)
+	if p.beforeDelete != nil {
+		if err := p.beforeDelete(ctx); err != nil {
+			return err
+		}
+	}
 	attempt := len(p.deletedResourceIDs) - 1
 	if attempt < len(p.deleteErrors) {
 		return p.deleteErrors[attempt]

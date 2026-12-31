@@ -1680,11 +1680,11 @@ func TestPoolTeardownCompletionDestroysDeletedOrgSecretVersions(t *testing.T) {
 		Actor:     userPrincipal(admin.ID),
 	})
 	require.NoError(t, err, "create pool credential secret")
-	// A deleted pool still holding its credential, with one machine whose
+	// A deleted pool still holding its credential, with machines whose
 	// provider teardown is in flight: the state organization deletion leaves
 	// behind when it cannot destroy the credential ciphertext yet.
 	poolID := testID("teardown-destroy-pool")
-	machineID := testID("teardown-destroy-machine")
+	machineIDs := []uuid.UUID{testID("teardown-destroy-machine-1"), testID("teardown-destroy-machine-2")}
 	_, err = pool.Exec(ctx, `
 		INSERT INTO machine_pools(
 			id, org_id, name, management_kind, provider, default_machine_memory_mb,
@@ -1694,19 +1694,21 @@ func TestPoolTeardownCompletionDestroysDeletedOrgSecretVersions(t *testing.T) {
 		VALUES ($1, $2, 'teardown-destroy-pool', 'tenant', 'test', 1024, 1, 1024, 1024, $3, $4, $4, $4)
 	`, poolID, testOrgID, credential.ID, now)
 	require.NoError(t, err, "insert deleted machine pool")
-	_, err = pool.Exec(ctx, `
-		INSERT INTO machines(
-			id, org_id, machine_pool_id, source_kind, display_name, provider, lifecycle_state,
-			lifecycle_changed_at,
-			memory_mb, provider_options, next_reconcile_after, delete_attempts,
-			created_at, updated_at, delete_reason_code
-		)
-		VALUES (
-			$1, $2, $3, 'pool', 'Teardown Machine', 'test', 'deleting', $4, 1024, '{}'::jsonb, $4, 1, $4, $4,
-			'test_cleanup'
-		)
-	`, machineID, testOrgID, poolID, now)
-	require.NoError(t, err, "insert deleting pool machine")
+	for _, machineID := range machineIDs {
+		_, err = pool.Exec(ctx, `
+			INSERT INTO machines(
+				id, org_id, machine_pool_id, source_kind, display_name, provider, lifecycle_state,
+				lifecycle_changed_at,
+				memory_mb, provider_options, next_reconcile_after, delete_attempts,
+				created_at, updated_at, delete_reason_code
+			)
+			VALUES (
+				$1, $2, $3, 'pool', 'Teardown Machine', 'test', 'deleting', $4, 1024, '{}'::jsonb, $4, 1, $4, $4,
+				'test_cleanup'
+			)
+		`, machineID, testOrgID, poolID, now)
+		require.NoError(t, err, "insert deleting pool machine")
+	}
 	_, err = pool.Exec(ctx, `UPDATE orgs SET deleted_at = $2, updated_at = $2 WHERE id = $1`, testOrgID,
 		now.Add(time.Minute))
 	require.NoError(t, err, "soft delete org")
@@ -1715,18 +1717,19 @@ func TestPoolTeardownCompletionDestroysDeletedOrgSecretVersions(t *testing.T) {
 		now.Add(time.Minute))
 	require.NoError(t, err, "soft delete secret")
 
-	require.NoError(t, store.Execution().CompletePoolMachineDeletion(ctx, testOrgID, machineID, 1),
-		"complete pool machine deletion")
-
-	var credentialCleared bool
-	var versionRows int
-	require.NoError(t, pool.QueryRow(ctx, `
-		SELECT provider_auth_secret_id IS NULL,
-		       (SELECT count(*) FROM secret_versions WHERE secret_id = $2)
-		FROM machine_pools WHERE id = $1
-	`, poolID, credential.ID).Scan(&credentialCleared, &versionRows), "load pool credential state")
-	require.True(t, credentialCleared, "teardown completion should release the credential and destroy its ciphertext")
-	require.Equal(t, 0, versionRows, "teardown completion should release the credential and destroy its ciphertext")
+	for i, machineID := range machineIDs {
+		require.NoError(t, store.Execution().CompletePoolMachineDeletion(ctx, testOrgID, machineID, 1),
+			"complete pool machine deletion")
+		var versionRows int
+		require.NoError(t, pool.QueryRow(ctx,
+			`SELECT count(*) FROM secret_versions WHERE secret_id = $1`, credential.ID).Scan(&versionRows),
+			"count credential versions")
+		wantVersionRows := 1
+		if i == len(machineIDs)-1 {
+			wantVersionRows = 0
+		}
+		require.Equal(t, wantVersionRows, versionRows, "only the last teardown should destroy the ciphertext")
+	}
 }
 func TestIdempotencyKeysStayConsumedAfterDeletion(t *testing.T) {
 	t.Parallel()

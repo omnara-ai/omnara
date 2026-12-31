@@ -95,6 +95,10 @@ WHERE secret.org_id = version.org_id
   AND NOT EXISTS (
     SELECT 1 FROM machine_pools pool
     WHERE pool.org_id = secret.org_id AND pool.provider_auth_secret_id = secret.id
+      AND (pool.deleted_at IS NULL OR EXISTS (
+        SELECT 1 FROM machines machine
+        WHERE machine.org_id = pool.org_id AND machine.machine_pool_id = pool.id AND machine.deleted_at IS NULL
+      ))
   )
   AND NOT EXISTS (
     SELECT 1 FROM integrations integration

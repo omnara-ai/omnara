@@ -42,6 +42,8 @@ const (
 	maximumReportedReconcileErrors      = 10
 )
 
+var errLateResourceNotDeleted = errors.New("late resource not deleted")
+
 var providerProvisionRetryDelays = [...]time.Duration{
 	time.Second,
 	2 * time.Second,
@@ -361,8 +363,10 @@ func (m Manager) deleteLateResource(
 	machineProvisioning executionstore.MachineProvisioningConfig,
 	providerResourceID string,
 ) error {
+	callerCtx := ctx
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), DefaultImmediateDeletionTimeout)
 	defer cancel()
+	defer context.AfterFunc(callerCtx, func() { time.AfterFunc(providerDeletionTimeout, cancel) })()
 	for attempt := 0; ; attempt++ {
 		lookupCtx, cancelLookup := context.WithTimeout(ctx, providerInspectionTimeout)
 		current, err := m.Execution.GetMachine(lookupCtx, machine.OrgID, machine.ID)
@@ -381,7 +385,9 @@ func (m Manager) deleteLateResource(
 		}
 		if attempt == providerProvisionRetryAttempts-1 ||
 			waitForProviderProvisionRetry(ctx, providerProvisionRetryDelay(attempt, err)) != nil {
-			return fmt.Errorf("clean up late resource %q for pool machine %s: %w", providerResourceID, machine.ID, err)
+			return fmt.Errorf(
+				"%w %q for pool machine %s: %w", errLateResourceNotDeleted, providerResourceID, machine.ID, err,
+			)
 		}
 	}
 }
@@ -624,9 +630,7 @@ func (m Manager) recheckDeletedMachine(
 	if err != nil || !found {
 		return "", err
 	}
-	deleteCtx, cancelDelete := context.WithTimeout(ctx, providerDeletionTimeout)
-	defer cancelDelete()
-	return resourceID, provider.DeleteMachine(deleteCtx, installationID, machine.ID, machineProvisioning, resourceID)
+	return resourceID, m.deleteLateResource(inspectCtx, provider, installationID, machine, machineProvisioning, resourceID)
 }
 
 func (m Manager) DeleteMachines(ctx context.Context, machines []executionstore.MachineRecord) (int, error) {

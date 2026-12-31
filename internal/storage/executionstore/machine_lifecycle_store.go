@@ -25,7 +25,7 @@ const (
 	poolMachineDeletionLeaseDuration     = 2 * time.Minute
 	StaleMachineBootstrapAge             = 5 * time.Minute
 	missingProviderResourceFinalityAge   = 24 * time.Hour
-	deletedPoolMachineRecheckAge         = time.Hour
+	deletedPoolMachineRecheckAge         = 6 * time.Hour
 	machineDeletingReason                = "machine_deleting"
 )
 
@@ -1180,12 +1180,6 @@ func (s *Store) completePoolMachineDeletion(
 				DeleteAttempt:          deleteAttempt,
 			}); err != nil {
 				return struct{}{}, fmt.Errorf("delete machine for deletion completion: %w", err)
-			}
-			if err := qtx.ReleaseMachinePoolCredentialIfIdle(ctx, dbsqlc.ReleaseMachinePoolCredentialIfIdleParams{
-				OrgID:         orgID,
-				MachinePoolID: *poolID,
-			}); err != nil {
-				return struct{}{}, fmt.Errorf("release machine pool credential for deletion completion: %w", err)
 			}
 			if _, err := qtx.DestroyUnreferencedSecretVersionsForDeletedOrg(
 				ctx,

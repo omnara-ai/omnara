@@ -7,14 +7,17 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/omnara-ai/omnara/internal/errutil"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/storage"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/storage/secretstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/stretchr/testify/require"
 )
@@ -143,6 +146,70 @@ func TestManagerReportsUndeletedLateSandbox(t *testing.T) {
 	require.Len(t, f.provider.deletedResourceIDs, 1+providerProvisionRetryAttempts)
 }
 
+func TestManagerRetriesLateSandboxDeletionWithoutCredential(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name         string
+		beforeDelete func(context.Context) error
+	}{
+		{name: "slow delete", beforeDelete: waitForDeleteTimeout},
+		{name: "provider retry delay", beforeDelete: rateLimitDelete("5")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			f := newProvisionDeletionFixture(t)
+			f.provider.inspectFound = true
+			f.provider.provision = func() (providers.ProvisionMachineResult, error) {
+				f.deletePool(t)
+				require.NoError(t, f.deletePoolCredential())
+				f.provider.beforeDelete = func(ctx context.Context) error {
+					f.provider.beforeDelete = nil
+					return test.beforeDelete(ctx)
+				}
+				return providers.ProvisionMachineResult{ProviderResourceID: "late-sandbox"}, nil
+			}
+
+			err := f.provisionMachine(context.Background())
+			require.ErrorIs(t, err, storeerr.ErrStateTransitionConflict)
+			require.NotErrorIs(t, err, errLateResourceNotDeleted)
+			require.Equal(t, []string{"sandbox", "late-sandbox", "late-sandbox"}, f.provider.deletedResourceIDs)
+		})
+	}
+}
+
+func TestManagerBoundsLateSandboxCleanupAfterCancellation(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name         string
+		beforeDelete func(context.Context) error
+	}{
+		{name: "waiting to retry", beforeDelete: rateLimitDelete("60")},
+		{name: "deleting", beforeDelete: waitForDeleteTimeout},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			f := newProvisionDeletionFixture(t)
+			f.provider.inspectFound = true
+			var canceledAt time.Time
+			f.provider.provision = func() (providers.ProvisionMachineResult, error) {
+				require.NoError(t, f.deleteMachine(ctx, f.markDeleting(t)))
+				f.provider.beforeDelete = test.beforeDelete
+				canceledAt = time.Now()
+				cancel()
+				return providers.ProvisionMachineResult{ProviderResourceID: "late-sandbox"}, nil
+			}
+
+			err := f.provisionMachine(ctx)
+			require.Less(t, time.Since(canceledAt), 2*providerDeletionTimeout)
+			require.Error(t, err)
+			require.False(t, errutil.OnlyMatches(err, context.Canceled))
+			require.Equal(t, []string{"sandbox", "late-sandbox"}, f.provider.deletedResourceIDs)
+		})
+	}
+}
+
 func TestManagerLeavesUnrecordedSandboxToDeletion(t *testing.T) {
 	stubProvisionRetryDelays(t)
 	ctx := context.Background()
@@ -202,11 +269,12 @@ func TestManagerCleansUpRejectedProvisionWhenLookupFails(t *testing.T) {
 }
 
 func TestManagerDeletesSandboxCreatedAfterProvisioningGivesUp(t *testing.T) {
+	stubProvisionRetryDelays(t)
 	ctx := context.Background()
 	deleteErr := errors.New("delete sandbox")
 	f := newProvisionDeletionFixture(t)
 	f.provider.inspectFound = true
-	f.provider.deleteErrors = []error{nil, deleteErr}
+	f.provider.deleteErrors = []error{nil, deleteErr, deleteErr, deleteErr, deleteErr, deleteErr}
 	f.provider.provision = func() (providers.ProvisionMachineResult, error) {
 		return providers.ProvisionMachineResult{}, providers.ErrPermanent
 	}
@@ -216,13 +284,64 @@ func TestManagerDeletesSandboxCreatedAfterProvisioningGivesUp(t *testing.T) {
 
 	f.provider.inspectResourceID = "late-sandbox"
 	require.ErrorIs(t, f.reconcileLateResources(t, 1), deleteErr)
+	deletedIDs := []string{"sandbox", "late-sandbox", "late-sandbox", "late-sandbox", "late-sandbox"}
+	require.Equal(t, deletedIDs, f.provider.deletedResourceIDs)
 	require.NoError(t, f.reconcileLateResources(t, 1))
-	require.Equal(t, []string{"sandbox", "late-sandbox", "late-sandbox"}, f.provider.deletedResourceIDs)
+	deletedIDs = append(deletedIDs, "late-sandbox", "late-sandbox")
+	require.Equal(t, deletedIDs, f.provider.deletedResourceIDs)
 	require.Equal(t, deleted, f.machine(t))
 
 	f.provider.inspectFound = false
 	require.NoError(t, f.reconcileLateResources(t, 1))
-	require.Len(t, f.provider.deletedResourceIDs, 3)
+	require.Equal(t, deletedIDs, f.provider.deletedResourceIDs)
+}
+
+func TestManagerDeletesSandboxCreatedAfterPoolDeletion(t *testing.T) {
+	ctx := context.Background()
+	f := newProvisionDeletionFixture(t)
+	f.provider.inspectFound = true
+	f.provider.provision = func() (providers.ProvisionMachineResult, error) {
+		return providers.ProvisionMachineResult{}, providers.ErrPermanent
+	}
+	require.ErrorIs(t, f.provisionMachine(ctx), providers.ErrPermanent)
+	f.deletePool(t)
+
+	f.provider.inspectResourceID = "late-sandbox"
+	require.NoError(t, f.reconcileLateResources(t, 1))
+	require.Equal(t, []string{"sandbox", "late-sandbox"}, f.provider.deletedResourceIDs)
+}
+
+func TestManagerDeletesSandboxCreatedAfterPoolCredentialDeletion(t *testing.T) {
+	f := newProvisionDeletionFixture(t)
+	f.provider.inspectFound = true
+	f.provider.provision = func() (providers.ProvisionMachineResult, error) {
+		f.deletePool(t)
+		require.NoError(t, f.deletePoolCredential())
+		return providers.ProvisionMachineResult{ProviderResourceID: "late-sandbox"}, nil
+	}
+
+	require.ErrorIs(t, f.provisionMachine(context.Background()), storeerr.ErrStateTransitionConflict)
+	require.Equal(t, []string{"sandbox", "late-sandbox"}, f.provider.deletedResourceIDs)
+}
+
+func TestManagerPoolCredentialStaysInUseUntilPoolsFinishDeleting(t *testing.T) {
+	ctx := context.Background()
+	f := newProvisionDeletionFixture(t)
+	f.provider.inspectFound = true
+	f.provider.provisionResourceID = "sandbox"
+	require.NoError(t, f.provisionMachine(ctx))
+	idlePool, err := createCleanupPoolForManagerTest(t, ctx, f.store, f.orgID, f.credentialID, "idle", `{}`, 1)
+	require.NoError(t, err)
+
+	_, err = f.manager.Execution.DeleteMachinePool(ctx, f.orgID, idlePool.ID)
+	require.NoError(t, err)
+	require.ErrorIs(t, f.deletePoolCredential(), storeerr.ErrConflict)
+	machines, err := f.manager.Execution.DeleteMachinePool(ctx, f.orgID, f.machine(t).MachinePoolID)
+	require.NoError(t, err)
+	require.ErrorIs(t, f.deletePoolCredential(), storeerr.ErrConflict)
+	_, err = f.manager.DeleteMachines(ctx, machines)
+	require.NoError(t, err)
+	require.NoError(t, f.deletePoolCredential())
 }
 
 func TestManagerDeletesSandboxCreatedAfterHostedMachineConnected(t *testing.T) {
@@ -264,19 +383,16 @@ func TestManagerRechecksOnlyRecentlyProvisionedDeletedMachines(t *testing.T) {
 			remove: func(t *testing.T, f provisionDeletionFixture) {
 				require.NoError(t, f.deleteMachine(ctx, f.markDeleting(t)))
 				_, err := f.pool.Exec(ctx, `
-UPDATE machines SET provider_provision_attempted_at = statement_timestamp() - interval '61 minutes'
+UPDATE machines SET provider_provision_attempted_at = statement_timestamp() - interval '361 minutes'
 WHERE org_id = $1 AND id = $2`, f.orgID, f.machineID)
 				require.NoError(t, err)
 			},
 		},
 		{
-			name: "pool credential released",
+			name: "pool credential deleted",
 			remove: func(t *testing.T, f provisionDeletionFixture) {
-				machines, err := f.manager.Execution.DeleteMachinePool(ctx, f.orgID, f.machine(t).MachinePoolID)
-				require.NoError(t, err)
-				_, err = f.manager.DeleteMachines(ctx, machines)
-				require.NoError(t, err)
-				require.Equal(t, executionstore.MachineLifecycleStateDeleted, f.machine(t).LifecycleState)
+				f.deletePool(t)
+				require.NoError(t, f.deletePoolCredential())
 			},
 		},
 	} {
@@ -294,11 +410,28 @@ WHERE org_id = $1 AND id = $2`, f.orgID, f.machineID)
 	}
 }
 
+func waitForDeleteTimeout(ctx context.Context) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func rateLimitDelete(retryAfter string) func(context.Context) error {
+	return func(context.Context) error {
+		return providers.WithResponse(errors.New("delete sandbox"), providers.HTTPResponse{
+			StatusCode: http.StatusTooManyRequests,
+			Header:     http.Header{"Retry-After": {retryAfter}},
+		})
+	}
+}
+
 type provisionDeletionFixture struct {
 	pool             *pgxpool.Pool
+	store            *storage.Store
 	manager          Manager
 	provider         *captureProvider
 	orgID, machineID uuid.UUID
+	credentialID     uuid.UUID
+	actorID          uuid.UUID
 }
 
 func newProvisionDeletionFixture(t *testing.T) provisionDeletionFixture {
@@ -309,7 +442,7 @@ func newProvisionDeletionFixture(t *testing.T) provisionDeletionFixture {
 		storage.WithMachinePoolProviders(machinePoolProviderTestResolvers{}))
 	now := time.Now().Add(-time.Hour)
 	orgID := seedManagerOrg(t, ctx, pool, "provision-deletion", now)
-	projectID, _ := seedManagerProjectActor(t, ctx, pool, store, orgID, "provision-deletion-project",
+	projectID, actorID := seedManagerProjectActor(t, ctx, pool, store, orgID, "provision-deletion-project",
 		"provision-deletion@example.com", now)
 	secretID := createProviderAuthSecretForManagerTest(t, ctx, pool, store, orgID, "provider-auth", "token")
 	machinePool, err := createCleanupPoolForManagerTest(t, ctx, store, orgID, secretID, "provision-deletion", `{}`, 1)
@@ -334,16 +467,19 @@ func newProvisionDeletionFixture(t *testing.T) provisionDeletionFixture {
 	require.NoError(t, err)
 	provider := &captureProvider{inspectResourceID: "sandbox"}
 	return provisionDeletionFixture{
-		pool: pool,
+		pool:  pool,
+		store: store,
 		manager: Manager{
 			Execution:    store.Execution(),
 			Identity:     store.Identity(),
 			Catalog:      testProviderCatalog(&testProviderDefinition{provider: provider}),
 			PublicAPIURL: "https://api.omnara.test/api/v1",
 		},
-		provider:  provider,
-		orgID:     orgID,
-		machineID: machineID,
+		provider:     provider,
+		orgID:        orgID,
+		machineID:    machineID,
+		credentialID: secretID,
+		actorID:      actorID,
 	}
 }
 
@@ -377,6 +513,23 @@ func (f provisionDeletionFixture) markDeleting(t *testing.T) executionstore.Mach
 
 func (f provisionDeletionFixture) deleteMachine(ctx context.Context, deleting executionstore.MachineRecord) error {
 	_, err := f.manager.DeleteMachines(ctx, []executionstore.MachineRecord{deleting})
+	return err
+}
+
+func (f provisionDeletionFixture) deletePool(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	machines, err := f.manager.Execution.DeleteMachinePool(ctx, f.orgID, f.machine(t).MachinePoolID)
+	require.NoError(t, err)
+	_, err = f.manager.DeleteMachines(ctx, machines)
+	require.NoError(t, err)
+	require.Equal(t, executionstore.MachineLifecycleStateDeleted, f.machine(t).LifecycleState)
+}
+
+func (f provisionDeletionFixture) deletePoolCredential() error {
+	_, err := f.store.Secrets().DeleteSecret(context.Background(), secretstore.DeleteSecretInput{
+		OrgID: f.orgID, SecretID: f.credentialID, Actor: managerUserPrincipal(f.actorID),
+	})
 	return err
 }
 

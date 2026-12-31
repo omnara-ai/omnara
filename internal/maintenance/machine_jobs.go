@@ -157,8 +157,6 @@ func deleteLatePoolResources(
 		outcome := completedMaintenanceOutcome(ctx, err)
 		if outcome.err != nil {
 			log.Error("reconcile late machine resources", "candidate_count", candidateCount, "error", outcome.err)
-		} else if !outcome.interrupted && candidateCount > 0 {
-			log.Info("reconciled late machine resources", "candidate_count", candidateCount)
 		}
 		return maintenanceResult{worked: candidateCount > 0, err: outcome.err, retryScheduled: candidateCount > 0}
 	}

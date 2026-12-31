@@ -76,24 +76,6 @@ WHERE pool.org_id = sqlc.arg(org_id)
   AND pool.deleted_at IS NULL
 RETURNING deleted_at;
 
--- name: ReleaseMachinePoolCredentialIfIdle :exec
--- A deleted pool keeps its provider credential until every pooled machine has
--- finished provider teardown; once idle the credential is released so the
--- secret can be deleted.
-UPDATE machine_pools pool
-SET provider_auth_secret_id = NULL,
-    updated_at = statement_timestamp()
-WHERE pool.org_id = sqlc.arg(org_id)
-  AND pool.id = sqlc.arg(machine_pool_id)
-  AND pool.deleted_at IS NOT NULL
-  AND pool.provider_auth_secret_id IS NOT NULL
-  AND NOT EXISTS (
-    SELECT 1 FROM machines machine
-    WHERE machine.org_id = pool.org_id
-      AND machine.machine_pool_id = pool.id
-      AND machine.deleted_at IS NULL
-  );
-
 -- name: MarkMachinePoolMachinesDeleting :many
 UPDATE machines machine
 SET lifecycle_state = 'deleting',
@@ -669,7 +651,12 @@ WHERE machine.source_kind = 'pool'
   AND machine.deleted_at IS NOT NULL
   AND machine.provider_provision_attempted_at > statement_timestamp()
     - sqlc.arg(recheck_age_seconds)::bigint * interval '1 second'
-  AND (pool.management_kind = 'cluster' OR pool.provider_auth_secret_id IS NOT NULL)
+  AND (pool.management_kind = 'cluster' OR EXISTS (
+    SELECT 1 FROM secrets credential
+    WHERE credential.org_id = pool.org_id
+      AND credential.id = pool.provider_auth_secret_id
+      AND credential.deleted_at IS NULL
+  ))
 ORDER BY machine.provider_provision_attempted_at DESC, machine.id;
 
 -- name: ListManagedWorkDeniedPoolMachines :many
