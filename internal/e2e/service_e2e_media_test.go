@@ -3,11 +3,15 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/jpeg"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -154,11 +158,13 @@ func TestServiceE2EMediaAttachmentRoundTrip(t *testing.T) {
 	defer cancel()
 	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, "deterministic-media-round-trip")
 
-	uploadedBytes := []byte("uploaded png bytes")
+	var original bytes.Buffer
+	require.NoError(t, png.Encode(&original, image.NewGray(image.Rect(0, 0, 4000, 100))))
+	uploadedBytes := original.Bytes()
 	uploadedBase64 := base64.StdEncoding.EncodeToString(uploadedBytes)
 	const modelText = "the image shows uploaded png bytes"
 
-	var sawExpandedImage atomic.Bool
+	var sawPreview atomic.Bool
 	openai := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/responses" {
 			http.NotFound(w, r)
@@ -170,9 +176,15 @@ func TestServiceE2EMediaAttachmentRoundTrip(t *testing.T) {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		body := string(data)
-		if strings.Contains(body, `"type":"input_image"`) && strings.Contains(body, "data:image/png;base64,"+uploadedBase64) {
-			sawExpandedImage.Store(true)
+		_, encoded, found := strings.Cut(string(data), "data:image/jpeg;base64,")
+		if found && bytes.Contains(data, []byte(`"type":"input_image"`)) {
+			encoded, _, _ = strings.Cut(encoded, `"`)
+			img, err := jpeg.Decode(base64.NewDecoder(base64.StdEncoding, strings.NewReader(encoded)))
+			if err != nil {
+				t.Errorf("decode model preview: %v", err)
+			} else {
+				sawPreview.Store(img.Bounds().Size() == image.Pt(2000, 50))
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"id":"resp_service_e2e_media","status":"completed","output":[` +
@@ -218,25 +230,18 @@ func TestServiceE2EMediaAttachmentRoundTrip(t *testing.T) {
 		}
 		return text == modelText, "model output text does not match"
 	})
-	require.True(t, sawExpandedImage.Load(), "provider request did not contain the inline input_image data URL")
+	require.True(t, sawPreview.Load(), "provider request did not contain the resized JPEG")
 
-	for _, download := range []struct {
-		name       string
-		artifactID string
-		want       []byte
-	}{{name: "uploaded", artifactID: uploadedArtifactID, want: uploadedBytes}} {
-		req, err := env.newAPIRequest(ctx, http.MethodGet,
-			project.projectPath+"/agents/"+agentID+"/artifacts/"+download.artifactID+"/content", nil)
-		require.NoError(t, err, "new download request")
-		req.Header.Set("Authorization", "Bearer "+project.adminToken)
-		resp, err := http.DefaultClient.Do(req)
-		require.NoError(t, err, "download %s artifact", download.name)
-		content, err := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		require.NoError(t, err, "read %s artifact content", download.name)
-		require.Equal(t, http.StatusOK, resp.StatusCode, "%s body=%s", download.name, content)
-		require.Equal(t, string(download.want), string(content), "%s artifact content mismatch: got %d bytes", download.name,
-			len(content))
-		require.Equal(t, "image/png", resp.Header.Get("Content-Type"), "%s", download.name)
-	}
+	req, err := env.newAPIRequest(ctx, http.MethodGet,
+		project.projectPath+"/agents/"+agentID+"/artifacts/"+uploadedArtifactID+"/content", nil)
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer "+project.adminToken)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	content, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, "image/png", resp.Header.Get("Content-Type"))
+	require.Equal(t, uploadedBytes, content)
 }

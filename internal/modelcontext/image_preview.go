@@ -7,93 +7,101 @@ import (
 	"image/jpeg"
 
 	"github.com/bep/imagemeta"
+	"github.com/omnara-ai/omnara/internal/log/logent"
+	"github.com/omnara-ai/omnara/internal/storage/artifactstore"
+	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"golang.org/x/image/draw"
 	"golang.org/x/image/math/f64"
 	"golang.org/x/sync/semaphore"
 )
 
+// https://platform.claude.com/docs/en/build-with-claude/vision#request-limits
 const (
-	maxPreviewSourceEdge   = 65_535
-	maxBundlePreviewPixels = 200_000_000
+	maxModelImageEdge    = 2_000
+	maxModelImageBytes   = 5_000_000 / 4 * 3
+	maxPreviewSourceEdge = 65_535
+	maxModelImages       = 100
 )
 
 var previewPixels = semaphore.NewWeighted(maxDecodedImagePixels)
 
-type ImagePreviews struct {
-	gate   *semaphore.Weighted
-	pixels int
-	cache  map[previewKey]imagePreview
-}
-
-type previewKey struct {
-	artifactID string
-	edge       int
-}
-
-type imagePreview struct {
-	data []byte
-	size image.Point
-}
-
-func NewImagePreviews() *ImagePreviews {
-	return &ImagePreviews{gate: semaphore.NewWeighted(1), cache: make(map[previewKey]imagePreview)}
-}
-
-func (p *ImagePreviews) Fit(
-	ctx context.Context, media ResolvedMedia, edge, maxBytes int,
-) (ResolvedMedia, image.Point, error) {
-	cfg, format, err := image.DecodeConfig(bytes.NewReader(media.Data))
-	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
-		return ResolvedMedia{}, image.Point{}, nil
+func (b Builder) loadImage(ctx context.Context, c *mediaCandidate) error {
+	a, m := c.file, &c.media
+	if a.SizeBytes <= 0 || a.SizeBytes > toolcatalog.MaxReadableArtifactBytes {
+		c.file.Image = artifactstore.ImageUnavailable
+		return nil
 	}
-	long := max(cfg.Width, cfg.Height)
-	if long <= edge && len(media.Data) <= maxBytes {
-		media.MediaType = "image/" + format
-		return media, image.Pt(cfg.Width, cfg.Height), nil
+	data, err := b.Store.ReadModelArtifact(ctx, a)
+	if err != nil && a.Image == artifactstore.ImageJPEG && ctx.Err() == nil {
+		a.Image = ""
+		data, err = b.Store.ReadModelArtifact(ctx, a)
 	}
-	if err := p.gate.Acquire(ctx, 1); err != nil {
-		return ResolvedMedia{}, image.Point{}, err
-	}
-	defer p.gate.Release(1)
-	key := previewKey{media.ArtifactID, edge}
-	preview, found := p.cache[key]
-	if !found {
-		if long > maxPreviewSourceEdge || cfg.Width > min(maxDecodedImagePixels, maxBundlePreviewPixels-p.pixels)/cfg.Height {
-			return ResolvedMedia{}, image.Point{}, nil
-		}
-		pixels := cfg.Width * cfg.Height
-		if err := previewPixels.Acquire(ctx, int64(pixels)); err != nil {
-			return ResolvedMedia{}, image.Point{}, err
-		}
-		defer previewPixels.Release(int64(pixels))
-		p.pixels += pixels
-		preview = resize(media.Data, image.Pt(cfg.Width, cfg.Height), edge)
-		p.cache[key] = preview
-	}
-	if preview.data == nil || len(preview.data) > maxBytes {
-		return ResolvedMedia{}, image.Point{}, nil
-	}
-	media.MediaType = mediaTypeImageJPEG
-	media.Data = preview.data
-	media.SizeBytes = int64(len(preview.data))
-	return media, preview.size, nil
-}
-
-func resize(data []byte, source image.Point, edge int) imagePreview {
-	src, format, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
-		return imagePreview{}
+		return err
 	}
-	long := max(source.X, source.Y)
-	edge = min(edge, long)
-	scale := func(n int) int {
-		return max(1, (n*edge+long/2)/long)
+	if a.Image == "" {
+		kind, fitted, err := prepareImage(ctx, data)
+		if err != nil {
+			return err
+		}
+		if err := b.Store.SaveModelImage(ctx, a, kind, fitted); err != nil {
+			logent.ModelImageCacheWriteFailed(ctx, err)
+		}
+		a.Image, data = kind, fitted
 	}
-	size := image.Pt(scale(source.X), scale(source.Y))
+	if a.Image == artifactstore.ImageJPEG {
+		m.MediaType = mediaTypeImageJPEG
+	}
+	c.file.Image = a.Image
+	m.Data, m.SizeBytes = data, int64(len(data))
+	m.ExpandedPreview = m.SizeBytes > a.SizeBytes
+	return ctx.Err()
+}
+
+func prepareImage(ctx context.Context, data []byte) (artifactstore.ImageRepresentation, []byte, error) {
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || max(cfg.Width, cfg.Height) > maxPreviewSourceEdge ||
+		cfg.Width > maxDecodedImagePixels/cfg.Height {
+		return artifactstore.ImageUnavailable, nil, nil
+	}
+	fits := max(cfg.Width, cfg.Height) <= maxModelImageEdge && len(data) <= maxModelImageBytes
+	pixels := int64(cfg.Width * cfg.Height)
+	if err := previewPixels.Acquire(ctx, pixels); err != nil {
+		return "", nil, err
+	}
+	defer previewPixels.Release(pixels)
+	src, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return artifactstore.ImageUnavailable, nil, nil
+	}
+	if fits {
+		return artifactstore.ImageOriginal, data, nil
+	}
 	var orientation uint16
 	if format == "jpeg" {
 		orientation = jpegOrientation(data)
 	}
+	dst := resize(src, image.Pt(cfg.Width, cfg.Height), orientation)
+	var buf bytes.Buffer
+	for _, quality := range []int{85, 70} {
+		buf.Reset()
+		if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: quality}); err != nil {
+			return "", nil, err
+		}
+		if buf.Len() <= maxModelImageBytes {
+			return artifactstore.ImageJPEG, buf.Bytes(), nil
+		}
+	}
+	return artifactstore.ImageUnavailable, nil, nil
+}
+
+func resize(src image.Image, source image.Point, orientation uint16) *image.RGBA {
+	long := max(source.X, source.Y)
+	edge := min(maxModelImageEdge, long)
+	scale := func(n int) int {
+		return max(1, (n*edge+long/2)/long)
+	}
+	size := image.Pt(scale(source.X), scale(source.Y))
 	if orientation >= 5 && orientation <= 8 {
 		size.X, size.Y = size.Y, size.X
 	}
@@ -101,11 +109,7 @@ func resize(data []byte, source image.Point, edge int) imagePreview {
 	draw.Draw(dst, dst.Bounds(), image.White, image.Point{}, draw.Src)
 	rect := image.Rectangle{Max: source}
 	draw.BiLinear.Transform(dst, orientedScale(orientation, source, size), src, rect, draw.Over, nil)
-	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 85}); err != nil {
-		return imagePreview{}
-	}
-	return imagePreview{data: buf.Bytes(), size: size}
+	return dst
 }
 
 func jpegOrientation(data []byte) uint16 {

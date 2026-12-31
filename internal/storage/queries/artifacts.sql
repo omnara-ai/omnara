@@ -35,14 +35,25 @@ FROM artifacts artifact
 JOIN agents agent ON agent.id = artifact.agent_id
 WHERE agent.project_id = sqlc.arg(project_id) AND artifact.agent_id = sqlc.arg(agent_id) AND artifact.idempotency_key = sqlc.arg(idempotency_key)::text;
 
--- name: ListArtifactsByIDs :many
-SELECT artifact.id, agent.project_id, artifact.agent_id, artifact.content_type,
+-- name: ListModelArtifacts :many
+SELECT artifact.id, artifact.agent_id, artifact.content_type,
        coalesce(artifact.filename, '') AS filename, coalesce(artifact.digest, '') AS digest,
-       artifact.size_bytes, coalesce(artifact.idempotency_key, '') AS idempotency_key,
-       artifact.created_at
+       coalesce(artifact.size_bytes, 0)::bigint AS size_bytes,
+       coalesce(img.representation, '') AS representation,
+       coalesce(img.preview_bytes, 0)::bigint AS preview_bytes
 FROM artifacts artifact
 JOIN agents agent ON agent.id = artifact.agent_id
-WHERE agent.project_id = sqlc.arg(project_id) AND artifact.agent_id = sqlc.arg(agent_id) AND artifact.id = ANY(sqlc.arg(ids)::uuid[]);
+LEFT JOIN artifact_model_images img ON img.artifact_id = artifact.id AND img.version = sqlc.arg(version)
+WHERE agent.project_id = sqlc.arg(project_id) AND artifact.agent_id = sqlc.arg(agent_id)
+  AND artifact.id = ANY(sqlc.arg(ids)::uuid[]);
+
+-- name: SaveModelImage :exec
+INSERT INTO artifact_model_images (artifact_id, version, representation, preview_bytes)
+SELECT id, sqlc.arg(version), sqlc.arg(representation), sqlc.narg(preview_bytes)
+FROM artifacts
+WHERE id = sqlc.arg(artifact_id) AND agent_id = sqlc.arg(agent_id)
+ON CONFLICT (artifact_id, version) DO UPDATE
+SET representation = excluded.representation, preview_bytes = excluded.preview_bytes;
 
 -- name: ListAgentArtifacts :many
 (SELECT a.id, a.filename, a.digest, a.size_bytes, a.content_type, a.created_at

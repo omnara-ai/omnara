@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/omnara-ai/omnara/internal/modelcontext"
 	_ "golang.org/x/image/webp"
 )
 
@@ -248,12 +249,23 @@ func isGPT5TileModel(name string) bool {
 		strings.HasPrefix(name, "gpt-5.1-20") || name == "gpt-5.1-chat-latest"
 }
 
-func imageDimensions(data []byte) image.Point {
-	config, _, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil {
-		return image.Point{}
+func (m ImageModels) SetImageMetadata(media []modelcontext.RenderedMedia) {
+	for i := range media {
+		part := &media[i]
+		if part.Media.Kind != modelcontext.AttachmentKindImage {
+			continue
+		}
+		cfg, format, err := image.DecodeConfig(bytes.NewReader(part.Media.Data))
+		if err == nil {
+			part.Media.MediaType = "image/" + format
+		}
+		if m.anthropicMessages {
+			part.TokenEstimate = anthropicImageTokenEstimateForDimensions(m.slugs[0], cfg.Width, cfg.Height)
+		} else {
+			part.TokenEstimate = imageTokensForModels(m.slugs, image.Pt(cfg.Width, cfg.Height))
+			part.MultiModelEstimate = m.multiModel
+		}
 	}
-	return image.Pt(config.Width, config.Height)
 }
 
 func normalizedProviderModelName(slug string) string {

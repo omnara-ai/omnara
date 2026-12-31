@@ -694,7 +694,7 @@ func TestGetArtifactBlobMissingContentFails(t *testing.T) {
 	require.Equal(t, artifactObjectKey(record.AgentID, record.ID), warning["blob.key"])
 }
 
-func TestListAgentArtifactsByIDsScopesToAgent(t *testing.T) {
+func TestListModelArtifactsScopesToAgent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := openIntegrationDB(t, ctx)
@@ -718,7 +718,7 @@ func TestListAgentArtifactsByIDsScopesToAgent(t *testing.T) {
 	})
 	require.NoError(t, err, "create other artifact")
 
-	records, err := store.Artifacts().ListAgentArtifactsByIDs(ctx, testProjectID, agentID, []uuid.UUID{mine.ID, other.ID})
+	records, err := store.Artifacts().ListModelArtifacts(ctx, testProjectID, agentID, []uuid.UUID{mine.ID, other.ID})
 	require.NoError(t, err, "list artifacts")
 	require.Len(t, records, 1, "expected only the agent's artifact")
 	require.Equal(t, mine.ID, records[0].ID, "expected only the agent's artifact")

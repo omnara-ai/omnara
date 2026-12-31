@@ -1,9 +1,13 @@
 package modelcontext
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -344,7 +348,7 @@ type fakeContextStore struct {
 	hasConfig                     bool
 	noConfig                      bool
 	mcpConnections                map[string]executionstore.MCPConnectionRecord
-	artifacts                     []artifactstore.ArtifactRecord
+	artifacts                     []artifactstore.ModelArtifact
 	artifactContent               map[string][]byte
 	artifactBlobReads             []uuid.UUID
 	skills                        map[string]skillstore.SkillRecord
@@ -365,43 +369,37 @@ func (s *fakeContextStore) GetSkillForDispatch(
 	return skillstore.SkillRecord{}, storeerr.ErrNotFound
 }
 
-func (s *fakeContextStore) ListAgentArtifactsByIDs(
-	ctx context.Context,
-	projectID, agentID uuid.UUID,
-	ids []uuid.UUID,
-) ([]artifactstore.ArtifactRecord, error) {
-	_ = ctx
-	_ = projectID
-	requested := make(map[uuid.UUID]bool, len(ids))
-	for _, id := range ids {
-		requested[id] = true
-	}
-	var out []artifactstore.ArtifactRecord
+func (s *fakeContextStore) ListModelArtifacts(
+	_ context.Context, _, _ uuid.UUID, ids []uuid.UUID,
+) ([]artifactstore.ModelArtifact, error) {
+	var out []artifactstore.ModelArtifact
 	for _, record := range s.artifacts {
-		if record.AgentID == agentID && requested[record.ID] {
+		if slices.Contains(ids, record.ID) {
 			out = append(out, record)
 		}
 	}
 	return out, nil
 }
 
-func (s *fakeContextStore) GetArtifactBlob(
-	ctx context.Context,
-	projectID, agentID, id uuid.UUID,
-) ([]byte, artifactstore.ArtifactRecord, error) {
-	_ = ctx
-	_ = projectID
-	s.artifactBlobReads = append(s.artifactBlobReads, id)
-	for _, record := range s.artifacts {
-		if record.AgentID == agentID && record.ID == id {
-			content := s.artifactContent[id.String()]
-			if content == nil {
-				content = []byte("fake artifact content")
-			}
-			return content, record, nil
-		}
+func (s *fakeContextStore) ReadModelArtifact(_ context.Context, file artifactstore.ModelArtifact) ([]byte, error) {
+	s.artifactBlobReads = append(s.artifactBlobReads, file.ID)
+	if data := s.artifactContent[file.ID.String()]; data != nil {
+		return data, nil
 	}
-	return nil, artifactstore.ArtifactRecord{}, storeerr.ErrNotFound
+	if file.ContentType == "image/png" {
+		var data bytes.Buffer
+		if err := png.Encode(&data, image.NewGray(image.Rect(0, 0, 2, 2))); err != nil {
+			return nil, err
+		}
+		return append(data.Bytes(), make([]byte, int(file.SizeBytes)-data.Len())...), nil
+	}
+	return []byte("fake artifact content"), nil
+}
+
+func (*fakeContextStore) SaveModelImage(
+	context.Context, artifactstore.ModelArtifact, artifactstore.ImageRepresentation, []byte,
+) error {
+	return nil
 }
 
 func (s *fakeContextStore) IsOutputLimitBoundary(_ context.Context, _, _ uuid.UUID, sequence int64) (bool, error) {

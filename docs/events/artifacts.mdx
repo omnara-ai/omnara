@@ -12,6 +12,10 @@ The event log stays lightweight because it never embeds file bytes. When inline 
 
 In the dashboard, artifacts appear as downloadable cards or attachment chips on the conversation timeline; rendering your own timeline means resolving each `media_ref` with the two endpoints on this page.
 
+Omnara keeps the original image for downloads. For model requests, it reuses a preview when an image exceeds 2,000 pixels on either side or 3,750,000 bytes. The preview is a JPEG that preserves the aspect ratio. If Omnara can’t prepare the image safely, the model receives the artifact ID and a reason instead.
+
+Omnara gives current attachments priority over earlier ones, then includes the newest history that fits. Omnara considers up to 100 images and budgets 24 MiB of media per request using the preview sizes. If a preview grows during conversion, Omnara can replace it with a reference to keep other current attachments. If the current attachments still exceed the limits, the request fails. Providers can impose smaller limits.
+
 Model context identifies conversation attachments by their public `artifact_id`, allowing an agent with [`storage_download`](/tools/built-in#storage_download) to copy one to an attached machine using `path: "/artifacts/<artifact_id>"` and a machine `destination`.
 
 ## Artifacts uploaded by an agent

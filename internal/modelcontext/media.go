@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 
 	"github.com/google/uuid"
@@ -19,18 +20,26 @@ import (
 // MaxResolvedMediaBytes is Omnara's per-model-request cap for decoded media.
 const MaxResolvedMediaBytes int64 = 24 * 1024 * 1024
 
-var ErrOpeningMediaBudgetExceeded = errors.New("opening media exceeds the resolved-media byte budget")
+var ErrOpeningMediaBudgetExceeded = errors.New("opening media exceeds the model request limits")
 
 type ResolvedMedia struct {
-	ArtifactID string `json:"artifact_id"`
-	Kind       string `json:"kind"`
-	MediaType  string `json:"media_type"`
-	Filename   string `json:"filename,omitempty"`
-	SizeBytes  int64  `json:"size_bytes"`
-	Data       []byte `json:"-"`
+	ArtifactID      string `json:"artifact_id"`
+	Kind            string `json:"kind"`
+	MediaType       string `json:"media_type"`
+	Filename        string `json:"filename,omitempty"`
+	SizeBytes       int64  `json:"size_bytes"`
+	ExpandedPreview bool   `json:"-"`
+	Data            []byte `json:"-"`
 }
 
-// Opening media is mandatory; historical media is selected newest-first.
+const mediaBudgetReason = "it exceeds the remaining media budget"
+
+type mediaCandidate struct {
+	file  artifactstore.ModelArtifact
+	media ResolvedMedia
+	uses  int
+}
+
 func (b Builder) resolveMedia(
 	ctx context.Context, bundle *Bundle, projector MediaProjector, textBudgetTokens int,
 ) error {
@@ -38,157 +47,180 @@ func (b Builder) resolveMedia(
 	if len(occurrences) == 0 {
 		return nil
 	}
-	ids := uniqueMediaArtifactIDs(occurrences)
-	records, err := b.Store.ListAgentArtifactsByIDs(ctx, bundle.ProjectID, bundle.AgentID, ids)
+	records, err := b.Store.ListModelArtifacts(ctx, bundle.ProjectID, bundle.AgentID, uniqueMediaArtifactIDs(occurrences))
 	if err != nil {
 		return err
 	}
-	byID := make(map[uuid.UUID]artifactstore.ArtifactRecord, len(records))
-	for _, record := range records {
-		if !IsAttachmentMedia(record.ContentType) {
+	candidates := make(map[uuid.UUID]*mediaCandidate, len(records))
+	bundle.ResolvedMedia = make(map[string]ResolvedMedia, len(records))
+	for _, file := range records {
+		kind, ok := AttachmentKindForMediaType(file.ContentType)
+		if !ok {
 			continue
 		}
-		byID[record.ID] = record
-	}
-	metadata := make(map[string]ResolvedMedia, len(byID))
-	for _, record := range byID {
-		kind, _ := AttachmentKindForMediaType(record.ContentType)
-		size := int64(0)
-		if record.SizeBytes != nil {
-			size = *record.SizeBytes
+		m := ResolvedMedia{
+			ArtifactID: file.ID.String(), Kind: kind, MediaType: file.ContentType,
+			Filename: file.Filename, SizeBytes: file.SizeBytes,
 		}
-		metadata[record.ID.String()] = ResolvedMedia{
-			ArtifactID: record.ID.String(),
-			Kind:       kind,
-			MediaType:  record.ContentType,
-			Filename:   record.Filename,
-			SizeBytes:  size,
+		if file.Image == artifactstore.ImageJPEG {
+			m.MediaType, m.SizeBytes = mediaTypeImageJPEG, file.PreviewBytes
 		}
+		candidates[file.ID] = &mediaCandidate{file: file, media: m}
+		bundle.ResolvedMedia[m.ArtifactID] = m
 	}
-	bundle.ResolvedMedia = metadata
 	if err := referenceLargeTextAttachments(bundle, textBudgetTokens); err != nil {
 		return err
 	}
 	occurrences = collectMediaOccurrences(bundle)
-	projectedByOccurrence := make(map[MediaOccurrenceRef]RenderedMedia, len(occurrences))
-	if projector == nil {
-		for _, occurrence := range occurrences {
-			media, ok := metadata[occurrence.artifactID.String()]
-			if !ok {
-				continue
+	ordered, err := prioritizeMedia(*bundle, projector, occurrences, candidates)
+	if err != nil {
+		return err
+	}
+	if err := b.selectMedia(ctx, ordered, candidates); err != nil {
+		return err
+	}
+
+	resolved := make(map[string]ResolvedMedia)
+	for _, o := range occurrences {
+		c := candidates[o.artifactID]
+		if c == nil {
+			continue
+		}
+		m := c.media
+		if !o.selected {
+			text := mediaRefText(m.ArtifactID, m.Filename, o.reason)
+			if err := replaceMediaOccurrenceWithText(bundle, o.ref(), text); err != nil {
+				return fmt.Errorf("replace omitted media occurrence: %w", err)
 			}
-			projectedByOccurrence[occurrence.ref()] = RenderedMedia{
-				Occurrence:     occurrence.ref(),
-				Media:          media,
-				Representation: MediaRepresentationInline,
+			continue
+		}
+		if _, ok := resolved[m.ArtifactID]; ok {
+			continue
+		}
+		if m.Kind != AttachmentKindImage {
+			m.Data, err = b.Store.ReadModelArtifact(ctx, c.file)
+			if err != nil {
+				return fmt.Errorf("load media artifact %s: %w", m.ArtifactID, err)
 			}
 		}
-	} else {
-		for _, rendered := range projector.ProjectRenderedMedia(*bundle) {
-			if !rendered.Occurrence.valid(*bundle) {
-				continue
-			}
-			projectedByOccurrence[rendered.Occurrence] = rendered
+		resolved[m.ArtifactID] = m
+	}
+	bundle.ResolvedMedia = resolved
+	return nil
+}
+
+func prioritizeMedia(
+	bundle Bundle, projector MediaProjector, occurrences []mediaOccurrence, candidates map[uuid.UUID]*mediaCandidate,
+) ([]*mediaOccurrence, error) {
+	projected := make(map[MediaOccurrenceRef]RenderedMedia, len(occurrences))
+	if projector != nil {
+		for _, item := range projector.ProjectRenderedMedia(bundle) {
+			projected[item.Occurrence] = item
 		}
 	}
 
-	resolved := make(map[string]ResolvedMedia, len(byID))
-	selectedRecords := make(map[uuid.UUID]artifactstore.ArtifactRecord, len(byID))
-	selectedIDs := make([]uuid.UUID, 0, len(byID))
-	loadData := make(map[uuid.UUID]bool, len(byID))
-	var totalBytes int64
-	var omittedCount int
-	var omittedBytes int64
-	selectOccurrence := func(index int) error {
-		occurrence := &occurrences[index]
-		record, ok := byID[occurrence.artifactID]
-		if !ok {
-			return nil
-		}
-		projection, rendered := projectedByOccurrence[occurrence.ref()]
-		if !rendered || projection.Media.ArtifactID != record.ID.String() {
-			return nil
-		}
-		switch projection.Representation {
-		case MediaRepresentationInline, MediaRepresentationInlineText:
-		default:
-			return nil
-		}
-		size := int64(0)
-		if record.SizeBytes != nil {
-			size = *record.SizeBytes
-		}
-		if totalBytes+size > MaxResolvedMediaBytes {
-			if occurrence.opening {
-				return fmt.Errorf(
-					"%w: current opening media requires more than %d bytes",
-					ErrOpeningMediaBudgetExceeded,
-					MaxResolvedMediaBytes,
-				)
-			}
-			omittedCount++
-			omittedBytes += size
-			return nil
-		}
-		occurrence.selected = true
-		totalBytes += size
-		if _, selected := selectedRecords[record.ID]; !selected {
-			selectedRecords[record.ID] = record
-			selectedIDs = append(selectedIDs, record.ID)
-		}
-		loadData[record.ID] = true
-		return nil
-	}
-	for index := range occurrences {
-		if !occurrences[index].opening {
+	var opening, history []*mediaOccurrence
+	var openingImages int
+	for i := range occurrences {
+		o := &occurrences[i]
+		c := candidates[o.artifactID]
+		if c == nil {
 			continue
 		}
-		if err := selectOccurrence(index); err != nil {
-			return err
-		}
-	}
-	for index := len(occurrences) - 1; index >= 0; index-- {
-		if occurrences[index].opening {
-			continue
-		}
-		if err := selectOccurrence(index); err != nil {
-			return err
-		}
-	}
-	if err := rewriteOmittedMediaOccurrences(bundle, occurrences, byID); err != nil {
-		return err
-	}
-	for _, id := range selectedIDs {
-		record := selectedRecords[id]
-		var content []byte
-		if loadData[id] {
-			var err error
-			content, _, err = b.Store.GetArtifactBlob(ctx, bundle.ProjectID, record.AgentID, record.ID)
-			if err != nil {
-				return fmt.Errorf("load media artifact %s content: %w", record.ID, err)
+		if projector != nil {
+			item, ok := projected[o.ref()]
+			if !ok || item.Media.ArtifactID != c.media.ArtifactID {
+				continue
+			}
+			switch item.Representation {
+			case MediaRepresentationUnsupported:
+				o.selected = true
+				continue
+			case MediaRepresentationInline, MediaRepresentationInlineText:
+			default:
+				continue
 			}
 		}
-		kind, _ := AttachmentKindForMediaType(record.ContentType)
-		size := int64(0)
-		if record.SizeBytes != nil {
-			size = *record.SizeBytes
-		}
-		resolved[record.ID.String()] = ResolvedMedia{
-			ArtifactID: record.ID.String(),
-			Kind:       kind,
-			MediaType:  record.ContentType,
-			Filename:   record.Filename,
-			SizeBytes:  size,
-			Data:       content,
+		c.uses++
+		if o.opening {
+			if c.media.Kind == AttachmentKindImage {
+				openingImages++
+				if openingImages > maxModelImages {
+					return nil, fmt.Errorf("%w: more than %d images", ErrOpeningMediaBudgetExceeded, maxModelImages)
+				}
+			}
+			opening = append(opening, o)
+		} else {
+			history = append(history, o)
 		}
 	}
-	if len(resolved) > 0 {
-		bundle.ResolvedMedia = resolved
-		bundle.ImagePreviews = NewImagePreviews()
-	} else {
-		bundle.ResolvedMedia = nil
+	slices.Reverse(history)
+	return append(opening, history...), nil
+}
+
+func (b Builder) selectMedia(
+	ctx context.Context, ordered []*mediaOccurrence, candidates map[uuid.UUID]*mediaCandidate,
+) error {
+	remaining := MaxResolvedMediaBytes
+	var expanded []*mediaOccurrence
+	var images, unavailable, overBudget int
+	for _, o := range ordered {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		c := candidates[o.artifactID]
+		m := &c.media
+		if m.Kind == AttachmentKindImage {
+			images++
+			if images > maxModelImages || (!o.opening && remaining == 0) {
+				o.reason = mediaBudgetReason
+				overBudget++
+				continue
+			}
+			if m.Data == nil && c.file.Image != artifactstore.ImageUnavailable &&
+				(o.opening || c.file.Image == "" || m.SizeBytes <= remaining) {
+				if err := b.loadImage(ctx, c); err != nil {
+					return fmt.Errorf("load image %s: %w", m.ArtifactID, err)
+				}
+				if !o.opening && m.SizeBytes > remaining {
+					m.Data = nil
+				}
+			}
+			if c.file.Image == artifactstore.ImageUnavailable {
+				o.reason = "a safe image preview could not be generated within the model's limits"
+				unavailable++
+				continue
+			}
+			if o.opening && m.ExpandedPreview {
+				expanded = append(expanded, o)
+			}
+		}
+		if !o.opening && m.SizeBytes > remaining {
+			o.reason = mediaBudgetReason
+			overBudget++
+			continue
+		}
+		o.selected = true
+		remaining -= m.SizeBytes
+		for remaining < 0 && len(expanded) > 0 {
+			drop := expanded[0]
+			expanded = expanded[1:]
+			drop.selected = false
+			drop.reason = "the preview would displace another current attachment"
+			dropped := candidates[drop.artifactID]
+			remaining += dropped.media.SizeBytes
+			dropped.uses--
+			if dropped.uses == 0 {
+				dropped.media.Data = nil
+			}
+			overBudget++
+		}
+		if remaining < 0 {
+			return fmt.Errorf("%w: more than %d bytes", ErrOpeningMediaBudgetExceeded, MaxResolvedMediaBytes)
+		}
 	}
-	logent.ModelContextMediaOmitted(ctx, omittedCount, omittedBytes, MaxResolvedMediaBytes)
+
+	logent.ModelPreviewOmissions(ctx, unavailable, overBudget)
 	return nil
 }
 
@@ -247,6 +279,7 @@ type mediaOccurrence struct {
 	artifactID uuid.UUID
 	opening    bool
 	selected   bool
+	reason     string
 }
 
 func (o mediaOccurrence) ref() MediaOccurrenceRef {
@@ -389,25 +422,6 @@ func uniqueMediaArtifactIDs(occurrences []mediaOccurrence) []uuid.UUID {
 	return ids
 }
 
-func rewriteOmittedMediaOccurrences(
-	bundle *Bundle,
-	occurrences []mediaOccurrence,
-	records map[uuid.UUID]artifactstore.ArtifactRecord,
-) error {
-	for _, occurrence := range occurrences {
-		if occurrence.selected {
-			continue
-		}
-		if _, resolvable := records[occurrence.artifactID]; !resolvable {
-			continue
-		}
-		if err := replaceMediaOccurrenceWithText(bundle, occurrence.ref(), ""); err != nil {
-			return fmt.Errorf("replace omitted media occurrence: %w", err)
-		}
-	}
-	return nil
-}
-
 func MediaRefText(part map[string]json.RawMessage) string {
 	var artifactID string
 	if json.Unmarshal(part["artifact_id"], &artifactID) != nil || artifactID == "" {
@@ -477,18 +491,9 @@ func ResolvedMediaOccurrences(bundle Bundle) []ResolvedMediaOccurrence {
 	return out
 }
 
-func (b *Bundle) IsExpandedPreview(part RenderedMedia) bool {
-	original, ok := b.ResolvedMedia[part.Media.ArtifactID]
-	return ok && part.Media.Kind == AttachmentKindImage && len(part.Media.Data) > len(original.Data)
-}
-
-func (m RenderedMedia) omissionText() string {
-	return mediaRefText(m.Media.ArtifactID, m.Media.Filename, m.OmissionReason)
-}
-
 func (b *Bundle) OmitForBodyLimit(part RenderedMedia) error {
-	part.OmissionReason = "it exceeds the provider request size limit"
-	return replaceMediaOccurrenceWithText(b, part.Occurrence, part.omissionText())
+	text := mediaRefText(part.Media.ArtifactID, part.Media.Filename, "it exceeds the provider request size limit")
+	return replaceMediaOccurrenceWithText(b, part.Occurrence, text)
 }
 
 func replaceMediaOccurrenceWithText(bundle *Bundle, ref MediaOccurrenceRef, text string) error {
@@ -513,15 +518,6 @@ func replaceMediaOccurrenceWithText(bundle *Bundle, ref MediaOccurrenceRef, text
 	var partType string
 	if err := json.Unmarshal(parts[ref.partIndex]["type"], &partType); err != nil || partType != "media_ref" {
 		return fmt.Errorf("content part %d is not a media_ref", ref.partIndex)
-	}
-	if text == "" {
-		text = MediaRefText(parts[ref.partIndex])
-		var artifactID string
-		if json.Unmarshal(parts[ref.partIndex]["artifact_id"], &artifactID) == nil {
-			if media, ok := bundle.ResolvedMedia[artifactID]; ok && media.Filename != "" {
-				text = mediaRefText(artifactID, media.Filename, "")
-			}
-		}
 	}
 	textJSON, err := json.Marshal(text)
 	if err != nil {

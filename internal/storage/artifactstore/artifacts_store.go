@@ -330,31 +330,6 @@ func (s *Store) ListFiles(
 	return entries, nil
 }
 
-func (s *Store) ListAgentArtifactsByIDs(
-	ctx context.Context,
-	projectID, agentID uuid.UUID,
-	ids []uuid.UUID,
-) ([]ArtifactRecord, error) {
-	if projectID == uuid.Nil || agentID == uuid.Nil {
-		return nil, errors.New("project id and agent id are required")
-	}
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	rows, err := s.q.ListArtifactsByIDs(
-		ctx,
-		dbsqlc.ListArtifactsByIDsParams{ProjectID: projectID, AgentID: agentID, Ids: ids},
-	)
-	if err != nil {
-		return nil, fmt.Errorf("list artifacts: %w", err)
-	}
-	records := make([]ArtifactRecord, 0, len(rows))
-	for _, row := range rows {
-		records = append(records, artifactRecordFromListSQLC(row))
-	}
-	return records, nil
-}
-
 func insertArtifactTx(
 	ctx context.Context,
 	tx dbsqlc.DBTX,

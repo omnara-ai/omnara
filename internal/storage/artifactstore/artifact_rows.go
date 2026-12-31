@@ -49,20 +49,6 @@ func artifactRecordFromIdempotencySQLC(row dbsqlc.GetArtifactByIdempotencyKeyRow
 	)
 }
 
-func artifactRecordFromListSQLC(row dbsqlc.ListArtifactsByIDsRow) ArtifactRecord {
-	return artifactRecordFromSQLC(
-		row.ID,
-		row.ProjectID,
-		row.AgentID,
-		row.ContentType,
-		row.Filename,
-		row.Digest,
-		row.SizeBytes,
-		row.IdempotencyKey,
-		row.CreatedAt,
-	)
-}
-
 func artifactRecordFromSQLC(
 	id uuid.UUID,
 	projectID uuid.UUID,
