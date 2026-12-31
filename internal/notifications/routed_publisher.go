@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -33,10 +34,13 @@ type RoutedPublisher struct {
 	closing    bool
 	shutdownBy time.Time
 
-	queue     chan PostCommitIntent
-	cancelRun context.CancelFunc
-	closed    chan struct{}
-	close     sync.Once
+	queue chan PostCommitIntent
+	// Event-webhook wakeups are identical, so at most one waits in queue at a
+	// time and a burst of them cannot crowd out intents that are never retried.
+	eventWebhookQueued atomic.Bool
+	cancelRun          context.CancelFunc
+	closed             chan struct{}
+	close              sync.Once
 }
 
 type RoutedPublisherPorts struct {
@@ -117,13 +121,30 @@ func (p *RoutedPublisher) PublishPostCommit(ctx context.Context, intent PostComm
 	default:
 		return
 	}
+	_, eventWebhook := intent.(EventWebhookDeliveriesCommitted)
+	if eventWebhook && !p.eventWebhookQueued.CompareAndSwap(false, true) {
+		p.record(intent, "skipped", "already_queued")
+		return
+	}
 	select {
 	case p.queue <- intent:
 		p.record(intent, "queued", "none")
+		return
 	case <-ctx.Done():
 		p.record(intent, "dropped", "context_canceled")
 	default:
 		p.record(intent, "dropped", "queue_full")
+	}
+	if eventWebhook {
+		p.eventWebhookQueued.Store(false)
+	}
+}
+
+// dequeued must run before intent is published, so that a commit landing
+// during the publish queues its own wakeup.
+func (p *RoutedPublisher) dequeued(intent PostCommitIntent) {
+	if _, ok := intent.(EventWebhookDeliveriesCommitted); ok {
+		p.eventWebhookQueued.Store(false)
 	}
 }
 
@@ -194,6 +215,7 @@ func (p *RoutedPublisher) drainOnClose(ctx context.Context, deadline time.Time) 
 		case <-shutdown.Done():
 			return
 		case intent := <-p.queue:
+			p.dequeued(intent)
 			p.publishWithTimeout(shutdown, intent, publisherCloseDrainTimeout)
 		default:
 			return
@@ -214,6 +236,7 @@ func (p *RoutedPublisher) publishCoalesced(ctx context.Context, first PostCommit
 	eventWebhooks := false
 
 	accumulate := func(intent PostCommitIntent) {
+		p.dequeued(intent)
 		switch v := intent.(type) {
 		case DaemonWorkCommitted:
 			workByMachine[v.MachineID] = struct{}{}

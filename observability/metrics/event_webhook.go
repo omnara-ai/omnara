@@ -37,7 +37,7 @@ func NewEventWebhookRecorder(set *Set) *EventWebhookRecorder {
 			Namespace: set.Namespace(), Subsystem: "event_webhook", Name: "queue_wait_seconds",
 			Help: "Time from when a delivery became due until PostgreSQL claimed it, before payload reads and the " +
 				"HTTP request; retries are measured from their scheduled time or expired claim time.",
-			Buckets: []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 5, 10, 30, 60},
+			Buckets: []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 5, 10, 30, 60, 120, 300, 600},
 		}, []string{"attempt"}),
 	}
 	for _, outcome := range []string{

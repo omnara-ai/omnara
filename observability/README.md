@@ -46,7 +46,9 @@ since the scheduled attempt time. IDs remain in logs, never metric labels.
 PostgreSQL remains the webhook queue. After a transaction that inserted
 deliveries commits, the routed publisher sends one Redis wakeup
 (`omnara_notifications_total{intent="event_webhook"}`), and every worker's
-sender claims at once if it has a free slot. Senders still poll once a second,
+sender claims at once if it has a free slot. At most one wakeup waits in a
+process's publisher queue; commits it already covers record
+`result="skipped",reason="already_queued"`. Senders still poll once a second,
 which finds scheduled retries, expired claims, organization-throttled work, and
 deliveries whose wakeup was dropped or published while Redis was unavailable.
 

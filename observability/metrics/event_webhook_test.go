@@ -88,14 +88,17 @@ func TestEventWebhookQueueWaitMetrics(t *testing.T) {
 	m.RecordQueueWait(300*time.Millisecond, 1)
 	m.RecordQueueWait(-time.Minute, 1)
 	m.RecordQueueWait(20*time.Second, 3)
+	m.RecordQueueWait(8*time.Minute, 3)
 	body = scrapeMetrics(t, set)
 	requireSample(t, body, `omnara_event_webhook_queue_wait_seconds_count{attempt="first"} 2`)
 	requireSample(t, body, `omnara_event_webhook_queue_wait_seconds_bucket{attempt="first",le="0.005"} 1`)
 	requireSample(t, body, `omnara_event_webhook_queue_wait_seconds_bucket{attempt="first",le="0.25"} 1`)
 	requireSample(t, body, `omnara_event_webhook_queue_wait_seconds_bucket{attempt="first",le="0.5"} 2`)
-	requireSample(t, body, `omnara_event_webhook_queue_wait_seconds_count{attempt="retry"} 1`)
+	requireSample(t, body, `omnara_event_webhook_queue_wait_seconds_count{attempt="retry"} 2`)
 	requireSample(t, body, `omnara_event_webhook_queue_wait_seconds_bucket{attempt="retry",le="10"} 0`)
 	requireSample(t, body, `omnara_event_webhook_queue_wait_seconds_bucket{attempt="retry",le="30"} 1`)
+	requireSample(t, body, `omnara_event_webhook_queue_wait_seconds_bucket{attempt="retry",le="300"} 1`)
+	requireSample(t, body, `omnara_event_webhook_queue_wait_seconds_bucket{attempt="retry",le="600"} 2`)
 }
 
 func TestOtelExportMetrics(t *testing.T) {

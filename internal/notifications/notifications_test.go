@@ -595,6 +595,75 @@ func TestRoutedPublisherQueuesEventWebhookWakeups(t *testing.T) {
 	}, recorder.snapshot())
 }
 
+func TestRoutedPublisherKeepsOneEventWebhookWakeupQueued(t *testing.T) {
+	bus := &fakeBus{}
+	recorder := &recordingRecorder{}
+	publisher := &RoutedPublisher{
+		eventWebhookWakeupPublisher: bus,
+		recorder:                    recorder,
+		queue:                       make(chan PostCommitIntent, 2),
+	}
+	termination := DaemonProcessTerminationCommitted{MachineID: uuid.New(), ProcessIDs: []uuid.UUID{uuid.New()}}
+
+	for range 3 {
+		publisher.PublishPostCommit(t.Context(), EventWebhookDeliveriesCommitted{})
+	}
+	publisher.PublishPostCommit(t.Context(), termination)
+
+	require.Equal(t, []recordingEntry{
+		{Intent: "event_webhook", Result: "queued", Reason: "none"},
+		{Intent: "event_webhook", Result: "skipped", Reason: "already_queued"},
+		{Intent: "event_webhook", Result: "skipped", Reason: "already_queued"},
+		{Intent: "daemon_process_terminate", Result: "queued", Reason: "none"},
+	}, recorder.snapshot())
+	require.Equal(t, EventWebhookDeliveriesCommitted{}, <-publisher.queue)
+	require.Equal(t, termination, <-publisher.queue)
+}
+
+type hookedEventWebhookWakeupPublisher func()
+
+func (p hookedEventWebhookWakeupPublisher) PublishEventWebhookWakeup(context.Context) error {
+	p()
+	return nil
+}
+
+func TestRoutedPublisherRequeuesEventWebhookWakeupDuringPublish(t *testing.T) {
+	for name, publishNext := range map[string]func(*RoutedPublisher){
+		"running": func(p *RoutedPublisher) { p.publishCoalesced(context.Background(), <-p.queue) },
+		"closing": func(p *RoutedPublisher) { p.drainOnClose(context.Background(), time.Now().Add(time.Minute)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			publishes := 0
+			publisher := &RoutedPublisher{queue: make(chan PostCommitIntent, 2)}
+			publisher.eventWebhookWakeupPublisher = hookedEventWebhookWakeupPublisher(func() {
+				publishes++
+				if publishes == 1 {
+					publisher.PublishPostCommit(context.Background(), EventWebhookDeliveriesCommitted{})
+					require.Len(t, publisher.queue, 1, "a commit during a publish needs its own wakeup")
+				}
+			})
+			publisher.PublishPostCommit(t.Context(), EventWebhookDeliveriesCommitted{})
+
+			publishNext(publisher)
+			if len(publisher.queue) > 0 {
+				publishNext(publisher)
+			}
+			require.Equal(t, 2, publishes)
+		})
+	}
+}
+
+func TestRoutedPublisherQueuesEventWebhookWakeupAfterDrop(t *testing.T) {
+	publisher := &RoutedPublisher{queue: make(chan PostCommitIntent, 1)}
+	publisher.queue <- AgentEventCommitted{AgentID: uuid.New()}
+	publisher.PublishPostCommit(t.Context(), EventWebhookDeliveriesCommitted{})
+	<-publisher.queue
+
+	publisher.PublishPostCommit(t.Context(), EventWebhookDeliveriesCommitted{})
+
+	require.Len(t, publisher.queue, 1, "a dropped wakeup must not suppress later ones")
+}
+
 func TestRoutedPublisherRecordsEventWebhookPublishFailure(t *testing.T) {
 	bus := &fakeBus{eventWebhookErr: errors.New("redis down")}
 	recorder := &recordingRecorder{}
