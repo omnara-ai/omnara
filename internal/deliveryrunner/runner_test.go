@@ -165,3 +165,230 @@ func TestRunWaitsForInFlightDeliveriesOnShutdown(t *testing.T) {
 		require.True(t, finished.Load())
 	})
 }
+
+func runWith(t *testing.T, config Config[int]) (stop func()) {
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		Run(ctx, config)
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
+func TestRunClaimsAtOnceWhenWokenWhileIdle(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pending := make(chan int, 1)
+		var claims, delivered atomic.Int64
+		wakeup, notify := NewWakeup()
+		stop := runWith(t, Config[int]{
+			MaxInFlight: 1, IdleInterval: time.Second, Claim: queue(pending, &claims), Wakeup: wakeup,
+			Deliver: func(context.Context, int) { delivered.Add(1) },
+		})
+		synctest.Wait()
+		require.EqualValues(t, 1, claims.Load())
+
+		start := time.Now()
+		pending <- 7
+		notify()
+		synctest.Wait()
+		require.Zero(t, time.Since(start))
+		require.EqualValues(t, 1, delivered.Load())
+		require.EqualValues(t, 3, claims.Load())
+		stop()
+	})
+}
+
+func TestRunCoalescesWakeups(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var claims atomic.Int64
+		releaseFirst := make(chan struct{})
+		wakeup, notify := NewWakeup()
+		stop := runWith(t, Config[int]{
+			MaxInFlight: 4, IdleInterval: time.Second, Wakeup: wakeup,
+			Claim: func(context.Context) (int, error) {
+				if claims.Add(1) == 1 {
+					<-releaseFirst
+				}
+				return 0, storeerr.ErrNotFound
+			},
+			Deliver: func(context.Context, int) {},
+		})
+		synctest.Wait()
+		require.EqualValues(t, 1, claims.Load())
+
+		for range 10 {
+			notify()
+		}
+		close(releaseFirst)
+		synctest.Wait()
+		require.EqualValues(t, 2, claims.Load(), "a burst of wakeups costs one follow-up claim")
+		require.Empty(t, wakeup)
+		stop()
+	})
+}
+
+func TestRunPacesSustainedEmptyWakeupsAndResetsOnSuccess(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pending := make(chan int, 2)
+		var claims, delivered atomic.Int64
+		wakeup, notify := NewWakeup()
+		stop := runWith(t, Config[int]{
+			MaxInFlight: 4, IdleInterval: time.Second, Claim: queue(pending, &claims), Wakeup: wakeup,
+			Deliver: func(context.Context, int) { delivered.Add(1) },
+		})
+		synctest.Wait()
+		require.EqualValues(t, 1, claims.Load())
+
+		start := time.Now()
+		notify()
+		synctest.Wait()
+		require.Zero(t, time.Since(start), "first wake from idle is immediate")
+		require.EqualValues(t, 2, claims.Load())
+
+		notify()
+		synctest.Wait()
+		require.EqualValues(t, 2, claims.Load(), "second empty wakeup waits out cooldown")
+		require.Len(t, wakeup, 1, "one pending wakeup is retained during cooldown")
+
+		for range 100 {
+			notify()
+			time.Sleep(10 * time.Millisecond) //nolint:omnaralint // Advance synctest's virtual clock.
+			synctest.Wait()
+		}
+		pacedClaims := claims.Load() - 2
+		require.GreaterOrEqual(t, pacedClaims, int64(2))
+		require.LessOrEqual(t, pacedClaims, int64(10))
+
+		pending <- 7
+		notify()
+		time.Sleep(time.Second) //nolint:omnaralint // Advance synctest's virtual clock.
+		synctest.Wait()
+		require.EqualValues(t, 1, delivered.Load())
+
+		start = time.Now()
+		pending <- 8
+		notify()
+		synctest.Wait()
+		require.Zero(t, time.Since(start))
+		require.EqualValues(t, 2, delivered.Load())
+		stop()
+	})
+}
+
+func TestRunDoesNotBypassRetryDelayOnClaimErrors(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var claims atomic.Int64
+		var fail atomic.Bool
+		fail.Store(true)
+		wakeup, notify := NewWakeup()
+		stop := runWith(t, Config[int]{
+			MaxInFlight: 2, IdleInterval: time.Second, Wakeup: wakeup,
+			Claim: func(context.Context) (int, error) {
+				claims.Add(1)
+				if fail.Load() {
+					return 0, errors.New("database unavailable")
+				}
+				return 0, storeerr.ErrNotFound
+			},
+			Deliver: func(context.Context, int) {},
+		})
+		synctest.Wait()
+		require.EqualValues(t, 1, claims.Load())
+
+		for range 19 {
+			notify()
+			time.Sleep(50 * time.Millisecond) //nolint:omnaralint // Advance synctest's virtual clock.
+			synctest.Wait()
+		}
+		require.EqualValues(t, 1, claims.Load(), "wakeups do not bypass store error retry delay")
+		require.Len(t, wakeup, 1)
+
+		fail.Store(false)
+		time.Sleep(50 * time.Millisecond) //nolint:omnaralint // Advance synctest's virtual clock.
+		synctest.Wait()
+		require.EqualValues(t, 2, claims.Load())
+		require.Empty(t, wakeup)
+		stop()
+	})
+}
+
+func TestRunIgnoresWakeupsAtCapacity(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pending := make(chan int, 2)
+		pending <- 1
+		var claims, delivered atomic.Int64
+		release := make(chan struct{})
+		wakeup, notify := NewWakeup()
+		stop := runWith(t, Config[int]{
+			MaxInFlight: 1, IdleInterval: time.Second, Claim: queue(pending, &claims), Wakeup: wakeup,
+			Deliver: func(context.Context, int) {
+				<-release
+				delivered.Add(1)
+			},
+		})
+		synctest.Wait()
+		require.EqualValues(t, 1, claims.Load())
+
+		pending <- 2
+		notify()
+		synctest.Wait()
+		time.Sleep(time.Minute) //nolint:omnaralint // Advance synctest's virtual clock.
+		synctest.Wait()
+		require.EqualValues(t, 1, claims.Load())
+		require.Len(t, wakeup, 1, "the wakeup stays pending while at capacity")
+
+		release <- struct{}{}
+		synctest.Wait()
+		require.EqualValues(t, 2, claims.Load())
+		require.Empty(t, wakeup)
+		release <- struct{}{}
+		synctest.Wait()
+		require.EqualValues(t, 2, delivered.Load())
+		require.EqualValues(t, 3, claims.Load())
+		close(release)
+		stop()
+	})
+}
+
+func TestRunStillPollsWhenWakeupsAreMissed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pending := make(chan int, 1)
+		var claims, delivered atomic.Int64
+		wakeup, _ := NewWakeup()
+		stop := runWith(t, Config[int]{
+			MaxInFlight: 1, IdleInterval: time.Second, Claim: queue(pending, &claims), Wakeup: wakeup,
+			Deliver: func(context.Context, int) { delivered.Add(1) },
+		})
+		synctest.Wait()
+		pending <- 7
+		time.Sleep(999 * time.Millisecond) //nolint:omnaralint // Advance synctest's virtual clock.
+		synctest.Wait()
+		require.Zero(t, delivered.Load())
+		time.Sleep(time.Millisecond) //nolint:omnaralint // Advance synctest's virtual clock.
+		synctest.Wait()
+		require.EqualValues(t, 1, delivered.Load())
+		stop()
+	})
+}
+
+func TestRunReturnsOnCancelWhileWaitingForWakeup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pending := make(chan int, 1)
+		var claims atomic.Int64
+		wakeup, notify := NewWakeup()
+		stop := runWith(t, Config[int]{
+			MaxInFlight: 1, IdleInterval: time.Hour, Claim: queue(pending, &claims), Wakeup: wakeup,
+			Deliver: func(context.Context, int) { t.Error("nothing was queued") },
+		})
+		synctest.Wait()
+		stop()
+		require.EqualValues(t, 1, claims.Load())
+		notify()
+		notify()
+		require.Len(t, wakeup, 1)
+	})
+}
