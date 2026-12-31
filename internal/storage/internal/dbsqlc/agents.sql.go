@@ -890,6 +890,214 @@ func (q *Queries) ListAgentConfigEditProfileAgentIDs(ctx context.Context, arg Li
 	return items, nil
 }
 
+const listAgentConfigVersions = `-- name: ListAgentConfigVersions :many
+WITH changes AS MATERIALIZED (
+  SELECT event.sequence, event.created_at, input.id AS agent_input_id,
+         input.agent_config_id::uuid AS agent_config_id, input.actor_id,
+         coalesce(input.metadata->>'reason', '')::text AS reason,
+         row_number() OVER (ORDER BY event.sequence)::integer AS version,
+         count(*) OVER ()::integer AS version_count
+  FROM agent_inputs input
+  JOIN agent_events event ON event.agent_id = input.agent_id
+    AND event.id = input.admitted_event_id
+  WHERE input.project_id = $1
+    AND input.agent_id = $4
+    AND input.input_kind = 'config_change'
+    AND input.state = 'resolved'
+    AND input.agent_config_id IS NOT NULL
+    AND event.event_kind = 'agent_input'
+)
+SELECT changes.version, changes.sequence, changes.created_at, changes.agent_input_id,
+       changes.agent_config_id, changes.actor_id, changes.reason,
+       (changes.version = changes.version_count)::boolean AS is_current,
+       config.id AS config_id, config.org_id AS config_org_id,
+       config.project_id AS config_project_id,
+       definition.configured_model_id AS config_configured_model_id,
+       config.source AS config_source, config.source_format AS config_source_format,
+       config.source_hash AS config_source_hash,
+       definition.compiled_definition AS config_compiled_definition,
+       definition.effective_definition_hash AS config_effective_definition_hash,
+       config.created_at AS config_created_at
+FROM changes
+JOIN agent_configs config ON config.project_id = $1
+  AND config.id = changes.agent_config_id
+JOIN agent_config_definitions definition ON definition.project_id = config.project_id
+  AND definition.id = config.definition_id
+WHERE $2::integer IS NULL
+   OR changes.version < $2::integer
+ORDER BY changes.version DESC
+LIMIT $3::bigint
+`
+
+type ListAgentConfigVersionsParams struct {
+	ProjectID     uuid.UUID
+	BeforeVersion *int32
+	RowLimit      int64
+	AgentID       uuid.UUID
+}
+
+type ListAgentConfigVersionsRow struct {
+	Version                       int32
+	Sequence                      int64
+	CreatedAt                     time.Time
+	AgentInputID                  uuid.UUID
+	AgentConfigID                 uuid.UUID
+	ActorID                       *uuid.UUID
+	Reason                        string
+	IsCurrent                     bool
+	ConfigID                      uuid.UUID
+	ConfigOrgID                   uuid.UUID
+	ConfigProjectID               uuid.UUID
+	ConfigConfiguredModelID       uuid.UUID
+	ConfigSource                  *string
+	ConfigSourceFormat            *string
+	ConfigSourceHash              *string
+	ConfigCompiledDefinition      json.RawMessage
+	ConfigEffectiveDefinitionHash string
+	ConfigCreatedAt               time.Time
+}
+
+// Every config an agent ran with is a resolved config_change input admitted as
+// an agent_input event, starting with its launch config.
+func (q *Queries) ListAgentConfigVersions(ctx context.Context, arg ListAgentConfigVersionsParams) ([]ListAgentConfigVersionsRow, error) {
+	rows, err := q.db.Query(ctx, listAgentConfigVersions,
+		arg.ProjectID,
+		arg.BeforeVersion,
+		arg.RowLimit,
+		arg.AgentID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAgentConfigVersionsRow{}
+	for rows.Next() {
+		var i ListAgentConfigVersionsRow
+		if err := rows.Scan(
+			&i.Version,
+			&i.Sequence,
+			&i.CreatedAt,
+			&i.AgentInputID,
+			&i.AgentConfigID,
+			&i.ActorID,
+			&i.Reason,
+			&i.IsCurrent,
+			&i.ConfigID,
+			&i.ConfigOrgID,
+			&i.ConfigProjectID,
+			&i.ConfigConfiguredModelID,
+			&i.ConfigSource,
+			&i.ConfigSourceFormat,
+			&i.ConfigSourceHash,
+			&i.ConfigCompiledDefinition,
+			&i.ConfigEffectiveDefinitionHash,
+			&i.ConfigCreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAgentProfileVersions = `-- name: ListAgentProfileVersions :many
+SELECT version.generation, version.agent_config_id, version.reason, version.created_at,
+       (version.id = profile.current_version_id)::boolean AS is_current,
+       config.id AS config_id, config.org_id AS config_org_id,
+       config.project_id AS config_project_id,
+       definition.configured_model_id AS config_configured_model_id,
+       config.source AS config_source, config.source_format AS config_source_format,
+       config.source_hash AS config_source_hash,
+       definition.compiled_definition AS config_compiled_definition,
+       definition.effective_definition_hash AS config_effective_definition_hash,
+       config.created_at AS config_created_at
+FROM agent_profiles profile
+JOIN agent_profile_versions version
+  ON version.project_id = profile.project_id
+ AND version.profile_id = profile.id
+ AND version.deleted_at IS NULL
+JOIN agent_configs config ON config.project_id = version.project_id
+  AND config.id = version.agent_config_id
+JOIN agent_config_definitions definition ON definition.project_id = config.project_id
+  AND definition.id = config.definition_id
+WHERE profile.project_id = $1
+  AND profile.id = $2
+  AND profile.deleted_at IS NULL
+  AND ($3::integer IS NULL
+       OR version.generation < $3::integer)
+ORDER BY version.generation DESC
+LIMIT $4::bigint
+`
+
+type ListAgentProfileVersionsParams struct {
+	ProjectID        uuid.UUID
+	ProfileID        uuid.UUID
+	BeforeGeneration *int32
+	RowLimit         int64
+}
+
+type ListAgentProfileVersionsRow struct {
+	Generation                    int32
+	AgentConfigID                 uuid.UUID
+	Reason                        string
+	CreatedAt                     time.Time
+	IsCurrent                     bool
+	ConfigID                      uuid.UUID
+	ConfigOrgID                   uuid.UUID
+	ConfigProjectID               uuid.UUID
+	ConfigConfiguredModelID       uuid.UUID
+	ConfigSource                  *string
+	ConfigSourceFormat            *string
+	ConfigSourceHash              *string
+	ConfigCompiledDefinition      json.RawMessage
+	ConfigEffectiveDefinitionHash string
+	ConfigCreatedAt               time.Time
+}
+
+func (q *Queries) ListAgentProfileVersions(ctx context.Context, arg ListAgentProfileVersionsParams) ([]ListAgentProfileVersionsRow, error) {
+	rows, err := q.db.Query(ctx, listAgentProfileVersions,
+		arg.ProjectID,
+		arg.ProfileID,
+		arg.BeforeGeneration,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAgentProfileVersionsRow{}
+	for rows.Next() {
+		var i ListAgentProfileVersionsRow
+		if err := rows.Scan(
+			&i.Generation,
+			&i.AgentConfigID,
+			&i.Reason,
+			&i.CreatedAt,
+			&i.IsCurrent,
+			&i.ConfigID,
+			&i.ConfigOrgID,
+			&i.ConfigProjectID,
+			&i.ConfigConfiguredModelID,
+			&i.ConfigSource,
+			&i.ConfigSourceFormat,
+			&i.ConfigSourceHash,
+			&i.ConfigCompiledDefinition,
+			&i.ConfigEffectiveDefinitionHash,
+			&i.ConfigCreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAgentProfilesForProjects = `-- name: ListAgentProfilesForProjects :many
 WITH listed AS (
 SELECT profile.id, project.org_id AS org_id, profile.project_id, profile.name,

@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"math"
 	"time"
 
 	"github.com/google/uuid"
@@ -186,4 +187,47 @@ func decodeAgentInputQueueCursor(raw string) (agentInputQueueCursor, error) {
 		return agentInputQueueCursor{}, errInvalidCursor
 	}
 	return cursor, nil
+}
+
+// positionCursor resumes a newest-first list keyed by a positive integer
+// position, such as a profile generation. Scope ties it to one list.
+type positionCursor struct {
+	Before int64  `json:"before"`
+	Scope  string `json:"scope"`
+}
+
+func encodePositionCursor(hasMore bool, before int64, scope string) (cursor *string, err error) {
+	if !hasMore || before <= 1 {
+		return
+	}
+	payload, err := json.Marshal(positionCursor{Before: before, Scope: scope})
+	if err != nil {
+		return nil, err
+	}
+	token := base64.RawURLEncoding.EncodeToString(payload)
+	return &token, nil
+}
+
+// decodePositionCursor returns the exclusive upper bound a cursor encodes, or
+// zero when no cursor was sent.
+func decodePositionCursor(cursorParam *openapi.PageCursor, scope string) (int64, error) {
+	if cursorParam == nil || *cursorParam == "" {
+		return 0, nil
+	}
+	raw := *cursorParam
+	if len(raw) > maxCursorTokenLength {
+		return 0, errMalformedCursor
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil || len(payload) > maxCursorPayloadLength {
+		return 0, errMalformedCursor
+	}
+	var cursor positionCursor
+	if err := json.Unmarshal(payload, &cursor); err != nil || cursor.Before <= 1 || cursor.Before > math.MaxInt32 {
+		return 0, errMalformedCursor
+	}
+	if cursor.Scope != scope {
+		return 0, errors.New("cursor belongs to a different list; start again without a cursor")
+	}
+	return cursor.Before, nil
 }

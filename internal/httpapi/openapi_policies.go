@@ -173,6 +173,10 @@ const (
 	operationGetAgentConfig                operationID = "GetAgentConfig"
 	operationGetAgentConfigGeneratedSource operationID = "GetAgentConfigGeneratedSource"
 	operationGetAgentProfile               operationID = "GetAgentProfile"
+	operationGetAgentProfileVersion        operationID = "GetAgentProfileVersion"
+	operationListAgentProfileVersions      operationID = "ListAgentProfileVersions"
+	operationRestoreAgentProfileVersion    operationID = "RestoreAgentProfileVersion"
+	operationListAgentConfigVersions       operationID = "ListAgentConfigVersions"
 	operationGetArtifact                   operationID = "GetArtifact"
 	operationGetArtifactContent            operationID = "GetArtifactContent"
 	operationGetCurrentUser                operationID = "GetCurrentUser"
@@ -440,6 +444,7 @@ var openAPIOperationPolicies = map[operationID]operationPolicy{
 	operationEditAgentConfigs:              accountPolicy(projectScope(identitystore.ProjectActionManage)),
 	operationCreateAgentProfile:            accountPolicy(projectScope(identitystore.ProjectActionManage)),
 	operationUpdateAgentProfile:            accountPolicy(projectScope(identitystore.ProjectActionManage)),
+	operationRestoreAgentProfileVersion:    accountPolicy(projectScope(identitystore.ProjectActionManage)),
 	operationRenameAgentProfile:            accountPolicy(projectScope(identitystore.ProjectActionManage)),
 	operationDeleteAgentProfile:            accountPolicy(projectScope(identitystore.ProjectActionManage)),
 	operationCreateCronTrigger:             accountPolicy(projectScope(identitystore.ProjectActionManage)),
@@ -471,6 +476,8 @@ var openAPIOperationPolicies = map[operationID]operationPolicy{
 	operationListMCPServers:                accountPolicy(noScope()),
 	operationListMCPServerTools:            accountPolicy(projectScope(identitystore.ProjectActionManage)),
 	operationGetAgentProfile:               accountPolicy(projectScope(identitystore.ProjectActionRead)),
+	operationListAgentProfileVersions:      accountPolicy(projectScope(identitystore.ProjectActionRead)),
+	operationGetAgentProfileVersion:        accountPolicy(projectScope(identitystore.ProjectActionRead)),
 	operationListAgentProfiles:             accountPolicy(projectScope(identitystore.ProjectActionRead)),
 	operationListVisibleProjectMachines:    accountPolicy(projectScope(identitystore.ProjectActionRead)),
 	operationListAgents:                    accountPolicy(projectScope(identitystore.AgentActionRead)),
@@ -498,6 +505,7 @@ var openAPIOperationPolicies = map[operationID]operationPolicy{
 	operationCreateProjectMachinePoolGrant: accountPolicy(projectScope(identitystore.ProjectActionAccessManage)),
 	operationGetAgent:                      accountPolicy(agentScope(identitystore.AgentActionRead)),
 	operationListAgentSubagents:            accountPolicy(agentScope(identitystore.AgentActionRead)),
+	operationListAgentConfigVersions:       accountPolicy(agentScope(identitystore.AgentActionRead)),
 	operationListQueuedBacklogInputs:       accountPolicy(agentScope(identitystore.AgentActionRead)),
 	operationListEvents:                    accountPolicy(agentScope(identitystore.AgentActionRead)),
 	operationListTurns:                     accountPolicy(agentScope(identitystore.AgentActionRead)),

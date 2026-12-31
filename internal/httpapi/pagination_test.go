@@ -190,3 +190,67 @@ func TestEncodeNextAgentInputQueueCursorTerminalPage(t *testing.T) {
 	require.NoError(t, err, "encode next queue cursor")
 	require.Nil(t, token, "expected nil next_cursor for an empty page")
 }
+
+func TestPositionCursorRoundTrip(t *testing.T) {
+	t.Parallel()
+	token, err := encodePositionCursor(true, 7, "agent_profile_versions:aprf_a")
+	require.NoError(t, err)
+	require.NotNil(t, token)
+	cursor := *token
+	before, err := decodePositionCursor(&cursor, "agent_profile_versions:aprf_a")
+	require.NoError(t, err)
+	require.Equal(t, int64(7), before)
+
+	_, err = decodePositionCursor(&cursor, "agent_profile_versions:aprf_b")
+	require.ErrorContains(t, err, "different list", "a cursor must not page another list")
+}
+
+func TestPositionCursorEndsAtFirstPosition(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		hasMore bool
+		before  int64
+	}{
+		{name: "last page", hasMore: false, before: 5},
+		{name: "nothing older than the first position", hasMore: true, before: 1},
+		{name: "empty page", hasMore: true, before: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			token, err := encodePositionCursor(tc.hasMore, tc.before, "scope")
+			require.NoError(t, err)
+			require.Nil(t, token)
+		})
+	}
+}
+
+func TestDecodePositionCursorRejectsMalformedTokens(t *testing.T) {
+	t.Parallel()
+	encode := func(payload string) string { return base64.RawURLEncoding.EncodeToString([]byte(payload)) }
+	none, err := decodePositionCursor(nil, "scope")
+	require.NoError(t, err)
+	require.Zero(t, none, "a missing cursor starts at the newest position")
+	empty := openapi.PageCursor("")
+	none, err = decodePositionCursor(&empty, "scope")
+	require.NoError(t, err)
+	require.Zero(t, none)
+
+	for name, raw := range map[string]string{
+		"not base64":       "%%%",
+		"not json":         encode("nope"),
+		"zero position":    encode(`{"before":0,"scope":"scope"}`),
+		"first position":   encode(`{"before":1,"scope":"scope"}`),
+		"negative":         encode(`{"before":-4,"scope":"scope"}`),
+		"over int32":       encode(`{"before":2147483648,"scope":"scope"}`),
+		"too long":         strings.Repeat("a", maxCursorTokenLength+1),
+		"fractional value": encode(`{"before":2.5,"scope":"scope"}`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cursor := raw
+			_, err := decodePositionCursor(&cursor, "scope")
+			require.ErrorIs(t, err, errMalformedCursor)
+		})
+	}
+}

@@ -392,6 +392,74 @@ WHERE version.project_id = sqlc.arg(project_id)
   AND version.deleted_at IS NULL
   AND version.idempotency_key = sqlc.arg(idempotency_key)::text;
 
+-- name: ListAgentProfileVersions :many
+SELECT version.generation, version.agent_config_id, version.reason, version.created_at,
+       (version.id = profile.current_version_id)::boolean AS is_current,
+       config.id AS config_id, config.org_id AS config_org_id,
+       config.project_id AS config_project_id,
+       definition.configured_model_id AS config_configured_model_id,
+       config.source AS config_source, config.source_format AS config_source_format,
+       config.source_hash AS config_source_hash,
+       definition.compiled_definition AS config_compiled_definition,
+       definition.effective_definition_hash AS config_effective_definition_hash,
+       config.created_at AS config_created_at
+FROM agent_profiles profile
+JOIN agent_profile_versions version
+  ON version.project_id = profile.project_id
+ AND version.profile_id = profile.id
+ AND version.deleted_at IS NULL
+JOIN agent_configs config ON config.project_id = version.project_id
+  AND config.id = version.agent_config_id
+JOIN agent_config_definitions definition ON definition.project_id = config.project_id
+  AND definition.id = config.definition_id
+WHERE profile.project_id = sqlc.arg(project_id)
+  AND profile.id = sqlc.arg(profile_id)
+  AND profile.deleted_at IS NULL
+  AND (sqlc.narg(before_generation)::integer IS NULL
+       OR version.generation < sqlc.narg(before_generation)::integer)
+ORDER BY version.generation DESC
+LIMIT sqlc.arg(row_limit)::bigint;
+
+-- name: ListAgentConfigVersions :many
+-- Every config an agent ran with is a resolved config_change input admitted as
+-- an agent_input event, starting with its launch config.
+WITH changes AS MATERIALIZED (
+  SELECT event.sequence, event.created_at, input.id AS agent_input_id,
+         input.agent_config_id::uuid AS agent_config_id, input.actor_id,
+         coalesce(input.metadata->>'reason', '')::text AS reason,
+         row_number() OVER (ORDER BY event.sequence)::integer AS version,
+         count(*) OVER ()::integer AS version_count
+  FROM agent_inputs input
+  JOIN agent_events event ON event.agent_id = input.agent_id
+    AND event.id = input.admitted_event_id
+  WHERE input.project_id = sqlc.arg(project_id)
+    AND input.agent_id = sqlc.arg(agent_id)
+    AND input.input_kind = 'config_change'
+    AND input.state = 'resolved'
+    AND input.agent_config_id IS NOT NULL
+    AND event.event_kind = 'agent_input'
+)
+SELECT changes.version, changes.sequence, changes.created_at, changes.agent_input_id,
+       changes.agent_config_id, changes.actor_id, changes.reason,
+       (changes.version = changes.version_count)::boolean AS is_current,
+       config.id AS config_id, config.org_id AS config_org_id,
+       config.project_id AS config_project_id,
+       definition.configured_model_id AS config_configured_model_id,
+       config.source AS config_source, config.source_format AS config_source_format,
+       config.source_hash AS config_source_hash,
+       definition.compiled_definition AS config_compiled_definition,
+       definition.effective_definition_hash AS config_effective_definition_hash,
+       config.created_at AS config_created_at
+FROM changes
+JOIN agent_configs config ON config.project_id = sqlc.arg(project_id)
+  AND config.id = changes.agent_config_id
+JOIN agent_config_definitions definition ON definition.project_id = config.project_id
+  AND definition.id = config.definition_id
+WHERE sqlc.narg(before_version)::integer IS NULL
+   OR changes.version < sqlc.narg(before_version)::integer
+ORDER BY changes.version DESC
+LIMIT sqlc.arg(row_limit)::bigint;
+
 -- name: RetargetAgentProfile :one
 WITH current_profile AS MATERIALIZED (
     SELECT profile.id, profile.project_id, profile.name,

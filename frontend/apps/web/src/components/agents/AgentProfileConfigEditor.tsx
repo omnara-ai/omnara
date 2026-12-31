@@ -1,17 +1,25 @@
 import { useCreateAgentConfig, useUpdateAgentProfile } from '@omnara/react'
 import type { AgentProfile } from '@omnara/sdk'
-import { type SyntheticEvent, useState } from 'react'
+import { type Ref, type SyntheticEvent, useImperativeHandle, useState } from 'react'
 
 import { AgentCompiledConfig } from '@/components/agents/AgentCompiledConfig'
 import { AgentConfigEditorFields } from '@/components/agents/AgentConfigEditor'
 import { type AgentConfigMode } from '@/components/agents/agentConfigModeMachine'
+import type { VersionSource } from '@/components/agents/agentConfigVersionDiff'
 import { SubmitCheckFeedback } from '@/components/agents/SubmitCheckFeedback'
-import { useAgentConfigEditor } from '@/components/agents/useAgentConfigEditor'
+import { replaceEditorDraft, useAgentConfigEditor } from '@/components/agents/useAgentConfigEditor'
 import { Button } from '@/components/ui/button'
 import { FieldGroup } from '@/components/ui/field'
 import { type ConfigSubmitError, configSubmitError, noConfigError } from '@/lib/agent-config-issues'
 
+/** Reads and replaces the editor's unsaved draft from outside the form. */
+export interface AgentConfigDraftHandle {
+  draft: () => VersionSource
+  replaceDraft: (source: string) => void
+}
+
 export function AgentProfileConfigEditor({
+  ref,
   orgId,
   projectId,
   profile,
@@ -22,6 +30,7 @@ export function AgentProfileConfigEditor({
   onDiscard,
   onDelete,
 }: {
+  ref?: Ref<AgentConfigDraftHandle>
   orgId: string
   projectId: string
   profile: AgentProfile
@@ -47,6 +56,16 @@ export function AgentProfileConfigEditor({
   })
   const [error, setError] = useState<ConfigSubmitError>(noConfigError)
   const pending = createConfig.isPending || updateProfile.isPending
+  useImperativeHandle(
+    ref,
+    () => ({
+      draft: () => ({ source: editor.yaml, format: editor.sourceFormat }),
+      replaceDraft: (next) => {
+        replaceEditorDraft(editor, next)
+      },
+    }),
+    [editor],
+  )
 
   async function submit(event: SyntheticEvent<HTMLFormElement>) {
     event.preventDefault()

@@ -7,12 +7,20 @@ import {
 } from '@omnara/react'
 import { type AgentProfile, ApiError } from '@omnara/sdk'
 import { useLocation, useNavigate, useParams } from '@tanstack/react-router'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, type Ref, useRef, useState } from 'react'
 
 import type { AgentConfigMode } from '@/components/agents/agentConfigModeMachine'
+import type { VersionSource } from '@/components/agents/agentConfigVersionDiff'
 import { AgentIcon } from '@/components/agents/AgentIcon'
-import { AgentProfileConfigEditor } from '@/components/agents/AgentProfileConfigEditor'
+import {
+  type AgentConfigDraftHandle,
+  AgentProfileConfigEditor,
+} from '@/components/agents/AgentProfileConfigEditor'
 import { AgentProfileNameHeading } from '@/components/agents/AgentProfileNameHeading'
+import {
+  AgentProfileVersionHistory,
+  VersionHistoryButton,
+} from '@/components/agents/AgentProfileVersionHistory'
 import { AgentsSection } from '@/components/agents/AgentsSection'
 import { CreateCronTriggerDialog } from '@/components/agents/CronTriggerDialog'
 import { CronTriggersList } from '@/components/agents/CronTriggersSection'
@@ -34,7 +42,6 @@ import { UsageReportView } from '@/components/usage/UsageReport'
 import { UsageTimeseriesPanel } from '@/components/usage/UsageTimeseriesPanel'
 import { useProjectDirectory } from '@/hooks/use-project-directory'
 import { profileIcon } from '@/lib/agent-icon'
-import { formatCount } from '@/lib/format'
 import { isInsufficientCreditsError } from '@/lib/insufficient-credits'
 import { canManageOrg } from '@/lib/permissions'
 import { useActiveOrg } from '@/lib/use-active-org'
@@ -82,6 +89,26 @@ function ProfileView({ profile, projectId }: { profile: AgentProfile; projectId:
     profileTabs.find((option) => pathname.endsWith(`/${option.value}`))?.value ?? 'configuration'
   const [addCronOpen, setAddCronOpen] = useState(false)
   const [configDirty, setConfigDirty] = useState(false)
+  const editorRef = useRef<AgentConfigDraftHandle>(null)
+  const [historyOpen, setHistoryOpen] = useState(false)
+  // Snapshot of the editor's draft while the modal history is open; only the
+  // history itself changes the draft until it closes.
+  const [historyDraft, setHistoryDraft] = useState<VersionSource | null>(null)
+
+  function openHistory() {
+    setHistoryDraft(editorRef.current?.draft() ?? null)
+    setHistoryOpen(true)
+  }
+
+  function reviewDraft() {
+    setHistoryOpen(false)
+    if (tab !== 'configuration') {
+      void navigate({
+        to: '/projects/$projectId/agent-profiles/$profileId/configuration',
+        params: { projectId, profileId: profile.id },
+      })
+    }
+  }
 
   const { launch, launchError, launchPending, remove } = useProfileActions(
     activeOrg.id,
@@ -131,9 +158,7 @@ function ProfileView({ profile, projectId }: { profile: AgentProfile; projectId:
                 profile={profile}
                 canManage={canManage}
               />
-              <p className="text-muted-foreground text-sm tabular-nums">
-                Version {formatCount(profile.current_generation)}
-              </p>
+              <VersionHistoryButton version={profile.current_generation} onClick={openHistory} />
             </div>
           </div>
           <div className="flex items-center gap-2">{launchButton('Launch')}</div>
@@ -151,6 +176,7 @@ function ProfileView({ profile, projectId }: { profile: AgentProfile; projectId:
 
       <div className={tab === 'configuration' ? 'contents' : 'hidden'}>
         <ConfigurationTab
+          editorRef={editorRef}
           orgId={activeOrg.id}
           projectId={projectId}
           profile={profile}
@@ -196,6 +222,35 @@ function ProfileView({ profile, projectId }: { profile: AgentProfile; projectId:
         />
       )}
 
+      <AgentProfileVersionHistory
+        open={historyOpen}
+        onOpenChange={setHistoryOpen}
+        orgId={activeOrg.id}
+        projectId={projectId}
+        profile={profile}
+        canManage={canManage}
+        draft={
+          historyDraft
+            ? {
+                source: historyDraft,
+                dirty: configDirty,
+                onChange: (source) => {
+                  editorRef.current?.replaceDraft(source)
+                  setHistoryDraft({ source, format: historyDraft.format })
+                },
+                onReview: reviewDraft,
+              }
+            : undefined
+        }
+        onRestored={(restored) => {
+          // The editor reloads from the restored config, discarding any draft.
+          setHistoryDraft({
+            source: restored.current_config.source ?? '',
+            format: restored.current_config.source_format ?? 'yaml',
+          })
+        }}
+      />
+
       {canManage && addCronOpen && (
         <CreateCronTriggerDialog
           open
@@ -211,6 +266,7 @@ function ProfileView({ profile, projectId }: { profile: AgentProfile; projectId:
 }
 
 function ConfigurationTab({
+  editorRef,
   orgId,
   projectId,
   profile,
@@ -218,6 +274,7 @@ function ConfigurationTab({
   onDirtyChange,
   onDelete,
 }: {
+  editorRef: Ref<AgentConfigDraftHandle>
   orgId: string
   projectId: string
   profile: AgentProfile
@@ -230,6 +287,7 @@ function ConfigurationTab({
 
   return (
     <AgentProfileConfigEditor
+      ref={editorRef}
       key={`${profile.current_config_id}:${resetNonce}`}
       orgId={orgId}
       projectId={projectId}

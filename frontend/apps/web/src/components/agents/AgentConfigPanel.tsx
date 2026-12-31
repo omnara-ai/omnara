@@ -7,8 +7,9 @@ import { type RefObject, type SyntheticEvent, useState } from 'react'
 import { AgentCompiledConfig } from '@/components/agents/AgentCompiledConfig'
 import { AgentConfigEditorFields } from '@/components/agents/AgentConfigEditor'
 import { type AgentConfigMode } from '@/components/agents/agentConfigModeMachine'
+import { AgentConfigVersionHistory } from '@/components/agents/AgentConfigVersionHistory'
 import { SubmitCheckFeedback } from '@/components/agents/SubmitCheckFeedback'
-import { useAgentConfigEditor } from '@/components/agents/useAgentConfigEditor'
+import { replaceEditorDraft, useAgentConfigEditor } from '@/components/agents/useAgentConfigEditor'
 import { Button } from '@/components/ui/button'
 import { FieldGroup } from '@/components/ui/field'
 import { Spinner } from '@/components/ui/spinner'
@@ -195,7 +196,26 @@ function AgentConfigPanelEditor({
           editor={editor}
           orgId={orgId}
           projectId={projectId}
-          header={<h2 className="type-card-title">Agent configuration</h2>}
+          header={
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+              <h2 className="type-card-title">Agent configuration</h2>
+              <AgentConfigVersionHistory
+                orgId={orgId}
+                projectId={projectId}
+                agent={agent}
+                expectedCurrentConfigId={config.id}
+                canManage={canManage}
+                draft={{
+                  source: { source: editor.yaml, format: editor.sourceFormat },
+                  dirty: editor.dirty,
+                  onChange: (next) => {
+                    replaceEditorDraft(editor, next)
+                  },
+                }}
+                onRestored={onClose}
+              />
+            </div>
+          }
           yamlFieldId="agent-config-panel-yaml"
           yamlFieldClassName="h-[24rem]"
           issues={error.issues}

@@ -22,6 +22,7 @@ var Tools = []Tool{
 	{Name: "agents_get", Title: "Get agent", OperationID: "getAgent"},
 	{Name: "agents_launch", Title: "Launch agent", OperationID: "createAgent", OpenWorld: true},
 	{Name: "agents_update", Title: "Update agent config", OperationID: "updateAgentConfig", Destructive: true},
+	{Name: "agents_config_versions_list", Title: "List agent config versions", OperationID: "listAgentConfigVersions"},
 
 	{Name: "configs_get", Title: "Get agent config", OperationID: "getAgentConfig"},
 	{Name: "configs_create", Title: "Create agent config", OperationID: "createAgentConfig"},
@@ -93,6 +94,14 @@ var Tools = []Tool{
 	{Name: "profiles_create", Title: "Create agent profile", OperationID: "createAgentProfile"},
 	{Name: "profiles_update", Title: "Update agent profile", OperationID: "updateAgentProfile", Destructive: true},
 	{Name: "profiles_rename", Title: "Rename agent profile", OperationID: "renameAgentProfile"},
+	{Name: "profiles_versions_list", Title: "List agent profile versions", OperationID: "listAgentProfileVersions"},
+	{Name: "profiles_versions_get", Title: "Get agent profile version", OperationID: "getAgentProfileVersion"},
+	{
+		Name:        "profiles_versions_restore",
+		Title:       "Restore agent profile version",
+		OperationID: "restoreAgentProfileVersion",
+		Destructive: true,
+	},
 	{Name: "profiles_delete", Title: "Delete agent profile", OperationID: "deleteAgentProfile"},
 	{Name: "tools_catalog", Title: "Get tool catalog", OperationID: "getToolCatalog"},
 

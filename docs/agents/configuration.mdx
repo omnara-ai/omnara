@@ -422,6 +422,37 @@ Updating a profile points it to a new immutable config. Future launches use the 
 </Tab>
 </Tabs>
 
+### Compare and restore profile versions
+
+Every time a profile moves to a new config, Omnara keeps the previous version. Restoring an earlier version adds a new version that points back at its config, so history is never rewritten and a restore can itself be undone.
+
+<Tabs>
+<Tab title="API">
+  List versions newest first, fetch one version's full config, or restore one, again sending `expected_current_config_id`:
+
+  ```bash CLI
+  omnara profiles versions aprf_3jehcyd5n6a2bfgik7mv4qtrwz
+  omnara profiles version aprf_3jehcyd5n6a2bfgik7mv4qtrwz 2
+  omnara profiles restore aprf_3jehcyd5n6a2bfgik7mv4qtrwz 2
+  ```
+
+  An agent's own config history, starting with the config it launched with, is listed by `omnara agents config-versions agt_…`.
+
+  <Info>
+  Full schema and playground: [List agent profile versions](/api-reference/endpoints/configs-and-profiles/list-agent-profile-versions), [Get agent profile version](/api-reference/endpoints/configs-and-profiles/get-agent-profile-version), [Restore agent profile version](/api-reference/endpoints/configs-and-profiles/restore-agent-profile-version), and [List agent config versions](/api-reference/endpoints/agents/list-agent-config-versions).
+  </Info>
+</Tab>
+<Tab title="Dashboard">
+  Open the profile and click its version number under the name. The version history lists every version; select one to see what changed against the current version, your unsaved draft, or any other version. From there you can:
+
+  - **Restore version N** to make that config current again.
+  - **Load into editor** to start a draft from that version, then adjust it and click **Save revision**.
+  - **Use in draft** on any changed section, such as instructions or tools, to copy just that section into your draft. Copy sections from several versions to combine them, then save.
+
+  An agent's configuration panel shows the same history for the configs that agent has run with.
+</Tab>
+</Tabs>
+
 ### Use or delete a profile
 
 To launch from a profile, click **Launch** on its card under **Agents → Profiles**, pass `--profile` to `omnara agents launch`, or pass `profile` to the API. Add `config` or `config_source` to run a different config under the profile's name. See [Launch an agent](/agents/overview#launch-an-agent).

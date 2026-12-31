@@ -1639,6 +1639,35 @@ export const zRenameAgentProfileRequest = z.object({
     name: zResourceName
 });
 
+/**
+ * Agent profile version generation. The first version is 1.
+ */
+export const zAgentProfileGeneration = z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' });
+
+/**
+ * Why the version was recorded: create (the profile was created), retarget (the profile was pointed at a new config), or restore (an earlier version's config was restored). Other values may be added.
+ */
+export const zAgentProfileVersionReason = z.string();
+
+export const zAgentProfileVersionSummary = z.object({
+    agent_profile_id: zAgentProfileId,
+    generation: zAgentProfileGeneration,
+    config_id: zAgentConfigId,
+    reason: zAgentProfileVersionReason,
+    current: z.boolean(),
+    created_at: zTimestamp,
+    config: zAgentConfigSummary
+});
+
+export const zListAgentProfileVersionsResponse = z.object({
+    data: z.array(zAgentProfileVersionSummary),
+    next_cursor: z.string().nullable()
+});
+
+export const zRestoreAgentProfileVersionRequest = z.object({
+    expected_current_config_id: zAgentConfigId
+});
+
 export const zAgentProfileCronTriggerTarget = z.object({
     type: z.enum(['profile']),
     agent_profile_id: zAgentProfileId
@@ -1793,6 +1822,24 @@ export const zAgentControlType = z.enum(['cancel_current']);
  * Positive per-agent event, turn, or live-frame sequence.
  */
 export const zAgentSequence = z.int().gte(1).lte(9007199254740991);
+
+export const zAgentConfigVersion = z.object({
+    agent_id: zAgentId,
+    version: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    sequence: zAgentSequence,
+    agent_input_id: zAgentInputId,
+    config_id: zAgentConfigId,
+    reason: z.string(),
+    actor_id: zActorId.optional(),
+    current: z.boolean(),
+    created_at: zTimestamp,
+    config: zAgentConfigSummary
+});
+
+export const zListAgentConfigVersionsResponse = z.object({
+    data: z.array(zAgentConfigVersion),
+    next_cursor: z.string().nullable()
+});
 
 /**
  * Non-negative agent timeline cursor.
@@ -3944,6 +3991,16 @@ export const zAgentConfig = z.object({
     compiled_definition: zCompiledAgentConfig
 });
 
+export const zAgentProfileVersion = z.object({
+    agent_profile_id: zAgentProfileId,
+    generation: zAgentProfileGeneration,
+    config_id: zAgentConfigId,
+    reason: zAgentProfileVersionReason,
+    current: z.boolean(),
+    created_at: zTimestamp,
+    config: zAgentConfig
+});
+
 export const zAgentProfile = z.object({
     id: zAgentProfileId,
     org_id: zOrganizationId,
@@ -5645,6 +5702,52 @@ export const zUpdateAgentProfilePath = z.object({
  */
 export const zUpdateAgentProfileResponse = zAgentProfile;
 
+export const zListAgentProfileVersionsPath = z.object({
+    orgID: zOrganizationId,
+    projectID: zProjectId,
+    agentProfileID: zAgentProfileId
+});
+
+export const zListAgentProfileVersionsQuery = z.object({
+    limit: z.int().gte(1).lte(100).optional().default(50),
+    cursor: z.string().max(1024).optional()
+});
+
+/**
+ * Versions of the agent profile, newest generation first.
+ */
+export const zListAgentProfileVersionsResponse2 = zListAgentProfileVersionsResponse;
+
+export const zGetAgentProfileVersionPath = z.object({
+    orgID: zOrganizationId,
+    projectID: zProjectId,
+    agentProfileID: zAgentProfileId,
+    generation: zAgentProfileGeneration
+});
+
+/**
+ * Agent profile version.
+ */
+export const zGetAgentProfileVersionResponse = zAgentProfileVersion;
+
+export const zRestoreAgentProfileVersionBody = zRestoreAgentProfileVersionRequest;
+
+export const zRestoreAgentProfileVersionHeaders = z.object({
+    'Idempotency-Key': z.string().min(1).max(255).optional()
+});
+
+export const zRestoreAgentProfileVersionPath = z.object({
+    orgID: zOrganizationId,
+    projectID: zProjectId,
+    agentProfileID: zAgentProfileId,
+    generation: zAgentProfileGeneration
+});
+
+/**
+ * Agent profile restored.
+ */
+export const zRestoreAgentProfileVersionResponse = zAgentProfile;
+
 export const zCreateIntegrationOAuthSetupBody = zCreateIntegrationOAuthSetupRequest;
 
 export const zCreateIntegrationOAuthSetupPath = z.object({
@@ -5898,6 +6001,22 @@ export const zUpdateAgentConfigPath = z.object({
  * Agent config updated.
  */
 export const zUpdateAgentConfigResponse2 = zUpdateAgentConfigResponse;
+
+export const zListAgentConfigVersionsPath = z.object({
+    orgID: zOrganizationId,
+    projectID: zProjectId,
+    agentID: zAgentId
+});
+
+export const zListAgentConfigVersionsQuery = z.object({
+    limit: z.int().gte(1).lte(100).optional().default(50),
+    cursor: z.string().max(1024).optional()
+});
+
+/**
+ * Config versions of the agent, newest first.
+ */
+export const zListAgentConfigVersionsResponse2 = zListAgentConfigVersionsResponse;
 
 export const zCreateAgentInputBody = zCreateAgentInputRequest;
 

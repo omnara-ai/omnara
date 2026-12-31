@@ -100,3 +100,17 @@ export function useAgentConfigEditor({
     saveCheck,
   }
 }
+
+/**
+ * Replaces the editor's text with `source` as an unsaved draft, switching to
+ * the source editor so the whole draft is visible. The Builder adopts the
+ * draft again when the user switches back to it.
+ */
+export function replaceEditorDraft(editor: AgentConfigEditorState, source: string) {
+  editor.dispatchMode({ type: 'switch-mode', mode: 'yaml' })
+  editor.dispatchMode({
+    type: 'editor-yaml-changed',
+    yaml: source,
+    builderYaml: editor.builderYaml,
+  })
+}

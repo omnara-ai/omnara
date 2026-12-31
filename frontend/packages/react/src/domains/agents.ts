@@ -13,6 +13,8 @@ import {
   getAgentOptions,
   getAgentQueryKey,
   getOrgOverviewQueryKey,
+  listAgentConfigVersionsInfiniteOptions,
+  listAgentConfigVersionsQueryKey,
   listAgentProfilesQueryKey,
   listAgentsInfiniteOptions,
   listAgentsQueryKey,
@@ -363,13 +365,38 @@ export function useAgentConfig(orgID: string, projectID: string, agentConfigID?:
   })
 }
 
+/** Configs an agent has run with, newest first. Version 1 is its launch config. */
+export function useAgentConfigVersions(
+  orgID: string,
+  projectID: string,
+  agentID: string,
+  options?: { enabled?: boolean; limit?: number },
+) {
+  const client = useOmnaraClient()
+  return useInfiniteQuery({
+    ...cursorPaginated(
+      listAgentConfigVersionsInfiniteOptions({
+        path: { orgID, projectID, agentID },
+        query: { limit: options?.limit ?? 50 },
+        client,
+      }),
+    ),
+    enabled: options?.enabled ?? true,
+  })
+}
+
 export function useUpdateAgentConfig(orgID: string, projectID: string, agentID: string) {
   const client = useOmnaraClient()
   const queryClient = useQueryClient()
   const invalidateAgent = async () => {
-    await queryClient.invalidateQueries({
-      queryKey: getAgentQueryKey({ path: { orgID, projectID, agentID }, client }),
-    })
+    await Promise.all([
+      queryClient.invalidateQueries({
+        queryKey: getAgentQueryKey({ path: { orgID, projectID, agentID }, client }),
+      }),
+      queryClient.invalidateQueries({
+        queryKey: listAgentConfigVersionsQueryKey({ path: { orgID, projectID, agentID }, client }),
+      }),
+    ])
   }
   return useScopedMutation(
     sdk.updateAgentConfig,
