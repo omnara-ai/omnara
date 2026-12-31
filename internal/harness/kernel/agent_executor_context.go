@@ -187,7 +187,7 @@ func (e AgentExecutor) executeModelStep(
 			Kind:    model.ErrorKindInvalidRequest,
 			Source:  modelErrorSourceForClient(client),
 			Code:    "opening_media_too_large",
-			Message: "The media attached to the current inputs is too large for one model request.",
+			Message: "The current attachments exceed the image count or size limit for one model request.",
 			Cause:   err,
 		}
 		return e.recordNormalFailure(ctx, input, claim, resolved, cause, false, model.Response{})

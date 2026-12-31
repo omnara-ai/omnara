@@ -240,53 +240,60 @@ func (q *Queries) ListAgentArtifacts(ctx context.Context, arg ListAgentArtifacts
 	return items, nil
 }
 
-const listArtifactsByIDs = `-- name: ListArtifactsByIDs :many
-SELECT artifact.id, agent.project_id, artifact.agent_id, artifact.content_type,
+const listModelArtifacts = `-- name: ListModelArtifacts :many
+SELECT artifact.id, artifact.agent_id, artifact.content_type,
        coalesce(artifact.filename, '') AS filename, coalesce(artifact.digest, '') AS digest,
-       artifact.size_bytes, coalesce(artifact.idempotency_key, '') AS idempotency_key,
-       artifact.created_at
+       coalesce(artifact.size_bytes, 0)::bigint AS size_bytes,
+       coalesce(img.representation, '') AS representation,
+       coalesce(img.preview_bytes, 0)::bigint AS preview_bytes
 FROM artifacts artifact
 JOIN agents agent ON agent.id = artifact.agent_id
-WHERE agent.project_id = $1 AND artifact.agent_id = $2 AND artifact.id = ANY($3::uuid[])
+LEFT JOIN artifact_model_images img ON img.artifact_id = artifact.id AND img.version = $1
+WHERE agent.project_id = $2 AND artifact.agent_id = $3
+  AND artifact.id = ANY($4::uuid[])
 `
 
-type ListArtifactsByIDsParams struct {
+type ListModelArtifactsParams struct {
+	Version   int32
 	ProjectID uuid.UUID
 	AgentID   uuid.UUID
 	Ids       []uuid.UUID
 }
 
-type ListArtifactsByIDsRow struct {
+type ListModelArtifactsRow struct {
 	ID             uuid.UUID
-	ProjectID      uuid.UUID
 	AgentID        uuid.UUID
 	ContentType    string
 	Filename       string
 	Digest         string
-	SizeBytes      *int64
-	IdempotencyKey string
-	CreatedAt      time.Time
+	SizeBytes      int64
+	Representation string
+	PreviewBytes   int64
 }
 
-func (q *Queries) ListArtifactsByIDs(ctx context.Context, arg ListArtifactsByIDsParams) ([]ListArtifactsByIDsRow, error) {
-	rows, err := q.db.Query(ctx, listArtifactsByIDs, arg.ProjectID, arg.AgentID, arg.Ids)
+func (q *Queries) ListModelArtifacts(ctx context.Context, arg ListModelArtifactsParams) ([]ListModelArtifactsRow, error) {
+	rows, err := q.db.Query(ctx, listModelArtifacts,
+		arg.Version,
+		arg.ProjectID,
+		arg.AgentID,
+		arg.Ids,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListArtifactsByIDsRow{}
+	items := []ListModelArtifactsRow{}
 	for rows.Next() {
-		var i ListArtifactsByIDsRow
+		var i ListModelArtifactsRow
 		if err := rows.Scan(
 			&i.ID,
-			&i.ProjectID,
 			&i.AgentID,
 			&i.ContentType,
 			&i.Filename,
 			&i.Digest,
 			&i.SizeBytes,
-			&i.IdempotencyKey,
-			&i.CreatedAt,
+			&i.Representation,
+			&i.PreviewBytes,
 		); err != nil {
 			return nil, err
 		}
@@ -296,4 +303,32 @@ func (q *Queries) ListArtifactsByIDs(ctx context.Context, arg ListArtifactsByIDs
 		return nil, err
 	}
 	return items, nil
+}
+
+const saveModelImage = `-- name: SaveModelImage :exec
+INSERT INTO artifact_model_images (artifact_id, version, representation, preview_bytes)
+SELECT id, $1, $2, $3
+FROM artifacts
+WHERE id = $4 AND agent_id = $5
+ON CONFLICT (artifact_id, version) DO UPDATE
+SET representation = excluded.representation, preview_bytes = excluded.preview_bytes
+`
+
+type SaveModelImageParams struct {
+	Version        int32
+	Representation string
+	PreviewBytes   *int64
+	ArtifactID     uuid.UUID
+	AgentID        uuid.UUID
+}
+
+func (q *Queries) SaveModelImage(ctx context.Context, arg SaveModelImageParams) error {
+	_, err := q.db.Exec(ctx, saveModelImage,
+		arg.Version,
+		arg.Representation,
+		arg.PreviewBytes,
+		arg.ArtifactID,
+		arg.AgentID,
+	)
+	return err
 }

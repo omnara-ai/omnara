@@ -19,7 +19,7 @@ import (
 
 func TestTextAttachmentBudgetPreservesInputsAndReferencesWholeFiles(t *testing.T) {
 	first, second, large, imageID, pdfID := testIDN(201), testIDN(202), testIDN(203), testIDN(204), testIDN(205)
-	store := &fakeContextStore{artifacts: []artifactstore.ArtifactRecord{
+	store := &fakeContextStore{artifacts: []artifactstore.ModelArtifact{
 		mediaTestArtifact(first, "text/plain", 300),
 		mediaTestArtifact(second, "text/plain", 300),
 		mediaTestArtifact(large, "text/plain", 4_000_000),
@@ -91,7 +91,7 @@ func TestTextAttachmentReferencesRequireCallableBuiltInStorageRead(t *testing.T)
 		{name: "callable", spec: ToolSpec{Name: "storage_read", Type: toolcatalog.ToolTypeBuiltIn}, wantReference: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			store := &fakeContextStore{artifacts: []artifactstore.ArtifactRecord{mediaTestArtifact(id, "text/plain", 1000)}}
+			store := &fakeContextStore{artifacts: []artifactstore.ModelArtifact{mediaTestArtifact(id, "text/plain", 1000)}}
 			input := mediaRefContent(t, id)
 			bundle := Bundle{
 				ProjectID: testProjectID, AgentID: testAgentID,
@@ -111,14 +111,8 @@ func TestTextAttachmentReferencesRequireCallableBuiltInStorageRead(t *testing.T)
 	}
 }
 
-func mediaTestArtifact(id uuid.UUID, contentType string, size int64) artifactstore.ArtifactRecord {
-	return artifactstore.ArtifactRecord{
-		ID:          id,
-		ProjectID:   testProjectID,
-		AgentID:     testAgentID,
-		ContentType: contentType,
-		SizeBytes:   &size,
-	}
+func mediaTestArtifact(id uuid.UUID, contentType string, size int64) artifactstore.ModelArtifact {
+	return artifactstore.ModelArtifact{ID: id, ContentType: contentType, SizeBytes: size}
 }
 
 func mediaRefContent(t *testing.T, ids ...uuid.UUID) json.RawMessage {
@@ -165,7 +159,7 @@ func TestBuildResolvesMediaMetadata(t *testing.T) {
 			},
 		},
 		watermark: 3,
-		artifacts: []artifactstore.ArtifactRecord{
+		artifacts: []artifactstore.ModelArtifact{
 			mediaTestArtifact(imageID, "image/png", 2048),
 			mediaTestArtifact(documentID, "application/pdf", 4096),
 			mediaTestArtifact(toolOutputID, "application/json", 64),
@@ -287,7 +281,7 @@ func TestBuildBudgetsOnlyAdapterRenderedMediaOccurrences(t *testing.T) {
 				},
 			},
 			watermark: 2,
-			artifacts: []artifactstore.ArtifactRecord{
+			artifacts: []artifactstore.ModelArtifact{
 				firstDocument,
 				mediaTestArtifact(secondDocumentID, officeMediaType, documentSize),
 			},
@@ -317,8 +311,8 @@ func TestBuildBudgetsOnlyAdapterRenderedMediaOccurrences(t *testing.T) {
 				{ID: testIDN(148), Role: modelprotocol.RoleUser, Sequence: 2, ContentParts: mediaRefContent(t, documentID)},
 			},
 			watermark: 2,
-			artifacts: []artifactstore.ArtifactRecord{
-				mediaTestArtifact(imageID, "image/png", MaxResolvedMediaBytes),
+			artifacts: []artifactstore.ModelArtifact{
+				mediaTestArtifact(imageID, "image/png", 500),
 				mediaTestArtifact(documentID, officeMediaType, MaxResolvedMediaBytes),
 			},
 		}
@@ -341,9 +335,9 @@ func TestBuildBudgetsOnlyAdapterRenderedMediaOccurrences(t *testing.T) {
 func TestBuildRejectsOpeningMediaBatchPastByteBudget(t *testing.T) {
 	firstInputID := testIDN(140)
 	secondInputID := testIDN(141)
-	firstImageID := testIDN(142)
-	secondImageID := testIDN(143)
-	imageSize := MaxResolvedMediaBytes/2 + 1
+	firstDocumentID := testIDN(142)
+	secondDocumentID := testIDN(143)
+	documentSize := MaxResolvedMediaBytes/2 + 1
 	store := &fakeContextStore{
 		messages: []executionstore.ContextEventRecord{
 			{
@@ -351,20 +345,20 @@ func TestBuildRejectsOpeningMediaBatchPastByteBudget(t *testing.T) {
 				AgentInputID: firstInputID,
 				Role:         modelprotocol.RoleUser,
 				Sequence:     1,
-				ContentParts: mediaRefContent(t, firstImageID),
+				ContentParts: mediaRefContent(t, firstDocumentID),
 			},
 			{
 				ID:           testIDN(145),
 				AgentInputID: secondInputID,
 				Role:         modelprotocol.RoleUser,
 				Sequence:     2,
-				ContentParts: mediaRefContent(t, secondImageID),
+				ContentParts: mediaRefContent(t, secondDocumentID),
 			},
 		},
 		watermark: 2,
-		artifacts: []artifactstore.ArtifactRecord{
-			mediaTestArtifact(firstImageID, "image/png", imageSize),
-			mediaTestArtifact(secondImageID, "image/png", imageSize),
+		artifacts: []artifactstore.ModelArtifact{
+			mediaTestArtifact(firstDocumentID, "application/pdf", documentSize),
+			mediaTestArtifact(secondDocumentID, "application/pdf", documentSize),
 		},
 	}
 	_, err := (Builder{Store: store}).Build(context.Background(), BuildInput{
@@ -378,17 +372,17 @@ func TestBuildRejectsOpeningMediaBatchPastByteBudget(t *testing.T) {
 }
 
 func TestBuildCountsEveryReferenceToResolvedMediaAgainstByteBudget(t *testing.T) {
-	imageID := testIDN(109)
-	imageSize := int64(10 * 1024 * 1024)
+	documentID := testIDN(109)
+	documentSize := int64(10 * 1024 * 1024)
 	store := &fakeContextStore{
 		messages: []executionstore.ContextEventRecord{{
 			ID:           testIDN(113),
 			Role:         modelprotocol.RoleUser,
 			Sequence:     1,
-			ContentParts: mediaRefContent(t, imageID, imageID, imageID),
+			ContentParts: mediaRefContent(t, documentID, documentID, documentID),
 		}},
 		watermark: 1,
-		artifacts: []artifactstore.ArtifactRecord{mediaTestArtifact(imageID, "image/png", imageSize)},
+		artifacts: []artifactstore.ModelArtifact{mediaTestArtifact(documentID, "application/pdf", documentSize)},
 	}
 	bundle, err := Builder{Store: store}.Build(context.Background(), BuildInput{
 		ProjectID:       testProjectID,
@@ -398,7 +392,7 @@ func TestBuildCountsEveryReferenceToResolvedMediaAgainstByteBudget(t *testing.T)
 		Now:             time.Date(2026, 6, 11, 12, 0, 0, 0, time.UTC),
 	})
 	require.NoError(t, err, "build")
-	_, ok := bundle.ResolvedMedia[imageID.String()]
+	_, ok := bundle.ResolvedMedia[documentID.String()]
 	require.True(t, ok, "two of three 10 MiB references should fit the 24 MiB rendered-media budget")
 	var projected []struct {
 		Type string `json:"type"`
@@ -414,8 +408,8 @@ func TestBuildCountsEveryReferenceToResolvedMediaAgainstByteBudget(t *testing.T)
 func TestBuildProtectsOpeningOccurrenceWhenHistoryReferencesSameArtifact(t *testing.T) {
 	historicalInputID := testIDN(150)
 	openingInputID := testIDN(151)
-	imageID := testIDN(152)
-	imageSize := int64(13 * 1024 * 1024)
+	documentID := testIDN(152)
+	documentSize := int64(13 * 1024 * 1024)
 	store := &fakeContextStore{
 		messages: []executionstore.ContextEventRecord{
 			{
@@ -423,18 +417,18 @@ func TestBuildProtectsOpeningOccurrenceWhenHistoryReferencesSameArtifact(t *test
 				AgentInputID: historicalInputID,
 				Role:         modelprotocol.RoleUser,
 				Sequence:     1,
-				ContentParts: mediaRefContent(t, imageID),
+				ContentParts: mediaRefContent(t, documentID),
 			},
 			{
 				ID:           testIDN(154),
 				AgentInputID: openingInputID,
 				Role:         modelprotocol.RoleUser,
 				Sequence:     2,
-				ContentParts: mediaRefContent(t, imageID),
+				ContentParts: mediaRefContent(t, documentID),
 			},
 		},
 		watermark: 2,
-		artifacts: []artifactstore.ArtifactRecord{mediaTestArtifact(imageID, "image/png", imageSize)},
+		artifacts: []artifactstore.ModelArtifact{mediaTestArtifact(documentID, "application/pdf", documentSize)},
 	}
 	canonicalHistoricalContent := string(store.messages[0].ContentParts)
 	bundle, err := (Builder{Store: store}).Build(context.Background(), BuildInput{
@@ -445,11 +439,11 @@ func TestBuildProtectsOpeningOccurrenceWhenHistoryReferencesSameArtifact(t *test
 		Now:             time.Date(2026, 6, 11, 12, 0, 0, 0, time.UTC),
 	})
 	require.NoError(t, err, "build with repeated opening artifact")
-	resolved := bundle.ResolvedMedia[imageID.String()]
-	require.Equal(t, imageID.String(), resolved.ArtifactID, "resolved opening media = %+v", resolved)
+	resolved := bundle.ResolvedMedia[documentID.String()]
+	require.Equal(t, documentID.String(), resolved.ArtifactID, "resolved opening media = %+v", resolved)
 	resolvedOccurrences := ResolvedMediaOccurrences(bundle)
 	require.Len(t, resolvedOccurrences, 1, "resolved occurrences")
-	require.Equal(t, imageID.String(), resolvedOccurrences[0].Media.ArtifactID, "resolved occurrences")
+	require.Equal(t, documentID.String(), resolvedOccurrences[0].Media.ArtifactID, "resolved occurrences")
 	require.Equal(t, canonicalHistoricalContent, string(store.messages[0].ContentParts),
 		"media projection mutated canonical stored event content")
 }
@@ -490,10 +484,10 @@ func TestBuildDropsOldToolResultMediaBeforeNewerMessageMedia(t *testing.T) {
 			ResultContentParts:      mediaRefContent(t, oldToolResultID),
 		}},
 		watermark: 4,
-		artifacts: []artifactstore.ArtifactRecord{
-			mediaTestArtifact(oldMessageID, "image/png", mediaSize),
-			mediaTestArtifact(oldToolResultID, "image/png", mediaSize),
-			mediaTestArtifact(newMessageID, "image/png", mediaSize),
+		artifacts: []artifactstore.ModelArtifact{
+			mediaTestArtifact(oldMessageID, "application/pdf", mediaSize),
+			mediaTestArtifact(oldToolResultID, "application/pdf", mediaSize),
+			mediaTestArtifact(newMessageID, "application/pdf", mediaSize),
 		},
 	}
 	bundle, err := Builder{Store: store}.Build(context.Background(), BuildInput{

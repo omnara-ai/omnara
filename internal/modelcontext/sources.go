@@ -45,15 +45,11 @@ type ExecutionStore interface {
 }
 
 type ArtifactStore interface {
-	ListAgentArtifactsByIDs(
-		ctx context.Context,
-		projectID, agentID uuid.UUID,
-		ids []uuid.UUID,
-	) ([]artifactstore.ArtifactRecord, error)
-	GetArtifactBlob(
-		ctx context.Context,
-		projectID, agentID, id uuid.UUID,
-	) ([]byte, artifactstore.ArtifactRecord, error)
+	ListModelArtifacts(
+		ctx context.Context, projectID, agentID uuid.UUID, ids []uuid.UUID,
+	) ([]artifactstore.ModelArtifact, error)
+	ReadModelArtifact(context.Context, artifactstore.ModelArtifact) ([]byte, error)
+	SaveModelImage(context.Context, artifactstore.ModelArtifact, artifactstore.ImageRepresentation, []byte) error
 }
 
 type IntegrationStore interface {

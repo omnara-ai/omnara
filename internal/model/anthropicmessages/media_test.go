@@ -1,11 +1,8 @@
 package anthropicmessages
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"image"
-	"image/png"
 	"strings"
 	"testing"
 
@@ -82,8 +79,6 @@ func TestPrepareBuildsImageAndDocumentBlocks(t *testing.T) {
 }
 
 func TestPreparePrunesMediaToFitProviderBodyLimit(t *testing.T) {
-	var wide bytes.Buffer
-	require.NoError(t, png.Encode(&wide, image.NewGray(image.Rect(0, 0, 9000, 8))))
 	client := Client{EndpointPath: testEndpointPath, ProviderModelSlug: "claude-sonnet-5"}
 	first, second := uuid.New(), uuid.New()
 	for _, tc := range []struct {
@@ -108,11 +103,9 @@ func TestPreparePrunesMediaToFitProviderBodyLimit(t *testing.T) {
 			}
 			for i, inputID := range []uuid.UUID{first, second} {
 				data := modeltest.PNG(byte(i * 255))
-				if tc.expand && i == 1 {
-					data = wide.Bytes()
-				}
 				bundle.ResolvedMedia[ids[i]] = modelcontext.ResolvedMedia{
 					ArtifactID: ids[i], Kind: modelcontext.AttachmentKindImage, MediaType: "image/png", Data: data,
+					ExpandedPreview: tc.expand && i == 1,
 				}
 				bundle.Messages = append(bundle.Messages, modelcontext.Message{
 					Role: modelprotocol.RoleUser, Sequence: int64(i + 1), AgentInputID: inputID.String(),
@@ -124,7 +117,7 @@ func TestPreparePrunesMediaToFitProviderBodyLimit(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, full.RenderedMedia, 2)
 			limit := len(full.Body) - 1
-			prepared, err := client.prepareWithinRequestBodyLimit(t.Context(), input, limit)
+			prepared, err := buildWithinRequestBodyLimit(t.Context(), input, limit, client.routeClient().Prepare)
 			if tc.keep < 0 {
 				require.ErrorContains(t, err, "request body exceeds")
 				return
@@ -136,7 +129,7 @@ func TestPreparePrunesMediaToFitProviderBodyLimit(t *testing.T) {
 			require.Equal(t, 1, strings.Count(string(prepared.Body), `"type":"image"`))
 			require.Contains(t, string(prepared.Body), mediaTestPublicID(ids[1-tc.keep]))
 			require.Contains(t, string(prepared.Body), "provider request size limit")
-			projected, err := client.buildWithinRequestBodyLimit(t.Context(), input, limit, client.routeClient().Project)
+			projected, err := buildWithinRequestBodyLimit(t.Context(), input, limit, client.routeClient().Project)
 			require.NoError(t, err)
 			require.Equal(t, prepared, projected)
 		})
@@ -342,4 +335,40 @@ func TestPrepareInterleavesTextAndMediaInOriginalOrder(t *testing.T) {
 	if content[0].Text != "before" || content[3].Text != "middle" || content[6].Text != "after" {
 		t.Fatalf("text blocks lost identity in interleaved order: %s", prepared.Body)
 	}
+}
+
+func TestBedrockPrunesHistoryInBatches(t *testing.T) {
+	client := Client{EndpointPath: testEndpointPath, ProviderModelSlug: "claude-sonnet-5",
+		BaseURL: "https://bedrock-mantle.us-west-2.api.aws/anthropic/v1"}
+	require.Equal(t, 20_000_000-1024, client.requestBodyLimit())
+	current := uuid.New()
+	bundle := modelcontext.Bundle{
+		OpeningInputIDs: []uuid.UUID{current}, ResolvedMedia: map[string]modelcontext.ResolvedMedia{},
+	}
+	for i := range 4 {
+		id := uuid.NewString()
+		bundle.ResolvedMedia[id] = modelcontext.ResolvedMedia{
+			ArtifactID: id, Kind: modelcontext.AttachmentKindImage, MediaType: "image/png",
+			Data: append(modeltest.PNG(byte(i)), make([]byte, 5000)...),
+		}
+		msg := modelcontext.Message{Role: modelprotocol.RoleUser, Sequence: int64(i + 1),
+			Content: json.RawMessage(`[{"type":"media_ref","artifact_id":"` + id + `"}]`)}
+		if i == 0 {
+			msg.AgentInputID = current.String()
+		}
+		bundle.Messages = append(bundle.Messages, msg)
+	}
+	input := model.PrepareInput{Context: bundle, Policy: model.RequestPolicy{MaxOutputTokens: 64}}
+	build := client.routeClient().Project
+	full, err := build(t.Context(), input)
+	require.NoError(t, err)
+	builds := 0
+	pruned, err := buildWithinRequestBodyLimit(t.Context(), input, len(full.Body)-10_000,
+		func(ctx context.Context, in model.PrepareInput) (model.PreparedRequest, error) {
+			builds++
+			return build(ctx, in)
+		})
+	require.NoError(t, err)
+	require.Equal(t, 2, builds)
+	require.Equal(t, []modelcontext.RenderedMedia{full.RenderedMedia[0], full.RenderedMedia[3]}, pruned.RenderedMedia)
 }

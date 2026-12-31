@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/draw"
+	"image/jpeg"
 	"image/png"
 	"io"
 	"net/http"
@@ -18,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/omnara-ai/omnara/internal/blobstore"
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/model/anthropicmessages"
 	"github.com/omnara-ai/omnara/internal/model/openaichatcompletions"
@@ -27,6 +31,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/artifactstore"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/skillstore"
+	"github.com/omnara-ai/omnara/internal/testutil/integrationblob"
 	"github.com/stretchr/testify/require"
 )
 
@@ -223,13 +228,13 @@ func TestAgentExecutorKeepsFittingHistoryAfterProviderMediaPruning(t *testing.T)
 		kernelConfiguredModelOptions{ContextWindowTokens: new(10_000), MaxOutputTokens: new(1_024)})
 	var artifacts []artifactstore.ArtifactRecord
 	var imageDigests [][32]byte
-	for i := range 3 {
-		frame := image.NewNRGBA(image.Rect(0, 0, 1225, 1225))
+	for i := range 6 {
+		frame := image.NewNRGBA(image.Rect(0, 0, 926, 926))
 		frame.SetNRGBA(0, 0, color.NRGBA{R: uint8(i), A: 255})
 		var data bytes.Buffer
 		encoder := png.Encoder{CompressionLevel: png.NoCompression}
 		require.NoError(t, encoder.Encode(&data, frame))
-		require.Less(t, int64(4*data.Len()), modelcontext.MaxResolvedMediaBytes)
+		require.Less(t, int64(7*data.Len()), modelcontext.MaxResolvedMediaBytes)
 		artifact, err := fixture.Store.Artifacts().CreateArtifact(ctx, artifactstore.CreateArtifactInput{
 			ProjectID: kernelTestProjectID, AgentID: agentID, ContentType: "image/png",
 			Filename: fmt.Sprintf("frame-%d.png", i), Content: data.Bytes(),
@@ -273,31 +278,20 @@ func TestAgentExecutorKeepsFittingHistoryAfterProviderMediaPruning(t *testing.T)
 				Body: io.NopCloser(strings.NewReader(response))}, nil
 		})},
 	}
-	admit := func(text string, attached []artifactstore.ArtifactRecord, now time.Time) ModelWorkExecution {
-		blocks := []map[string]string{{"type": "text", "text": text}}
-		for _, artifact := range attached {
-			blocks = append(blocks, map[string]string{"type": "media_ref", "artifact_id": artifact.ID.String()})
-		}
-		_, _, _, err := fixture.Store.Execution().CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
-			ProjectID: kernelTestProjectID, AgentID: agentID, Actor: kernelTestOmnaraActorParams(t, userID),
-			ContentBlocks: mustKernelJSON(blocks), IdempotencyKey: text,
-		})
-		require.NoError(t, err)
-		claim, found, err := fixture.Store.Execution().ClaimNextAgentWork(ctx, kernelTestClaimInput(now))
-		require.NoError(t, err)
-		require.True(t, found)
-		require.Equal(t, executionstore.AgentWorkModel, claim.Kind)
-		return modelWorkExecutionFromClaimForKernelTest(claim, now)
-	}
 	now := fixture.Now.Add(time.Second)
 	executor := AgentExecutor{Store: fixture.Store, ModelResolver: liveTestModelResolver(fixture.Store, client),
 		Now: func() time.Time { return now }}
-	first := admit("Remember these three historical images.", artifacts, now)
+	first := fixture.admitImages(t, agentID, userID, "Remember these historical images.", artifacts, now)
 	require.NoError(t, executor.ExecuteModelWork(ctx, first))
 	require.Equal(t, [][][32]byte{imageDigests}, sentImages)
+	saved, err := fixture.Store.Artifacts().ListModelArtifacts(ctx, kernelTestProjectID, agentID,
+		[]uuid.UUID{artifacts[0].ID})
+	require.NoError(t, err)
+	require.Len(t, saved, 1)
+	require.Equal(t, artifactstore.ImageOriginal, saved[0].Image)
 	fixture.releaseModelRuntimeLock(t, ctx, first)
 	now = now.Add(time.Second)
-	second := admit("Compare the earlier images with this image again.", artifacts[:1], now)
+	second := fixture.admitImages(t, agentID, userID, "Compare this image with the earlier ones.", artifacts[:1], now)
 	require.NoError(t, executor.ExecuteModelWork(ctx, second))
 	var compactions int
 	require.NoError(t, fixture.Pool.QueryRow(ctx,
@@ -305,5 +299,130 @@ func TestAgentExecutorKeepsFittingHistoryAfterProviderMediaPruning(t *testing.T)
 		agentID).Scan(&compactions))
 	require.Zero(t, compactions)
 	require.Len(t, sentImages, 2)
-	require.Equal(t, [][32]byte{imageDigests[1], imageDigests[2], imageDigests[0]}, sentImages[1])
+	require.Equal(t, append(imageDigests[1:], imageDigests[0]), sentImages[1])
+}
+
+func (f kernelFixture) admitImages(
+	t *testing.T, agentID, userID uuid.UUID, text string, attached []artifactstore.ArtifactRecord, now time.Time,
+) ModelWorkExecution {
+	t.Helper()
+	ctx := t.Context()
+	blocks := []map[string]string{{"type": "text", "text": text}}
+	for _, artifact := range attached {
+		blocks = append(blocks, map[string]string{"type": "media_ref", "artifact_id": artifact.ID.String()})
+	}
+	_, _, _, err := f.Store.Execution().CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
+		ProjectID: kernelTestProjectID, AgentID: agentID, Actor: kernelTestOmnaraActorParams(t, userID),
+		ContentBlocks: mustKernelJSON(blocks), IdempotencyKey: text,
+	})
+	require.NoError(t, err)
+	claim, found, err := f.Store.Execution().ClaimNextAgentWork(ctx, kernelTestClaimInput(now))
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, executionstore.AgentWorkModel, claim.Kind)
+	return modelWorkExecutionFromClaimForKernelTest(claim, now)
+}
+
+type modelBlobReads struct {
+	blobstore.Store
+	keys      []string
+	failWrite bool
+}
+
+func (b *modelBlobReads) GetBlob(ctx context.Context, key string) ([]byte, blobstore.Metadata, error) {
+	b.keys = append(b.keys, key)
+	return b.Store.GetBlob(ctx, key)
+}
+
+func (b *modelBlobReads) PutBlob(ctx context.Context, key string, data []byte) (blobstore.Metadata, error) {
+	if b.failWrite {
+		return blobstore.Metadata{}, io.ErrClosedPipe
+	}
+	return b.Store.PutBlob(ctx, key, data)
+}
+
+func TestModelImageReusedAcrossWorkers(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newKernelFixture(t, ctx)
+	agent, user := f.createAgent(t, ctx, "openai/test", f.Now)
+	frame := image.NewGray(image.Rect(0, 0, 8000, 1000))
+	draw.Draw(frame, image.Rect(4000, 0, 4001, 1000), image.White, image.Point{}, draw.Src)
+	var buf bytes.Buffer
+	encoder := png.Encoder{CompressionLevel: png.NoCompression}
+	require.NoError(t, encoder.Encode(&buf, frame))
+	file, err := f.Store.Artifacts().CreateArtifact(ctx, artifactstore.CreateArtifactInput{
+		ProjectID: kernelTestProjectID, AgentID: agent, ContentType: "image/png", Content: buf.Bytes(),
+	})
+	require.NoError(t, err)
+	truncated, err := f.Store.Artifacts().CreateArtifact(ctx, artifactstore.CreateArtifactInput{
+		ProjectID: kernelTestProjectID, AgentID: agent, ContentType: "image/png", Content: buf.Bytes()[:64],
+	})
+	require.NoError(t, err)
+	files := []artifactstore.ArtifactRecord{file, file, file, file, truncated}
+	input := f.admitImages(t, agent, user, "Compare.", files, f.Now)
+	blobs := &modelBlobReads{Store: integrationblob.MustOpen(t, ctx)}
+	client := openaichatcompletions.Client{
+		BaseURL: "https://openrouter.ai/api/v1", EndpointPath: "/chat/completions", ProviderModelSlug: "openrouter/auto",
+	}
+	build := func() modelcontext.Bundle {
+		t.Helper()
+		blobs.keys = nil
+		builder := modelcontext.Builder{
+			Store:  modelcontext.NewStore(f.Store.Execution(), artifactstore.New(f.Pool, blobs), f.Store.Integrations()),
+			Skills: f.Store.Skills(),
+		}
+		bundle, err := builder.Build(ctx, modelcontext.BuildInput{
+			ProjectID: kernelTestProjectID, AgentID: agent, TurnID: input.TurnID, OpeningInputIDs: input.InputIDs,
+			Now: input.Now, MediaProjector: model.MediaProjectorForClient(client),
+		})
+		require.NoError(t, err)
+		return bundle
+	}
+	project := func() model.PreparedRequest {
+		t.Helper()
+		request, err := client.Project(ctx, model.PrepareInput{
+			Context: build(), Policy: model.RequestPolicy{MaxOutputTokens: 1024},
+		})
+		require.NoError(t, err)
+		require.Len(t, request.RenderedMedia, 4)
+		return request
+	}
+	blobs.failWrite = true
+	uncached := project()
+	require.Len(t, blobs.keys, 2)
+	require.Contains(t, string(uncached.Body), modelcontext.ArtifactPublicID(truncated.ID.String()))
+	blobs.failWrite = false
+	first := project()
+	require.Equal(t, uncached.InputFingerprint, first.InputFingerprint)
+	require.Len(t, blobs.keys, 1)
+	source := blobs.keys[0]
+	sent := first.RenderedMedia[0]
+	require.True(t, sent.MultiModelEstimate)
+	url := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(sent.Media.Data)
+	require.Equal(t, 4, strings.Count(string(first.Body), url))
+	img, err := jpeg.Decode(bytes.NewReader(sent.Media.Data))
+	require.NoError(t, err)
+	require.Equal(t, image.Pt(2000, 250), img.Bounds().Size())
+	line, _, _, _ := img.At(1000, 60).RGBA()
+	require.Greater(t, line, uint32(0x1000), "the one-pixel line should survive downsampling")
+
+	require.Equal(t, first.InputFingerprint, project().InputFingerprint)
+	require.Len(t, blobs.keys, 1)
+	preview := blobs.keys[0]
+	require.NotEqual(t, source, preview)
+	require.NoError(t, blobs.DeleteBlob(ctx, preview))
+	require.Equal(t, first.InputFingerprint, project().InputFingerprint)
+	require.Equal(t, []string{preview, source}, blobs.keys)
+	require.Equal(t, first.InputFingerprint, project().InputFingerprint)
+	require.Equal(t, []string{preview}, blobs.keys)
+
+	client.ModelCapabilities = model.Capabilities{ContextWindowTokens: 100_000, InputModalities: []string{"text"}}
+	_, err = model.PrepareForSend(ctx, client, model.PrepareForSendInput{
+		Context: build(), Policy: model.RequestPolicy{MaxOutputTokens: 1024},
+	})
+	var providerErr model.ProviderError
+	require.ErrorAs(t, err, &providerErr)
+	require.Equal(t, "unsupported_input_modality", providerErr.Code)
+	require.Empty(t, blobs.keys)
 }

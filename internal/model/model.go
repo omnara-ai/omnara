@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/omnara-ai/omnara/internal/agentconfig"
+	"github.com/omnara-ai/omnara/internal/log/logent"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
@@ -94,7 +95,13 @@ type imagelessMediaProjector struct {
 }
 
 func (p imagelessMediaProjector) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontext.RenderedMedia {
-	return slices.DeleteFunc(p.projector.ProjectRenderedMedia(bundle), func(media modelcontext.RenderedMedia) bool {
+	media := p.projector.ProjectRenderedMedia(bundle)
+	for i := range media {
+		if media[i].Opening && media[i].Media.Kind == modelcontext.AttachmentKindImage {
+			media[i].Representation = modelcontext.MediaRepresentationUnsupported
+		}
+	}
+	return slices.DeleteFunc(media, func(media modelcontext.RenderedMedia) bool {
 		return media.Media.Kind == modelcontext.AttachmentKindImage && !media.Opening
 	})
 }
@@ -167,6 +174,16 @@ type PrepareInput struct {
 
 func (in PrepareInput) History() ([]modelcontext.HistoryEntry, error) {
 	return in.history.Build(in.Context)
+}
+
+type MediaOmissions struct {
+	BodyLimitArtifacts int
+	OriginalBodyBytes  int
+	BodyLimitBytes     int
+}
+
+func (o MediaOmissions) Log(ctx context.Context) {
+	logent.ModelRequestMediaOmittedForBodyLimit(ctx, o.BodyLimitArtifacts, o.OriginalBodyBytes, o.BodyLimitBytes)
 }
 
 type PreparedRequest struct {

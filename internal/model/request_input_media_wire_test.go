@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"image"
+	"image/jpeg"
 	"image/png"
 	"strings"
 	"testing"
@@ -121,7 +122,7 @@ func TestOpenRouterFallbackModelsBudgetLargestImageCandidate(t *testing.T) {
 		gpt     = "openai/gpt-5.6"
 	)
 	var data bytes.Buffer
-	require.NoError(t, png.Encode(&data, image.NewGray(image.Rect(0, 0, 3840, 2160))))
+	require.NoError(t, jpeg.Encode(&data, image.NewGray(image.Rect(0, 0, 2000, 1125)), nil))
 	media := modelcontext.ResolvedMedia{
 		ArtifactID: imageID, Kind: modelcontext.AttachmentKindImage, MediaType: "image/png",
 		SizeBytes: int64(data.Len()), Data: data.Bytes(),
@@ -148,7 +149,6 @@ func TestOpenRouterFallbackModelsBudgetLargestImageCandidate(t *testing.T) {
 			bundle := measuredInputBundle(t, tc.client)
 			bundle.Messages[0].Content = json.RawMessage(`[{"type":"media_ref","artifact_id":"` + imageID + `"}]`)
 			bundle.ResolvedMedia = map[string]modelcontext.ResolvedMedia{imageID: media}
-			bundle.ImagePreviews = modelcontext.NewImagePreviews()
 			setMeasuredInputFingerprint(t, tc.client, &bundle)
 			bundle.Messages = append(bundle.Messages, modelcontext.Message{
 				Role: modelprotocol.RoleAssistant, Sequence: 4, StopReason: modelenvelope.StopReasonError,

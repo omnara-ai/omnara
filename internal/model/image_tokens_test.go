@@ -244,6 +244,18 @@ func TestAmbiguousOpenAICompatibleAliasUsesGenericImageFallback(t *testing.T) {
 	}
 }
 
+func TestImageMeasurementDistinguishesRoutersFromProxiedModels(t *testing.T) {
+	for slug, dynamic := range map[string]bool{
+		"~openrouter/auto-code":                    true,
+		"@preset/support":                          true,
+		"openrouter/google/gemini-3-pro":           false,
+		"anthropic/claude-sonnet-5@preset/support": false,
+	} {
+		route := ProviderRoute{BaseURL: "https://openrouter.ai/api/v1", ProviderModelSlug: slug}
+		assert.Equal(t, dynamic, route.ImageModels(nil).multiModel, slug)
+	}
+}
+
 func TestOpenAICompatibleFallbacksUseLargestImageEstimate(t *testing.T) {
 	got := imageTokensForModels([]string{"anthropic/claude-sonnet-4.6", "openai/gpt-5.6"}, image.Pt(3840, 2160))
 	require.Equal(t, 9_792, got, "fallback estimate")
@@ -255,7 +267,7 @@ func TestUnknownOpenAIModelUsesWorstKnownAspectRatioFormula(t *testing.T) {
 }
 
 func TestProviderImageTokenEstimateFallbacksAreConservative(t *testing.T) {
-	size := imageDimensions([]byte("not an image"))
+	size := image.Point{}
 	for slug, want := range map[string]int{
 		"claude-sonnet-4-6":              anthropicStandardMaxImageTokens,
 		"us.anthropic.claude-sonnet-4-6": anthropicStandardMaxImageTokens,

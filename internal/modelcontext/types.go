@@ -38,7 +38,6 @@ type Bundle struct {
 	ToolResults               []ToolResultRef          `json:"tool_results"`
 	ContextCheckpoint         *CheckpointRef           `json:"context_checkpoint,omitempty"`
 	ResolvedMedia             map[string]ResolvedMedia `json:"resolved_media,omitempty"`
-	ImagePreviews             *ImagePreviews           `json:"-"`
 	RenderedMedia             []RenderedMedia          `json:"-"`
 	OutputNoProgressRetries   int                      `json:"output_no_progress_retries,omitempty"`
 }
@@ -73,7 +72,6 @@ func (o ResolvedMediaOccurrence) IsToolResult() bool {
 }
 
 type RenderedMedia struct {
-	OmissionReason     string
 	Opening            bool
 	Occurrence         MediaOccurrenceRef
 	Media              ResolvedMedia
@@ -84,8 +82,9 @@ type RenderedMedia struct {
 }
 
 const (
-	MediaRepresentationInline     = "inline"
-	MediaRepresentationInlineText = "inline_text"
+	MediaRepresentationInline      = "inline"
+	MediaRepresentationInlineText  = "inline_text"
+	MediaRepresentationUnsupported = "unsupported"
 )
 
 const (

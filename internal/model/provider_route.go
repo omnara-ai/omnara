@@ -28,7 +28,7 @@ func (r ProviderRoute) isOpenRouter() bool {
 	return r.APIVariant == modelprotocol.APIVariantOpenRouter || IsOpenRouterHost(r.BaseURL)
 }
 
-func (r ProviderRoute) isBedrock() bool {
+func (r ProviderRoute) IsBedrock() bool {
 	return r.APIVariant == modelprotocol.APIVariantBedrock ||
 		modelprotocol.ParseBedrockHost(hostname(r.BaseURL)).Service != ""
 }
@@ -37,50 +37,26 @@ type ImageModels struct {
 	slugs             []string
 	anthropicMessages bool
 	multiModel        bool
-	maxImageBytes     int
 }
-
-// https://platform.claude.com/docs/en/build-with-claude/vision#request-limits
-const (
-	anthropicImageBytes = 10_000_000 / 4 * 3
-	bedrockImageBytes   = 5_000_000 / 4 * 3
-)
 
 func (r ProviderRoute) ImageModels(options json.RawMessage) ImageModels {
 	router := r.isOpenRouter()
 	if !router && r.APIFormat == modelprotocol.APIFormatAnthropicMessages {
-		limit := anthropicImageBytes
-		if r.isBedrock() {
-			limit = bedrockImageBytes
-		}
-		return ImageModels{slugs: []string{r.ProviderModelSlug}, anthropicMessages: true, maxImageBytes: limit}
+		return ImageModels{slugs: []string{r.ProviderModelSlug}, anthropicMessages: true}
 	}
 
 	slugs := []string{r.ProviderModelSlug}
-	dynamic := false
 	if router {
 		slugs = r.openRouterModels(options)
-		// https://openrouter.ai/docs/guides/features/presets#using-presets
 		for i, slug := range slugs {
-			name, _, preset := strings.Cut(slug, "@preset/")
-			slugs[i] = name
-			if preset && name == "" {
-				dynamic = true
-			}
+			slugs[i], _, _ = strings.Cut(slug, "@preset/")
 		}
 	}
-	dynamic = dynamic || slices.ContainsFunc(slugs, isAutoRouter)
-	m := ImageModels{slugs: slugs, multiModel: dynamic || len(slugs) > 1}
-	if dynamic || slices.ContainsFunc(slugs, IsClaudeFamilyModelSlug) {
-		m.maxImageBytes = bedrockImageBytes
-	}
-	return m
-}
-
-// https://openrouter.ai/docs/guides/routing/routers/auto-router
-func isAutoRouter(slug string) bool {
-	name, _, _ := strings.Cut(normalizedProviderModelSlug(slug), ":")
-	return name == "openrouter/auto" || name == "openrouter/auto-code" || name == "openrouter/auto-beta"
+	dynamic := slices.ContainsFunc(slugs, func(slug string) bool {
+		name, routed := strings.CutPrefix(normalizedProviderModelSlug(slug), "openrouter/")
+		return slug == "" || routed && !strings.Contains(name, "/")
+	})
+	return ImageModels{slugs: slugs, multiModel: dynamic || len(slugs) > 1}
 }
 
 func (r ProviderRoute) openRouterModels(options json.RawMessage) []string {

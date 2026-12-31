@@ -12,17 +12,15 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 )
 
-const anthropicMessagesRequestBodyLimit = 32_000_000 - 1024
-
-func (c Client) prepareWithinRequestBodyLimit(
-	ctx context.Context,
-	input model.PrepareInput,
-	limit int,
-) (model.PreparedRequest, error) {
-	return c.buildWithinRequestBodyLimit(ctx, input, limit, c.routeClient().Prepare)
+// https://platform.claude.com/docs/en/api/overview#request-size-limits
+func (c Client) requestBodyLimit() int {
+	if c.providerRoute().IsBedrock() {
+		return 20_000_000 - 1024
+	}
+	return 32_000_000 - 1024
 }
 
-func (c Client) buildWithinRequestBodyLimit(
+func buildWithinRequestBodyLimit(
 	ctx context.Context,
 	input model.PrepareInput,
 	limit int,
@@ -35,7 +33,7 @@ func (c Client) buildWithinRequestBodyLimit(
 		if err != nil {
 			return model.PreparedRequest{}, err
 		}
-		if limit <= 0 || len(prepared.Body) <= limit {
+		if len(prepared.Body) <= limit {
 			if len(omittedArtifacts) > 0 {
 				prepared.MediaOmissions.BodyLimitArtifacts = len(omittedArtifacts)
 				prepared.MediaOmissions.OriginalBodyBytes = oversizedBodyBytes
@@ -43,13 +41,34 @@ func (c Client) buildWithinRequestBodyLimit(
 			}
 			return prepared, nil
 		}
-		oldest := slices.IndexFunc(prepared.RenderedMedia, func(part modelcontext.RenderedMedia) bool {
+		if oversizedBodyBytes == 0 {
+			oversizedBodyBytes = len(prepared.Body)
+			input.Context.Messages = slices.Clone(input.Context.Messages)
+			input.Context.ToolResults = slices.Clone(input.Context.ToolResults)
+		}
+		excess := len(prepared.Body) - limit
+		history := slices.ContainsFunc(prepared.RenderedMedia, func(part modelcontext.RenderedMedia) bool {
 			return !part.Opening
 		})
-		if oldest < 0 {
-			oldest = slices.IndexFunc(prepared.RenderedMedia, input.Context.IsExpandedPreview)
+		dropped := false
+		for _, part := range prepared.RenderedMedia {
+			if part.Opening && (history || !part.Media.ExpandedPreview) {
+				continue
+			}
+			if err := input.Context.OmitForBodyLimit(part); err != nil {
+				return model.PreparedRequest{}, route.SetupError{Err: err}
+			}
+			dropped = true
+			omittedArtifacts[part.Media.ArtifactID] = true
+			if part.Representation == modelcontext.MediaRepresentationInlineText {
+				break
+			}
+			excess -= base64.StdEncoding.EncodedLen(len(part.Media.Data))
+			if excess <= 0 {
+				break
+			}
 		}
-		if oldest < 0 {
+		if !dropped {
 			return model.PreparedRequest{}, route.SetupError{
 				Kind: model.ErrorKindInvalidRequest,
 				Err: fmt.Errorf(
@@ -58,16 +77,6 @@ func (c Client) buildWithinRequestBodyLimit(
 				),
 			}
 		}
-		if oversizedBodyBytes == 0 {
-			oversizedBodyBytes = len(prepared.Body)
-			input.Context.Messages = slices.Clone(input.Context.Messages)
-			input.Context.ToolResults = slices.Clone(input.Context.ToolResults)
-		}
-		part := prepared.RenderedMedia[oldest]
-		if err := input.Context.OmitForBodyLimit(part); err != nil {
-			return model.PreparedRequest{}, route.SetupError{Err: err}
-		}
-		omittedArtifacts[part.Media.ArtifactID] = true
 	}
 }
 

@@ -96,6 +96,7 @@ func TestMediaProjectorOmitsHistoricalImagesForTextOnlyModels(t *testing.T) {
 			})
 			require.Len(t, opening, 1, "projected media")
 			require.Equal(t, artifactID, opening[0].Media.ArtifactID, "projected media")
+			require.Equal(t, modelcontext.MediaRepresentationUnsupported, opening[0].Representation)
 		})
 	}
 }

@@ -33,17 +33,9 @@ func ModelProviderFallbackCredentialSkipped(
 	log.Escalate(ctx, log.WarnLevel)
 }
 
-func ModelContextMediaOmitted(ctx context.Context, count int, bytes int64, budget int64) {
-	if count <= 0 {
-		return
-	}
-	log.Attach(ctx, log.Fields{
-		"model_context.media_omitted.count":  count,
-		"model_context.media_omitted.bytes":  bytes,
-		"model_context.media_omitted.reason": "resolved_media_byte_budget",
-		"model_context.media_byte_budget":    budget,
-	})
-	log.Level(ctx, log.WarnLevel)
+func ModelImageCacheWriteFailed(ctx context.Context, err error) {
+	log.Attach(ctx, log.Fields{"model_context.image_cache_write_error": err.Error()})
+	log.Escalate(ctx, log.WarnLevel)
 }
 
 func ModelPreviewOmissions(ctx context.Context, unavailable, overBudget int) {
