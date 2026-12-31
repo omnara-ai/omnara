@@ -161,6 +161,20 @@ func TestOverviewAgentPlans(t *testing.T) {
 		}
 	}
 
+	sorted := integrationdb.GeneratedQuery(t, "../internal/dbsqlc/agent_runtime.sql.go", "ListAgentsForProjects")
+	for _, archived := range []bool{false, true} {
+		for mode, raw := range integrationdb.PreparedPlans(t, tx, sorted, true, "updated_at", both, archived,
+			"", nil, nil, false, "", false, "", uuid.Nil, 16) {
+			plan := integrationdb.ReadPlan(t, raw)
+			require.Equal(t, 16.0, plan.Rows, mode)
+			plan.Walk(func(node integrationdb.PlanNode) {
+				if node.Type == "Nested Loop" || strings.HasSuffix(node.Type, " Join") {
+					require.LessOrEqual(t, node.Rows*node.Loops, 16.0, "%s archived=%t: %s", mode, archived, raw)
+				}
+			})
+		}
+	}
+
 	projects := fmt.Sprintf("'{%s,%s}'", testProjectID, uuid.New())
 	for _, q := range []struct {
 		file, name, args string
