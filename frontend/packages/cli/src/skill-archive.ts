@@ -17,9 +17,15 @@ export const zCreateSkillCliBody = z.object({
 
 const ARCHIVE_SUFFIXES = ['.zip', '.tar.gz', '.tgz']
 
+// The dashboard skips the same directories when it zips a folder.
+function isIgnoredDir(name: string): boolean {
+  return name.startsWith('.') || name === 'node_modules'
+}
+
 async function packDirectory(dir: string): Promise<File> {
   const root = resolve(dir)
   const name = basename(root)
+  const rootEntry = `./${name}`
   const stream = tar.create(
     {
       cwd: dirname(root),
@@ -34,10 +40,10 @@ async function packDirectory(dir: string): Promise<File> {
         if (!entry.isDirectory() && !entry.isFile()) {
           throw new CliInputError(`cannot pack ${path}: not a regular file`)
         }
-        return true
+        return path === rootEntry || !entry.isDirectory() || !isIgnoredDir(basename(path))
       },
     },
-    [`./${name}`],
+    [rootEntry],
   )
   const archive = await new Response(stream).blob()
   return new File([archive], `${name}.tar.gz`)
