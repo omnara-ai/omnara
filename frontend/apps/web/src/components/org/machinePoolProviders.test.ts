@@ -7,6 +7,7 @@ import {
   machinePoolCreatableProviders,
   machinePoolCreateRequest,
   machinePoolFormFromPool,
+  machinePoolProviderLabel,
   machinePoolUpdateRequest,
 } from './MachinePoolDialogState'
 
@@ -53,5 +54,22 @@ describe('Docker machine pools', () => {
       default_machine_cpu: 1,
       default_machine_provider_options: { image: 'buildpack-deps:24.04-curl' },
     })
+  })
+})
+
+describe('Luxor machine pools created as Tenki, its former name', () => {
+  const pool = machinePool({ provider: 'tenki' })
+
+  it('are shown as Luxor and can still be edited', () => {
+    const values = machinePoolFormFromPool(pool)
+    if (!values) throw new Error('Expected Luxor pool form')
+    expect(machinePoolProviderLabel(pool.provider)).toBe('Luxor')
+    expect(machinePoolUpdateRequest(pool, { ...values, cpu: '4' }).default_machine_cpu).toBe(4)
+  })
+
+  it('cannot be created under the former name', () => {
+    const values = machinePoolCreatableProviders(true).map((option) => option.value)
+    expect(values).toContain('luxor')
+    expect(values).not.toContain('tenki')
   })
 })

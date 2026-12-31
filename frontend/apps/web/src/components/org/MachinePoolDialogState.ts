@@ -41,6 +41,7 @@ import {
 } from './machinePoolValidation'
 
 export const machinePoolProviders = Object.entries(machinePoolProviderDefinitions)
+  .filter(([value]) => value !== 'tenki')
   .map(([value, definition]) => ({ value, label: definition.label }))
   .sort((a, b) => a.label.localeCompare(b.label))
 
@@ -57,7 +58,7 @@ function scopedProviderConfig(
 }
 
 export function machinePoolProviderLabel(provider: string) {
-  return machinePoolProviders.find((option) => option.value === provider)?.label ?? provider
+  return isMachinePoolProvider(provider) ? machinePoolProviderDefinitions[provider].label : provider
 }
 
 export interface MachinePoolFormValues {
@@ -192,6 +193,7 @@ export function machinePoolCreateRequest(values: MachinePoolFormValues): CreateM
     case 'arker':
     case 'docker':
     case 'freestyle':
+    case 'luxor':
     case 'modal':
     case 'tenki':
     case 'unikraft':
@@ -360,6 +362,7 @@ export function machinePoolUpdateRequest(
     case 'arker':
     case 'docker':
     case 'freestyle':
+    case 'luxor':
     case 'modal':
     case 'tenki':
     case 'unikraft':
@@ -454,6 +457,7 @@ function clusterMachinePoolUpdateRequest(
     case 'arker':
     case 'docker':
     case 'freestyle':
+    case 'luxor':
     case 'modal':
     case 'tenki':
     case 'unikraft':

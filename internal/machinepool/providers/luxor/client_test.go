@@ -1,4 +1,4 @@
-package tenki
+package luxor
 
 import (
 	"encoding/json"
@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestTenkiRESTClientSessionLifecycle(t *testing.T) {
+func TestLuxorRESTClientSessionLifecycle(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer tk_test" ||
 			r.Header.Get("Content-Type") != "application/json" ||
@@ -63,7 +63,7 @@ func TestTenkiRESTClientSessionLifecycle(t *testing.T) {
 	require.NoError(t, client.Delete(t.Context(), "missing"))
 }
 
-func TestTenkiRESTClientListsAllPages(t *testing.T) {
+func TestLuxorRESTClientListsAllPages(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body listRequest
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -87,7 +87,7 @@ func TestTenkiRESTClientListsAllPages(t *testing.T) {
 	require.Equal(t, []session{{ID: "a", State: "RUNNING"}, {ID: "b", State: "TERMINATED"}}, sessions)
 }
 
-func TestTenkiRESTClientRejectsRepeatedPageToken(t *testing.T) {
+func TestLuxorRESTClientRejectsRepeatedPageToken(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"sessions":[],"nextPageToken":"same"}`))
 	}))
@@ -97,7 +97,7 @@ func TestTenkiRESTClientRejectsRepeatedPageToken(t *testing.T) {
 	require.ErrorContains(t, err, "repeated a page token")
 }
 
-func TestTenkiRESTClientDoesNotExposeErrorResponse(t *testing.T) {
+func TestLuxorRESTClientDoesNotExposeErrorResponse(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Retry-After", "7")
 		w.WriteHeader(http.StatusTooManyRequests)
@@ -106,7 +106,7 @@ func TestTenkiRESTClientDoesNotExposeErrorResponse(t *testing.T) {
 	defer server.Close()
 
 	_, _, err := newRESTClient(server.URL, "tk_test", server.Client()).Get(t.Context(), "s1")
-	require.EqualError(t, err, "tenki API returned HTTP 429 (resource_exhausted)")
+	require.EqualError(t, err, "luxor API returned HTTP 429 (resource_exhausted)")
 	delay, ok := providers.RetryAfter(err)
 	require.True(t, ok)
 	require.Equal(t, 7*time.Second, delay)

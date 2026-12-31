@@ -26,10 +26,11 @@ const (
 	Docker     = "docker"
 	E2B        = "e2b"
 	Freestyle  = "freestyle"
+	Luxor      = "luxor"
 	Modal      = "modal"
 	Novita     = "novita"
 	Superserve = "superserve"
-	Tenki      = "tenki"
+	Tenki      = "tenki" // The former name of Luxor, which pools created before the rename still have.
 	Unikraft   = "unikraft"
 )
 

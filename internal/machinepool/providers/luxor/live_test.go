@@ -1,4 +1,4 @@
-package tenki
+package luxor
 
 import (
 	"context"
@@ -14,10 +14,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestTenkiProviderLiveSmoke(t *testing.T) {
-	token := strings.TrimSpace(os.Getenv("TENKI_API_KEY"))
+func TestLuxorProviderLiveSmoke(t *testing.T) {
+	token := strings.TrimSpace(os.Getenv("LUXOR_API_KEY"))
 	if token == "" {
-		t.Skip("TENKI_API_KEY is required")
+		t.Skip("LUXOR_API_KEY is required")
 	}
 	omnaraPublicURL := strings.TrimSpace(os.Getenv("OMNARA_PUBLIC_URL"))
 	if omnaraPublicURL == "" {
@@ -53,7 +53,7 @@ func TestTenkiProviderLiveSmoke(t *testing.T) {
 			}
 			foundID, found, err := machineProvider.InspectMachine(cleanupCtx, installationID, machineID, provisioning, "")
 			if err != nil {
-				t.Errorf("find live tenki session for cleanup: %v", err)
+				t.Errorf("find live luxor session for cleanup: %v", err)
 				return
 			}
 			if found {
@@ -64,7 +64,7 @@ func TestTenkiProviderLiveSmoke(t *testing.T) {
 			return
 		}
 		assert.NoError(t, machineProvider.DeleteMachine(cleanupCtx, installationID, machineID, provisioning, id),
-			"delete live tenki session")
+			"delete live luxor session")
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()

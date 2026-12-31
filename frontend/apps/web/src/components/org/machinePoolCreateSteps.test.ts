@@ -36,8 +36,8 @@ describe('machinePoolCreateStepValid', () => {
 
     expect(machinePoolCreateStepValid('image', blaxel)).toBe(true)
     expect(machinePoolCreateStepValid('image', { ...blaxel, image: ' ' })).toBe(false)
-    const tenki = machinePoolFormAfterProviderChange(blaxel, 'tenki')
-    expect(machinePoolCreateStepValid('image', { ...tenki, image: '' })).toBe(true)
+    const luxor = machinePoolFormAfterProviderChange(blaxel, 'luxor')
+    expect(machinePoolCreateStepValid('image', { ...luxor, image: '' })).toBe(true)
 
     expect(machinePoolCreateStepValid('capacity', blaxel)).toBe(true)
     expect(machinePoolCreateStepValid('capacity', { ...blaxel, location: '' })).toBe(false)
@@ -117,11 +117,11 @@ describe('machinePoolFieldErrors', () => {
       maxMachineMemoryGb: 'Enter a size of 8 GB or more, or leave it empty.',
     })
     expect(machinePoolFieldGroup.maxMachineMemoryGb).toBe('capacity')
-    const tenki = machinePoolFormAfterProviderChange(blaxel, 'tenki')
-    const cpu = machinePoolFieldErrors({ ...tenki, cpu: '4', maxMachineCpu: '2' })
+    const luxor = machinePoolFormAfterProviderChange(blaxel, 'luxor')
+    const cpu = machinePoolFieldErrors({ ...luxor, cpu: '4', maxMachineCpu: '2' })
     expect(cpu.maxMachineCpu).toBe('Enter a whole number of 4 or more, or leave it empty.')
     expect(
-      machinePoolFieldErrors({ ...tenki, cpu: '4', maxMachineCpu: '4' }).maxMachineCpu,
+      machinePoolFieldErrors({ ...luxor, cpu: '4', maxMachineCpu: '4' }).maxMachineCpu,
     ).toBeUndefined()
     expect(machinePoolFieldErrors({ ...blaxel, memoryGb: '8' }).maxMachineMemoryGb).toBeUndefined()
   })

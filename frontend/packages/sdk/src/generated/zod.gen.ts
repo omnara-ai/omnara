@@ -2882,6 +2882,7 @@ export const zCreateMachinePoolRequest = zCreateMachinePoolRequestBase.and(z.uni
             'arker',
             'docker',
             'freestyle',
+            'luxor',
             'modal',
             'tenki',
             'unikraft'

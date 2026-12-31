@@ -1,4 +1,4 @@
-package tenki
+package luxor
 
 import (
 	"context"
@@ -94,9 +94,9 @@ func (p *provider) ProvisionMachine(
 		if err != nil {
 			p.createAttempted = !isTooManyRequests(err)
 			if p.createAttempted && rejectedBeforeCreate(err) {
-				return result, fmt.Errorf("create tenki session: %w: %w", err, providers.ErrPermanent)
+				return result, fmt.Errorf("create luxor session: %w: %w", err, providers.ErrPermanent)
 			}
-			return result, fmt.Errorf("create tenki session: %w", err)
+			return result, fmt.Errorf("create luxor session: %w", err)
 		}
 	} else {
 		var found bool
@@ -106,7 +106,7 @@ func (p *provider) ProvisionMachine(
 		}
 		if !found {
 			return result, errors.New(
-				"tenki create outcome is unknown; waiting to discover the existing session instead of creating a duplicate",
+				"luxor create outcome is unknown; waiting to discover the existing session instead of creating a duplicate",
 			)
 		}
 	}
@@ -115,7 +115,7 @@ func (p *provider) ProvisionMachine(
 	}
 	result.ProviderResourceID = current.ID
 	if !current.Sticky {
-		return result, errors.New("tenki session is not sticky")
+		return result, errors.New("luxor session is not sticky")
 	}
 	return result, nil
 }
@@ -137,7 +137,7 @@ func (p *provider) ValidateMachineConfig(
 		size += len(key) + len(value) + runtimeEnvOverhead
 	}
 	if size > maxRuntimeEnvBytes {
-		return fmt.Errorf("tenki env and startup_script must total at most about %d bytes", maxRuntimeEnvBytes)
+		return fmt.Errorf("luxor env and startup_script must total at most about %d bytes", maxRuntimeEnvBytes)
 	}
 	return nil
 }
@@ -167,11 +167,11 @@ func ownershipMetadata(installationID, machineID uuid.UUID) (map[string]string, 
 func validateOwnedSession(current session, resourceID string, installationID, machineID uuid.UUID) error {
 	switch {
 	case current.ID == "":
-		return errors.New("tenki session is missing its id")
+		return errors.New("luxor session is missing its id")
 	case resourceID != "" && current.ID != resourceID:
-		return fmt.Errorf("tenki session %q was returned for resource id %q", current.ID, resourceID)
+		return fmt.Errorf("luxor session %q was returned for resource id %q", current.ID, resourceID)
 	case !ownedBy(current, installationID, machineID):
-		return fmt.Errorf("tenki session %q does not have the expected ownership metadata", current.ID)
+		return fmt.Errorf("luxor session %q does not have the expected ownership metadata", current.ID)
 	}
 	return nil
 }
@@ -200,10 +200,10 @@ func (p *provider) findOwned(
 			continue
 		}
 		if current.ID == "" {
-			return session{}, false, errors.New("owned tenki session is missing its id")
+			return session{}, false, errors.New("owned luxor session is missing its id")
 		}
 		if found.ID != "" {
-			return session{}, false, errors.New("multiple tenki sessions have the same Omnara ownership")
+			return session{}, false, errors.New("multiple luxor sessions have the same Omnara ownership")
 		}
 		found = current
 	}

@@ -1023,18 +1023,25 @@ func TestOpenAPIRequestValidatorEnforcesMachinePoolProviderShape(t *testing.T) {
 			want: http.StatusBadRequest,
 		},
 		{
-			name: "tenki",
-			body: `{"provider":"tenki",` + common +
+			name: "luxor",
+			body: `{"provider":"luxor",` + common +
 				`,"default_machine_cpu":1,"default_machine_memory_mb":1024,` +
 				`"max_total_cpu":4,"max_total_memory_mb":8192,"max_machine_cpu":2,"max_machine_memory_mb":4096}`,
 			want: http.StatusNoContent,
 		},
 		{
-			name: "tenki missing cpu",
-			body: `{"provider":"tenki",` + common +
+			name: "luxor missing cpu",
+			body: `{"provider":"luxor",` + common +
 				`,"default_machine_memory_mb":1024,"max_total_cpu":4,"max_total_memory_mb":8192,` +
 				`"max_machine_cpu":2,"max_machine_memory_mb":4096}`,
 			want: http.StatusBadRequest,
+		},
+		{
+			name: "tenki, the former name of luxor",
+			body: `{"provider":"tenki",` + common +
+				`,"default_machine_cpu":1,"default_machine_memory_mb":1024,` +
+				`"max_total_cpu":4,"max_total_memory_mb":8192,"max_machine_cpu":2,"max_machine_memory_mb":4096}`,
+			want: http.StatusNoContent,
 		},
 		{
 			name: "agent37",

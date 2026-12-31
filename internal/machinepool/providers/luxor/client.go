@@ -1,4 +1,4 @@
-package tenki
+package luxor
 
 import (
 	"context"
@@ -128,7 +128,7 @@ func (c *restClient) List(ctx context.Context) ([]session, error) {
 			return sessions, nil
 		}
 		if _, repeated := seenTokens[response.NextPageToken]; repeated {
-			return nil, errors.New("tenki session list repeated a page token")
+			return nil, errors.New("luxor session list repeated a page token")
 		}
 		seenTokens[response.NextPageToken] = struct{}{}
 		token = response.NextPageToken
@@ -161,7 +161,7 @@ func (c *restClient) call(ctx context.Context, method string, body, out any) err
 	response, err := providers.DoHTTPResponse(
 		ctx,
 		c.httpClient,
-		providers.Tenki,
+		providers.Luxor,
 		http.MethodPost,
 		c.baseURL+servicePath+method,
 		map[string]string{
@@ -187,7 +187,7 @@ func (c *restClient) call(ctx context.Context, method string, body, out any) err
 		return nil
 	}
 	if err := json.Unmarshal(response.Body, out); err != nil {
-		return fmt.Errorf("decode tenki response: %w", err)
+		return fmt.Errorf("decode luxor response: %w", err)
 	}
 	return nil
 }
@@ -204,9 +204,9 @@ type apiError struct {
 
 func (e apiError) Error() string {
 	if e.Code == "" {
-		return fmt.Sprintf("tenki API returned HTTP %d", e.StatusCode)
+		return fmt.Sprintf("luxor API returned HTTP %d", e.StatusCode)
 	}
-	return fmt.Sprintf("tenki API returned HTTP %d (%s)", e.StatusCode, e.Code)
+	return fmt.Sprintf("luxor API returned HTTP %d (%s)", e.StatusCode, e.Code)
 }
 
 func isNotFound(err error) bool {

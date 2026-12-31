@@ -16,10 +16,10 @@ import (
 	"github.com/omnara-ai/omnara/internal/machinepool/providers/docker"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers/e2b"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers/freestyle"
+	"github.com/omnara-ai/omnara/internal/machinepool/providers/luxor"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers/modal"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers/novita"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers/superserve"
-	"github.com/omnara-ai/omnara/internal/machinepool/providers/tenki"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers/unikraft"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/stretchr/testify/require"
@@ -27,7 +27,7 @@ import (
 
 func TestDefaultCatalogProviders(t *testing.T) {
 	catalog := DefaultCatalog()
-	require.Equal(t, 14, len(catalog.definitions), "default catalog providers")
+	require.Equal(t, 15, len(catalog.definitions), "default catalog providers")
 	for _, test := range []struct {
 		name       string
 		definition any
@@ -41,10 +41,11 @@ func TestDefaultCatalogProviders(t *testing.T) {
 		{name: "docker", definition: docker.Definition{}},
 		{name: "e2b", definition: e2b.Definition{}},
 		{name: "freestyle", definition: freestyle.Definition{}},
+		{name: "luxor", definition: luxor.Definition{}},
 		{name: "modal", definition: modal.Definition{}},
 		{name: "novita", definition: novita.Definition{}},
 		{name: "superserve", definition: superserve.Definition{}},
-		{name: "tenki", definition: tenki.Definition{}},
+		{name: "tenki", definition: luxor.Definition{}},
 		{name: "unikraft", definition: unikraft.Definition{}},
 	} {
 		definition, ok := catalog.definition(test.name)
@@ -113,7 +114,7 @@ func TestCatalogConfigurableMachineResources(t *testing.T) {
 	}{
 		{"agent37", true, true}, {"arker", true, true}, {"blaxel", false, true}, {"boxd", false, false},
 		{"createos", false, false}, {"daytona", false, false}, {"docker", true, true}, {"e2b", false, false},
-		{"freestyle", true, true},
+		{"freestyle", true, true}, {"luxor", true, true},
 		{"modal", true, true}, {"novita", false, false}, {"superserve", false, false}, {"tenki", true, true},
 		{"unikraft", true, true},
 	} {

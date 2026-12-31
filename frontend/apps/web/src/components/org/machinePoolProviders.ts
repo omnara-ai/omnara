@@ -171,15 +171,15 @@ const freestyle: MachinePoolProviderDefinition = {
   },
 }
 
-const tenki: MachinePoolProviderDefinition = {
-  label: 'Tenki',
+const luxor: MachinePoolProviderDefinition = {
+  label: 'Luxor',
   resource: {
     key: 'image',
     label: 'Image',
-    placeholder: 'Tenki base image',
+    placeholder: 'Luxor base image',
     optional: true,
     description:
-      'Leave empty to use the Tenki base image, or enter a Tenki registry image reference.',
+      'Leave empty to use the Luxor base image, or enter a Luxor registry image reference.',
     descriptionHref: 'https://luxor.ai/docs/sandbox/templates',
   },
   resources: { cpu: 'configured', memoryMb: 'configured' },
@@ -354,7 +354,8 @@ export const machinePoolProviderDefinitions = {
   docker,
   modal,
   freestyle,
-  tenki,
+  luxor,
+  tenki: luxor, // The former name of Luxor, which pools created before the rename still have.
   arker,
   boxd,
   createos,
