@@ -9,8 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/omnara-ai/omnara/internal/machinedaemon/localstore"
 	"github.com/omnara-ai/omnara/internal/processaction"
@@ -600,6 +602,52 @@ func TestReadProcessOutputWindowKeepsHeadAndTail(t *testing.T) {
 	window, err = readProcessOutputWindow(file, base, end, 110, 8, 0)
 	require.NoError(t, err)
 	require.Equal(t, outputWindow{Output: "abcdefgh", Start: 110, Next: 118, Truncated: true}, window)
+}
+
+func TestProcessOutputPagesKeepMultibyteCharactersWhole(t *testing.T) {
+	t.Parallel()
+
+	const text = "a日本語🚀é\n"
+	output := newTestProcessOutput(t)
+	_, err := output.Write([]byte(text))
+	require.NoError(t, err)
+	for maxBytes := utf8.UTFMax; maxBytes <= len(text); maxBytes++ {
+		var got strings.Builder
+		for cursor, truncated := int64(0), true; truncated; {
+			var page string
+			var next int64
+			page, _, next, truncated, err = output.Slice(cursor, maxBytes)
+			require.NoError(t, err)
+			require.Greater(t, next, cursor, "max bytes %d", maxBytes)
+			require.LessOrEqual(t, next-cursor, int64(maxBytes))
+			got.WriteString(page)
+			cursor = next
+		}
+		require.Equal(t, text, got.String(), "max bytes %d", maxBytes)
+	}
+
+	page, _, next, _, err := output.Slice(1, 2)
+	require.NoError(t, err)
+	require.Equal(t, "\uFFFD", page, "a page smaller than one character still advances")
+	require.Equal(t, int64(3), next)
+}
+
+func TestProcessOutputHeadAndTailKeepMultibyteCharactersWhole(t *testing.T) {
+	t.Parallel()
+
+	text := strings.Repeat("語", 20)
+	output := newTestProcessOutput(t)
+	_, err := output.Write([]byte(text))
+	require.NoError(t, err)
+
+	window, err := output.Window(0, 15, 5)
+	require.NoError(t, err)
+	require.Equal(t, outputWindow{
+		Output: "語", Tail: "語語語", HeadEnd: 3, TailStart: 51, Next: 60,
+	}, window)
+	omitted, _, _, _, err := output.Slice(window.HeadEnd, int(window.TailStart-window.HeadEnd))
+	require.NoError(t, err)
+	require.Equal(t, text, window.Output+omitted+window.Tail)
 }
 
 func TestOutputSettle(t *testing.T) {
