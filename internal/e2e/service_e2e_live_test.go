@@ -261,9 +261,8 @@ ORDER BY context.input_event_sequence, context.attempt_number, context.created_a
 }
 
 // Gemini must accept the placeholder thought signature Omnara sends for a tool
-// call another provider made. Switching while the tool call is still open puts
-// that call and its result in the turn Gemini continues, followed only by the
-// configuration-change notice Omnara adds for the switch.
+// call another provider made. Switching while the call is still open keeps it in
+// the turn Gemini continues.
 func TestServiceE2ELiveGeminiContinuesAfterOtherProviderToolCall(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
@@ -571,8 +570,6 @@ func liveServiceProviders() []liveServiceProvider {
 	}
 }
 
-// requireLiveServiceProvider returns the provider with its real credentials
-// resolved, failing the test when they are missing.
 func requireLiveServiceProvider(t *testing.T, ctx context.Context, providerConfig string) liveServiceProvider {
 	t.Helper()
 	for _, provider := range liveServiceProviders() {
@@ -634,8 +631,6 @@ type liveServiceJourneyOptions struct {
 	RequireProviderReportedCost bool
 }
 
-// applyLiveGeminiADC points gemini-prod at the ADC endpoint with a bearer token.
-// It is a no-op with GEMINI_API_KEY, which leaves the app's own Gemini preset in place.
 func (e *serviceE2EEnvironment) applyLiveGeminiADC(
 	t *testing.T,
 	ctx context.Context,

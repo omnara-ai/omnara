@@ -44,7 +44,8 @@ type serviceE2EEnvironment struct {
 	redisURL              string
 	secretEncryptionKey   string
 	db                    *pgxpool.Pool
-	// Keyed by model provider config name. Unset providers use a fake key.
+	// Providers to create besides the one in the project's config, keyed by
+	// config name. An empty key uses a fake one.
 	modelProviderAPIKeys map[string]string
 }
 
