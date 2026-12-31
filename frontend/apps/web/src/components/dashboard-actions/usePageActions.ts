@@ -24,7 +24,7 @@ import {
   pointAtTool,
   whoseCall,
 } from './page-actions'
-import { clickBlocker, describeOnPage, hitBelongsToControl } from './page-snapshot'
+import { clickBlocker, describeOnPage, hitBelongsToControl, isPageLoading } from './page-snapshot'
 import {
   ActionRefused,
   type CapturedPage,
@@ -52,20 +52,12 @@ async function until<T>(
   }
 }
 
-function pageSettled(router: PageRouter): boolean {
-  if (router.state.isLoading) return false
-  const loading = document.querySelectorAll('main [data-slot="skeleton"], main .state-loading')
-  return ![...loading].some(
-    (element) => element.closest('[data-assistant-surface]') == null && element.checkVisibility(),
-  )
-}
-
 async function pageSettlesAfterClick(router: PageRouter, limits: PageActionLimits) {
   await wait(Math.min(clickTakesEffectMs, limits.deadline - Date.now()), limits.signal)
   const settled = await until(
     () => {
       limits.page()
-      return pageSettled(router) ? true : null
+      return router.state.isLoading || isPageLoading() ? null : true
     },
     Math.min(pageSettlesMs, limits.deadline - Date.now()),
     limits.signal,

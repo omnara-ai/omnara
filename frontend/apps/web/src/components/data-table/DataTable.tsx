@@ -85,7 +85,10 @@ export function DataTable<TData>({
             !hasDataRows && 'max-md:after:hidden',
           )}
         >
-          <Table className={cn('table-fixed lg:min-w-0', hasDataRows && 'min-w-[40rem]')}>
+          <Table
+            aria-busy={isPending}
+            className={cn('table-fixed lg:min-w-0', hasDataRows && 'min-w-[40rem]')}
+          >
             {hasDataRows && (
               <colgroup>
                 {columns.map((column, index) => (

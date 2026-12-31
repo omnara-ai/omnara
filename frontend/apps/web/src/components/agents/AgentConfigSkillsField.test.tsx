@@ -185,10 +185,12 @@ it.each([
   )
   expect(queryClient.isFetching()).toBe(1)
   expect(document.body.textContent).toContain('Searching…')
+  expect(document.querySelector('[role="listbox"]')?.getAttribute('aria-busy')).toBe('true')
   expect(option('slides')).toBeUndefined()
 
   loadAttached()
   await settle()
+  expect(document.querySelector('[role="listbox"]')?.getAttribute('aria-busy')).toBe('false')
   click(option('Replaces the attached project skill.'))
   expect(changes).toEqual([[orgPdf.id]])
 })

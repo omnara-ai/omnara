@@ -28,6 +28,8 @@ const interactive = [
 ].join(',')
 const heading = 'h1,h2,h3,h4,[role="heading"]'
 const notice = '[role="alert"],[role="status"]'
+const busy = '[aria-busy="true"]'
+const spinner = '[data-slot="spinner"]'
 const graphic = 'img,[role="img"]'
 const landmark =
   'nav,header,aside,main,footer,section[aria-label],section[aria-labelledby],[role="region"],[role="navigation"],[role="banner"],[role="complementary"],[role="main"],[role="menu"],[role="listbox"],[role="tablist"]'
@@ -303,6 +305,15 @@ export function pageRoot(): Element {
   return dialogs.at(-1) ?? document.body
 }
 
+export function isPageLoading(root = pageRoot()): boolean {
+  if (root.matches(busy)) return true
+  const indicators = root.querySelectorAll(`${busy},${spinner},[data-slot="skeleton"]`)
+  return [...indicators].some((element) => {
+    const region = element.matches(spinner) ? element.parentElement : element
+    return region?.closest(excluded) == null && isRendered(element)
+  })
+}
+
 function isShown(element: Element): boolean {
   return element.closest(excluded) == null && hasBox(element) && isRendered(element)
 }
@@ -421,7 +432,8 @@ export function readPage(root: Element, skip?: (element: Element, area?: Area) =
       .map((cell) => clean(shownText(cell), 30))
     const rows = [...element.querySelectorAll('tbody tr')].filter(isShown)
     const columns = heads.some((head) => head !== '') ? `: ${heads.join(' | ')}` : ''
-    add(`table${columns} (${String(rows.length)} rows)`, element)
+    const summary = element.matches(busy) ? 'loading' : `${String(rows.length)} rows`
+    add(`table${columns} (${summary})`, element)
     const area = skip ? areaShowing(element) : undefined
     const shown = skip ? rows.filter((row) => !skip(row, area)) : rows
     const listed = shown.slice(0, maxTableRows)

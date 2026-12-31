@@ -48,7 +48,6 @@ import { Skeleton } from '@/components/ui/skeleton'
 import type { BudgetDraft } from '@/components/usage/budget-form'
 import { useDebouncedValue } from '@/hooks/use-resource-list'
 import { errorMessage } from '@/lib/submit-status'
-import { cn } from '@/lib/utils'
 
 const awsSigningFields = [
   { key: 'service', label: 'Signing service' },
@@ -351,19 +350,16 @@ function McpServerRow({
       <CollapseBody open={expanded}>
         <div className="flex flex-col gap-4 px-3 pt-5 pb-5 sm:pl-11">
           {nameError && <FieldError>{nameError}</FieldError>}
-          {registryServer ? (
-            <p className="text-muted-foreground -mt-3 text-sm">
-              {registryServerLabel(registryServer)}
-              {registryServer.description && <span>{` — ${registryServer.description}`}</span>}
-            </p>
-          ) : (
-            <Skeleton
-              className={cn(
-                '-mt-3 h-5 w-2/3',
-                (server.url.trim() === '' || !info.isPending) && 'animate-none',
-              )}
-            />
-          )}
+          <div className="-mt-3 min-h-5">
+            {registryServer ? (
+              <p className="text-muted-foreground text-sm">
+                {registryServerLabel(registryServer)}
+                {registryServer.description && <span>{` — ${registryServer.description}`}</span>}
+              </p>
+            ) : info.isLoading ? (
+              <Skeleton className="h-5 w-2/3" />
+            ) : null}
+          </div>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field>
               <FieldLabel htmlFor={authInputId}>Authentication</FieldLabel>

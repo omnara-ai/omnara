@@ -8,6 +8,7 @@ import {
   describeOnPage,
   guidanceScope,
   isOnPage,
+  isPageLoading,
   lineIdentity,
   outsideViewportWhenFirstRead,
   type PageLine,
@@ -127,6 +128,7 @@ function publish() {
     })
     return line
   })
+  if (isPageLoading(root)) outline.push('(Some content is still loading.)')
   return { root: new WeakRef(root), outline: outline.join('\n'), byRef }
 }
 
