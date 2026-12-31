@@ -251,16 +251,13 @@ type discoveredModelEntry struct {
 	Created     int64  `json:"created"`      // OpenAI, OpenRouter (unix seconds)
 	CreatedAt   string `json:"created_at"`   // Anthropic (RFC 3339)
 
-	// Context window, one concept: OpenRouter reports context_length,
-	// Anthropic reports max_input_tokens.
-	ContextLength  json.RawMessage `json:"context_length"`
-	MaxInputTokens json.RawMessage `json:"max_input_tokens"`
+	ContextLength  json.RawMessage `json:"context_length"`   // OpenRouter
+	MaxInputTokens json.RawMessage `json:"max_input_tokens"` // Anthropic
+	ContextWindow  json.RawMessage `json:"context_window"`   // Vercel AI Gateway
 
-	// Max output tokens, one concept: OpenAI-compatible endpoints report
-	// max_output_tokens or max_completion_tokens, Anthropic reports max_tokens.
 	MaxOutputTokens     json.RawMessage `json:"max_output_tokens"`
 	MaxCompletionTokens json.RawMessage `json:"max_completion_tokens"`
-	MaxTokens           json.RawMessage `json:"max_tokens"`
+	MaxTokens           json.RawMessage `json:"max_tokens"` // Anthropic, Vercel AI Gateway
 
 	Architecture *struct {
 		OutputModalities []string `json:"output_modalities"`
@@ -374,7 +371,7 @@ func usdPerMillionFromPerToken(raw json.RawMessage) (string, bool) {
 }
 
 func (e discoveredModelEntry) contextWindowTokens() *int {
-	for _, raw := range []json.RawMessage{e.ContextLength, e.MaxInputTokens} {
+	for _, raw := range []json.RawMessage{e.ContextLength, e.MaxInputTokens, e.ContextWindow} {
 		if value := modelTokenCount(raw); value != nil && *value >= 2 {
 			return value
 		}

@@ -293,6 +293,33 @@ func TestBedrockDiscoveryValidatesSharedCatalogWithoutReturningModels(t *testing
 	}
 }
 
+func TestDiscoverModelsVercelGatewayLimits(t *testing.T) {
+	t.Parallel()
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		require.Equal(t, "https://ai-gateway.vercel.sh/v1/models", req.URL.String())
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body: io.NopCloser(strings.NewReader(`{"data":[
+				{"id":"vercel/auto","type":"language","kind":"router","context_window":872000,
+				 "max_tokens":128000,"supported_parameters":["tools","reasoning"]},
+				{"id":"vendor/chat","context_window":32768,"max_tokens":32768},
+				{"id":"vendor/mixed","context_length":8192,"context_window":4096}
+			]}`)),
+		}, nil
+	})}
+	config := discoveryProviderConfig("https://ai-gateway.vercel.sh/v1", modelprotocol.APIFormatOpenAIChatCompletions,
+		modelstore.ModelProviderAuthKindBearerToken, `{}`)
+	models, err := discoverModels(t.Context(), client, config, "test-key", nil)
+	require.NoError(t, err)
+	require.Len(t, models, 3)
+	require.Equal(t, "vercel/auto", models[0].Slug)
+	require.Equal(t, new(872000), models[0].ContextWindowTokens)
+	require.Equal(t, new(128000), models[0].MaxOutputTokens)
+	require.Equal(t, new(32768), models[1].ContextWindowTokens)
+	require.Nil(t, models[1].MaxOutputTokens)
+	require.Equal(t, new(8192), models[2].ContextWindowTokens, "context_length takes precedence over context_window")
+}
+
 func TestDiscoverModelsNormalizesMalformedLimitsAndDuplicateSlugs(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -300,7 +327,7 @@ func TestDiscoverModelsNormalizesMalformedLimitsAndDuplicateSlugs(t *testing.T) 
 			{"id":"gpt-duplicate","created":100,"context_length":4096},
 			{"id":" gpt-duplicate ","created":200,"context_length":8192},
 			{"id":"gpt-malformed","created":150,
-			 "context_length":"unknown","max_output_tokens":{"unexpected":true}},
+			 "context_length":"unknown","context_window":{"unexpected":true},"max_output_tokens":{"unexpected":true}},
 			{"id":"gpt-out-of-range","created":125,
 			 "context_length":1,"max_output_tokens":2147483648}
 		]}`))
