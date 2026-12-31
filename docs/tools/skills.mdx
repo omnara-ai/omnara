@@ -52,7 +52,7 @@ Write the description as a trigger—“Use when…”—because it helps the mo
 <Tab title="API">
   The examples assume the client, `$ORG`/`orgID`, and `$PROJ`/`projectID` setup from the [quickstart](/quickstart).
 
-  `POST /skills` takes multipart form data: an `owner` and the `archive` itself. When calling the API directly, send `owner` as a JSON part (`Content-Type: application/json`); the SDK and CLI do this for you. The CLI's `--archive` takes a `.zip` or `.tar.gz` file, or a skill directory that it packs for you:
+  `POST /skills` takes multipart form data: an `owner` and the `archive` itself. When calling the API directly, send `owner` as a JSON part (`Content-Type: application/json`); the SDK and CLI do this for you. The CLI's `--archive` takes a `.zip` or `.tar.gz` file, or a skill directory that it packs for you, without `node_modules` and dot-directories such as `.git`:
 
   <SkillsCreate />
 
