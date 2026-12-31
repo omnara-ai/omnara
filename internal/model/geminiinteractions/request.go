@@ -437,7 +437,7 @@ func completeInteractionsReplay(
 	if err := json.Unmarshal(source.ProviderReplay, &rawSteps); err != nil || len(rawSteps) == 0 {
 		return nil, nil, false
 	}
-	replayed, ok := interactionReplaySemantics(rawSteps)
+	replayed, hasReasoning, ok := interactionReplaySemantics(rawSteps)
 	if !ok {
 		return nil, nil, false
 	}
@@ -446,7 +446,7 @@ func completeInteractionsReplay(
 		return nil, nil, false
 	}
 	replayTokens := 0
-	if replaysReasoning(rawSteps) {
+	if hasReasoning && source.ProviderReplaySource.Matches(target) {
 		replayTokens = modelcontext.ReplayOutput(source.Usage)
 	}
 	measured := replayTokens > 0
@@ -472,17 +472,6 @@ func completeInteractionsReplay(
 	return steps, callRefs, true
 }
 
-func replaysReasoning(rawSteps []json.RawMessage) bool {
-	for _, raw := range rawSteps {
-		var step thoughtStep
-		if json.Unmarshal(raw, &step) == nil && step.Type == "thought" &&
-			step.Signature != model.GeminiSkipThoughtSignature {
-			return true
-		}
-	}
-	return false
-}
-
 func interactionsReplayCompatible(source, target modelenvelope.ProviderReplayIdentity) bool {
 	if source.Matches(target) {
 		return true
@@ -496,8 +485,10 @@ func interactionsReplayCompatible(source, target modelenvelope.ProviderReplayIde
 	)
 }
 
-func interactionReplaySemantics(rawSteps []json.RawMessage) ([]interactionReplaySemantic, bool) {
-	semantics := make([]interactionReplaySemantic, 0, len(rawSteps))
+func interactionReplaySemantics(
+	rawSteps []json.RawMessage,
+) (semantics []interactionReplaySemantic, hasReasoning, ok bool) {
+	semantics = make([]interactionReplaySemantic, 0, len(rawSteps))
 	appendTextSemantic := func(kind, text string) {
 		if len(semantics) > 0 && semantics[len(semantics)-1].kind == kind {
 			semantics[len(semantics)-1].text += text
@@ -508,28 +499,30 @@ func interactionReplaySemantics(rawSteps []json.RawMessage) ([]interactionReplay
 	for _, raw := range rawSteps {
 		var obj map[string]json.RawMessage
 		if json.Unmarshal(raw, &obj) != nil || len(obj) == 0 {
-			return nil, false
+			return nil, false, false
 		}
 		var step responseStep
 		if json.Unmarshal(raw, &step) != nil {
-			return nil, false
+			return nil, false, false
 		}
+		signed := step.Signature != "" && step.Signature != model.GeminiSkipThoughtSignature
 		switch step.Type {
 		case "function_call":
 			if strings.TrimSpace(step.Name) == "" {
-				return nil, false
+				return nil, false, false
 			}
 			args := step.Arguments
 			if len(bytes.TrimSpace(args)) == 0 {
 				args = json.RawMessage(`{}`)
 			}
 			if modelenvelope.ValidateToolInput(args) != nil {
-				return nil, false
+				return nil, false, false
 			}
 			name, input, _ := unwrapDeferredToolCall(step.Name, args)
 			if modelenvelope.ValidateToolInput(input) != nil {
-				return nil, false
+				return nil, false, false
 			}
+			hasReasoning = hasReasoning || signed
 			semantics = append(semantics, interactionReplaySemantic{
 				kind:       "tool_call",
 				callID:     step.ID,
@@ -539,9 +532,11 @@ func interactionReplaySemantics(rawSteps []json.RawMessage) ([]interactionReplay
 				input:      input,
 			})
 		case "thought":
-			if summary := thoughtSummaryText(step.Summary); summary != "" {
+			summary := thoughtSummaryText(step.Summary)
+			if summary != "" {
 				appendTextSemantic("reasoning", summary)
 			}
+			hasReasoning = hasReasoning || signed || summary != ""
 		case "model_output":
 			for _, block := range step.Content {
 				if block.Type == "text" && block.Text != "" {
@@ -549,7 +544,7 @@ func interactionReplaySemantics(rawSteps []json.RawMessage) ([]interactionReplay
 				}
 			}
 		default:
-			return nil, false
+			return nil, false, false
 		}
 	}
 	filtered := semantics[:0]
@@ -559,7 +554,7 @@ func interactionReplaySemantics(rawSteps []json.RawMessage) ([]interactionReplay
 		}
 		filtered = append(filtered, entry)
 	}
-	return filtered, true
+	return filtered, hasReasoning, true
 }
 
 func canonicalInteractionSemantics(
