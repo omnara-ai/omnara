@@ -310,7 +310,6 @@ function delayedResponse(response: () => Response) {
   return { respond: () => ready.then(response), release }
 }
 
-// The dashboard assistant uses this marker to wait for the page to settle.
 const loadingIndicator = () => container.querySelector('.state-loading')
 
 it.each([
