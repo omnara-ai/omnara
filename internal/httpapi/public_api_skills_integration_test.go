@@ -3,7 +3,6 @@
 package httpapi
 
 import (
-	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -277,19 +276,11 @@ func requestSkillMdEdit(
 
 func buildPublicSkillZip(t *testing.T, name string) []byte {
 	t.Helper()
-	var archive bytes.Buffer
-	writer := zip.NewWriter(&archive)
-	file, err := writer.Create(name + "/SKILL.md")
-	require.NoError(t, err, "create SKILL.md")
 	body := "---\nname: " + name + "\ndescription: integration skill\n---\n\n# Integration skill\n"
-	_, err = file.Write([]byte(body))
-	require.NoError(t, err, "write SKILL.md")
-	reference, err := writer.Create(name + "/references/guide.md")
-	require.NoError(t, err, "create reference file")
-	_, err = reference.Write([]byte("# Guide\n"))
-	require.NoError(t, err, "write reference file")
-	require.NoError(t, writer.Close(), "close skill zip")
-	return archive.Bytes()
+	return testutil.MustZip(t, map[string]string{
+		name + "/SKILL.md":            body,
+		name + "/references/guide.md": "# Guide\n",
+	})
 }
 
 func assertPublicSkillOwner(t *testing.T, skill map[string]any, kind, ownerID string) {
@@ -319,16 +310,10 @@ func TestPublicSkillArchiveRecovery(t *testing.T) {
 	const md = "---\nname: guide\ndescription: original\n---\n\n# Instructions\n"
 	storeRevision := func(entry, body, description string) skillstore.SkillRecord {
 		t.Helper()
-		var archive bytes.Buffer
-		writer := zip.NewWriter(&archive)
-		file, err := writer.Create(entry)
-		require.NoError(t, err)
-		_, err = file.Write([]byte(body))
-		require.NoError(t, err)
-		require.NoError(t, writer.Close())
 		record, err := project.Store.Skills().CreateSkillRevision(ctx, skillstore.CreateSkillInput{
 			OrgID: project.OrgUUID, OwnerKind: skillstore.SkillOwnerOrg, Actor: httpUserPrincipal(project.AdminUserUUID),
-			Name: "guide", Description: description, SkillMd: body, ArchiveBytes: archive.Bytes(),
+			Name: "guide", Description: description, SkillMd: body,
+			ArchiveBytes: testutil.MustZip(t, map[string]string{entry: body}),
 		})
 		require.NoError(t, err)
 		return record
@@ -345,7 +330,7 @@ func TestPublicSkillArchiveRecovery(t *testing.T) {
 	got := get()
 	require.Equal(t, md, got["skill_md"])
 	require.Equal(t, "original", got["description"])
-	require.Contains(t, got["archive_error"], "upload a new archive")
+	require.Equal(t, invalidSkillArchive, got["archive_error"])
 	require.NotContains(t, got, "files")
 	requestSkillMdEdit(t, handler, path, md, project.AdminToken, http.StatusConflict)
 

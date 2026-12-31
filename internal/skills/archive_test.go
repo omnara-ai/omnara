@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/omnara-ai/omnara/internal/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -27,20 +28,6 @@ description: Extract text from PDFs and merge or split files.
 
 When the user asks about PDFs, use scripts/extract.py to pull text.
 `
-
-func buildZip(t *testing.T, files map[string]string) []byte {
-	t.Helper()
-	var buf bytes.Buffer
-	w := zip.NewWriter(&buf)
-	for name, body := range files {
-		f, err := w.Create(name)
-		require.NoError(t, err, "zip create %q", name)
-		_, err = f.Write([]byte(body))
-		require.NoError(t, err, "zip write %q", name)
-	}
-	require.NoError(t, w.Close(), "zip close")
-	return buf.Bytes()
-}
 
 // buildZipWithSymlink builds a zip of regular files plus one symlink entry
 // whose content is the link target, matching how zip tools store symlinks.
@@ -91,7 +78,7 @@ var archiveFormats = []struct {
 	build   func(*testing.T, map[string]string) []byte
 	extract func([]byte, *os.Root) error
 }{
-	{FormatZip, buildZip, extractZip},
+	{FormatZip, testutil.MustZip, extractZip},
 	{FormatTarGz, buildTarGz, extractTarGz},
 }
 
@@ -162,7 +149,7 @@ func TestExtractMetadataRejectsInvalidLayouts(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := ExtractMetadata(buildZip(t, test.files))
+			_, err := ExtractMetadata(testutil.MustZip(t, test.files))
 			require.Error(t, err, "error")
 			require.Contains(t, err.Error(), test.want, "error")
 		})
@@ -177,7 +164,7 @@ func TestNewSkillRevisionsRequirePortablePaths(t *testing.T) {
 		{"café", "cafe\u0301"},
 		{"\u03aa\u0301", "\u0390"},
 	} {
-		raw := buildZip(t, map[string]string{
+		raw := testutil.MustZip(t, map[string]string{
 			"pdf-tools/SKILL.md":   sampleSkillMd,
 			"pdf-tools/" + pair[0]: "a",
 			"pdf-tools/" + pair[1]: "b",
@@ -193,7 +180,7 @@ func TestExtractMetadataRejectsInvalidNameGrammar(t *testing.T) {
 	for _, name := range []string{"PDF-Tools", "pdf_tools", "-pdf-tools", "pdf-tools-", "pdf--tools", "pdf tools"} {
 		t.Run(name, func(t *testing.T) {
 			body := "---\nname: " + name + "\ndescription: Extract text from PDFs.\n---\n\n# Skill\n"
-			raw := buildZip(t, map[string]string{name + "/SKILL.md": body})
+			raw := testutil.MustZip(t, map[string]string{name + "/SKILL.md": body})
 			_, err := ExtractMetadata(raw)
 			require.Error(t, err, "expected name grammar error for %q", name)
 			require.Contains(t, err.Error(), "lowercase alphanumeric", "expected name grammar error for %q", name)
@@ -210,7 +197,7 @@ func TestExtractMetadataRejectsOversizedDescription(t *testing.T) {
 	body := "---\nname: pdf-tools\ndescription: " +
 		strings.Repeat("x", MaxSkillDescriptionChars+1) +
 		"\n---\n\n# Skill\n"
-	raw := buildZip(t, map[string]string{"pdf-tools/SKILL.md": body})
+	raw := testutil.MustZip(t, map[string]string{"pdf-tools/SKILL.md": body})
 	_, err := ExtractMetadata(raw)
 	require.Error(t, err, "expected description length error")
 	require.Contains(t, err.Error(), "description", "expected description length error")
@@ -288,7 +275,7 @@ name: pdf-tools
 description: Use this skill when: the user asks about PDFs.
 ---
 body`
-	raw := buildZip(t, map[string]string{"pdf-tools/SKILL.md": body})
+	raw := testutil.MustZip(t, map[string]string{"pdf-tools/SKILL.md": body})
 	meta, err := ExtractMetadata(raw)
 	require.NoError(t, err, "ExtractMetadata")
 	require.Contains(t, meta.Description, "PDFs", "description: %q", meta.Description)
@@ -372,7 +359,7 @@ func (zeroReader) Read(p []byte) (int, error) {
 }
 
 func TestExtractMetadataIgnoresMacOSMetadata(t *testing.T) {
-	raw := buildZip(t, map[string]string{
+	raw := testutil.MustZip(t, map[string]string{
 		"pdf-tools/SKILL.md":                      sampleSkillMd,
 		"pdf-tools/.DS_Store":                     "junk",
 		"pdf-tools/scripts/extract.py":            "print('hi')\n",

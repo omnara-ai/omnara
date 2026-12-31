@@ -2,6 +2,7 @@
 
 import { OmnaraClientProvider } from '@omnara/react'
 import { createOmnaraClient, type Skill } from '@omnara/sdk'
+import { getSkillQueryKey } from '@omnara/sdk/tanstack'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { BlobWriter, TextReader, ZipWriter } from '@zip.js/zip.js'
 import { act } from 'react'
@@ -14,7 +15,7 @@ import { fakeApi, jsonResponse } from '@/test/fake-api'
 import { fakeId } from '@/test/fixtures'
 import { renderIntegration } from '@/test/integration-render'
 import { setupTestRoot } from '@/test/react-act'
-import { button, field, waitForUI } from '@/test/secret-editor'
+import { button, field } from '@/test/secret-editor'
 
 const orgId = fakeId('org')
 
@@ -144,19 +145,16 @@ it('rejects an upload containing more than one skill', async () => {
   expect(button('Upload').disabled).toBe(true)
 })
 
-it('keeps instructions readable and offers a replacement for an invalid archive', async () => {
+it('keeps instructions readable and offers a replacement for an invalid archive', () => {
   const warning = 'Invalid archive. Upload a new archive.'
   const instructions = skillMd(current.name) + '\n# Instructions'
-  const api = fakeApi([
-    {
-      method: 'GET',
-      path: `/api/v1/orgs/${orgId}/skills/${current.id}`,
-      respond: () => jsonResponse({ ...current, skill_md: instructions, archive_error: warning }),
-    },
-  ])
-  renderIntegration(
-    dom.root,
-    api,
+  const { cache, client, rerender } = renderIntegration(dom.root, fakeApi([]), null)
+  cache.setQueryData(getSkillQueryKey({ client, path: { orgID: orgId, skillID: current.id } }), {
+    ...current,
+    skill_md: instructions,
+    archive_error: warning,
+  })
+  rerender(
     <SkillView
       orgId={orgId}
       skillId={current.id}
@@ -165,13 +163,13 @@ it('keeps instructions readable and offers a replacement for an invalid archive'
       onRemoved={vi.fn()}
     />,
   )
-  await waitForUI(() => {
-    expect(alert()).toBe(warning)
-  })
+  expect(alert()).toBe(warning)
   expect(field('SKILL.md')).toMatchObject({ readOnly: true, value: instructions })
-  expect(dom.container.textContent).not.toContain('Save')
+  expect(() => button('Save')).toThrow()
   act(() => {
     button('Upload new version').click()
   })
-  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Upload new version')
+  expect(document.querySelector('[role="dialog"] input[type="file"]')).toMatchObject({
+    disabled: false,
+  })
 })
