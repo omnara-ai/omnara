@@ -1,4 +1,4 @@
-package tenki
+package luxor
 
 import (
 	"encoding/json"
@@ -76,7 +76,7 @@ func TestDefinitionRejectsInvalidResourcesAndOptions(t *testing.T) {
 		require.Error(t, err)
 	}
 	for _, raw := range []string{
-		`{"api_base_url":"https://api.tenki.cloud"}`,
+		`{"api_base_url":"https://api.luxor.ai"}`,
 		`{"workspace":"x"}`,
 		`{"allowed_images":[""]}`,
 	} {

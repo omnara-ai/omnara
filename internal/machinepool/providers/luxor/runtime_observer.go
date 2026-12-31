@@ -1,4 +1,4 @@
-package tenki
+package luxor
 
 import (
 	"context"
@@ -42,7 +42,7 @@ func (p *provider) ObserveRuntimeState(
 	}
 	current, found, err := p.api.Get(ctx, target.ProviderResourceID)
 	if err != nil {
-		return observation, fmt.Errorf("get tenki session %q for runtime observation: %w", target.ProviderResourceID, err)
+		return observation, fmt.Errorf("get luxor session %q for runtime observation: %w", target.ProviderResourceID, err)
 	}
 	if !found {
 		observation.State = providers.RuntimeStateTerminated

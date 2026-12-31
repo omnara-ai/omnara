@@ -1,4 +1,4 @@
-package tenki
+package luxor
 
 import (
 	"testing"

@@ -85,19 +85,19 @@ describe('machine pool names', () => {
   )
 })
 
-describe('Tenki machine pools', () => {
+describe('Luxor machine pools', () => {
   it('creates a base-image pool without provider options', () => {
     const values = {
       ...machinePoolFormDefaults,
-      provider: 'tenki' as const,
-      name: 'tenki-pool',
+      provider: 'luxor' as const,
+      name: 'luxor-pool',
       image: '',
-      secretId: 'sec_tenki',
+      secretId: 'sec_luxor',
     }
     expect(machinePoolFormValid(values)).toBe(true)
     const request = machinePoolCreateRequest(values)
     expect(request).toMatchObject({
-      provider: 'tenki',
+      provider: 'luxor',
       default_machine_cpu: 1,
       default_machine_memory_mb: 1024,
     })
@@ -106,11 +106,11 @@ describe('Tenki machine pools', () => {
 
   it('clears a custom image while preserving disk size when editing', () => {
     const pool = machinePool({
-      provider: 'tenki',
+      provider: 'luxor',
       default_machine_provider_options: { image: 'workspace/custom', disk_size_gb: 40 },
     })
     const values = machinePoolFormFromPool(pool)
-    if (!values) throw new Error('Expected Tenki pool form')
+    if (!values) throw new Error('Expected Luxor pool form')
     expect(values.location).toBe('')
     const request = machinePoolUpdateRequest(pool, {
       ...values,
@@ -844,10 +844,10 @@ it('lists providers alphabetically', () => {
     'Docker',
     'E2B',
     'Freestyle',
+    'Luxor',
     'Modal',
     'Novita',
     'Superserve',
-    'Tenki',
     'Unikraft',
   ])
 })

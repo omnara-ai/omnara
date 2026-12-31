@@ -1,4 +1,4 @@
-package tenki
+package luxor
 
 import (
 	"encoding/json"
@@ -60,13 +60,13 @@ func newProvider(raw json.RawMessage, runtimeConfig providers.RuntimeConfig) (*p
 		return nil, err
 	}
 	if strings.TrimSpace(runtimeConfig.ProviderAuthToken) == "" {
-		return nil, errors.New("tenki provider auth token is required")
+		return nil, errors.New("luxor provider auth token is required")
 	}
 	return &provider{
 		api: newRESTClient(
 			apiBaseURL,
 			runtimeConfig.ProviderAuthToken,
-			providers.NewHTTPClient(runtimeConfig.HTTPRecorder, providers.Tenki),
+			providers.NewHTTPClient(runtimeConfig.HTTPRecorder, providers.Luxor),
 		),
 		omnaraAPIURL: runtimeConfig.OmnaraAPIURL,
 	}, nil
@@ -78,11 +78,11 @@ func parseProviderConfig(raw json.RawMessage) (providerConfig, error) {
 	}
 	var config providerConfig
 	if err := providers.DecodeStrictJSON(raw, &config); err != nil {
-		return config, fmt.Errorf("decode tenki provider config: %w", err)
+		return config, fmt.Errorf("decode luxor provider config: %w", err)
 	}
 	var err error
 	config.AllowedImages, err = providers.NormalizeAllowlist(
-		"tenki provider config allowed_images",
+		"luxor provider config allowed_images",
 		config.AllowedImages,
 		providers.ValidateImageRef,
 	)
@@ -97,7 +97,7 @@ func (Definition) ResolveMachineProviderOptions(
 
 func (d Definition) ValidatePool(policy executionstore.MachinePoolProviderPolicy) error {
 	if err := providers.ValidateMachinePoolResourcePolicy(
-		providers.Tenki,
+		providers.Luxor,
 		policy,
 		d.ResourcePolicy(),
 	); err != nil {
@@ -112,7 +112,7 @@ func (d Definition) ValidatePool(policy executionstore.MachinePoolProviderPolicy
 		return err
 	}
 	return providers.ValidateAllowedValue(
-		"tenki image",
+		"luxor image",
 		"allowed_images",
 		options.Image,
 		config.AllowedImages,
@@ -128,7 +128,7 @@ func (d Definition) ValidateMachineProvisioning(
 		return err
 	}
 	if err := providers.ValidateMachineProvisioningResourcePolicy(
-		providers.Tenki,
+		providers.Luxor,
 		config,
 		d.ResourcePolicy(),
 	); err != nil {
@@ -147,7 +147,7 @@ func (d Definition) ValidateMachineProvisioning(
 		return err
 	}
 	return providers.ValidateAllowedValue(
-		"tenki image",
+		"luxor image",
 		"allowed_images",
 		options.Image,
 		parsedProviderConfig.AllowedImages,
@@ -169,13 +169,13 @@ func providerOptionsFromProvisioning(
 	config executionstore.MachineProvisioningConfig,
 ) (providerOptions, error) {
 	if config.CPU == nil || *config.CPU <= 0 {
-		return providerOptions{}, errors.New("tenki machine config requires positive cpu")
+		return providerOptions{}, errors.New("luxor machine config requires positive cpu")
 	}
 	if config.MemoryMB == nil || *config.MemoryMB <= 0 {
-		return providerOptions{}, errors.New("tenki machine config requires positive memory_mb")
+		return providerOptions{}, errors.New("luxor machine config requires positive memory_mb")
 	}
 	if *config.MemoryMB%2 != 0 {
-		return providerOptions{}, errors.New("tenki machine config memory_mb must be a multiple of 2")
+		return providerOptions{}, errors.New("luxor machine config memory_mb must be a multiple of 2")
 	}
 	return parseProviderOptions(config.ProviderOptions)
 }
@@ -187,24 +187,24 @@ func parseProviderOptions(raw map[string]json.RawMessage) (providerOptions, erro
 	}
 	encoded, err := json.Marshal(raw)
 	if err != nil {
-		return options, fmt.Errorf("encode tenki provider_options: %w", err)
+		return options, fmt.Errorf("encode luxor provider_options: %w", err)
 	}
 	if err := providers.DecodeStrictJSON(encoded, &options); err != nil {
-		return options, fmt.Errorf("decode tenki provider_options: %w", err)
+		return options, fmt.Errorf("decode luxor provider_options: %w", err)
 	}
 	options.Image = strings.TrimSpace(options.Image)
 	if _, ok := raw["image"]; ok && options.Image == "" {
-		return options, errors.New("tenki machine config image must be non-empty; omit it to use the base image")
+		return options, errors.New("luxor machine config image must be non-empty; omit it to use the base image")
 	}
 	if options.Image != "" {
 		if err := providers.ValidateImageRef(options.Image); err != nil {
-			return options, fmt.Errorf("tenki machine config image: %w", err)
+			return options, fmt.Errorf("luxor machine config image: %w", err)
 		}
 	}
 	if options.DiskSizeGB != 0 && (options.DiskSizeGB < 5 || options.DiskSizeGB > 100) {
-		return options, errors.New("tenki machine config disk_size_gb must be between 5 and 100")
+		return options, errors.New("luxor machine config disk_size_gb must be between 5 and 100")
 	}
-	return options, providers.ValidateManagedStartupScript("tenki machine config", options.StartupScript)
+	return options, providers.ValidateManagedStartupScript("luxor machine config", options.StartupScript)
 }
 
 func (o providerOptions) diskSizeGB() int32 {

@@ -21,10 +21,10 @@ On Omnara's hosted service, every organization starts with a default pool on Bla
 | [Daytona](/machines/providers/daytona) | Container | Snapshot from a registry image or Dockerfile | US, EU | Set by the snapshot | No |
 | [E2B](/machines/providers/e2b) | microVM | Template built from a Dockerfile, or one of E2B's public templates | US, EU, Asia-Pacific | Set by the template | No |
 | [Freestyle](/machines/providers/freestyle) | Full VM | Snapshot of a Freestyle VM | Chosen by Freestyle | CPU and memory | Yes |
+| [Luxor](/machines/providers/luxor) | Full VM | Luxor template | Chosen by Luxor | CPU and memory | No |
 | [Modal](/machines/providers/modal) | Container (gVisor) | Public registry image | US, EU, Asia-Pacific, and more | CPU and memory | No |
 | [Novita](/machines/providers/novita) | microVM | Template built from a Dockerfile, or one of Novita's public templates | US | Set by the template | No |
 | [Superserve](/machines/providers/superserve) | microVM | Template built from an OCI image | US | Set by the template | No |
-| [Tenki](/machines/providers/tenki) | Full VM | Tenki template | Chosen by Tenki | CPU and memory | No |
 | [Unikraft Cloud](/machines/providers/unikraft) | microVM | Dockerfile built with the Unikraft CLI | US, Germany, Singapore | CPU and memory | Yes |
 
 ## Choosing a provider
@@ -37,10 +37,10 @@ On Omnara's hosted service, every organization starts with a default pool on Bla
 - **Daytona** creates sandboxes in under 90 ms and runs AI-generated code in isolation from your infrastructure. It fits teams with existing Docker images, and you can open a terminal on any machine to work alongside your agents.
 - **E2B** gives every agent a hardware-isolated Firecracker microVM that starts from a snapshot in milliseconds, with public templates for Claude Code, Codex, OpenCode, and more. It runs in the US, EU, and Asia-Pacific, or in your own cloud.
 - **Freestyle** gives agents full Linux VMs, ready in about 65 ms, for tasks that run for hours, days, or weeks. Nested virtualization runs Docker and VMs inside each machine, and idle VMs pause with their state intact.
+- **Luxor** gives coding agents full Linux computers that start in under a second, with Claude Code, Codex, and common languages already installed, on hardware Luxor owns end to end.
 - **Modal** is trusted infrastructure for untrusted agents. It scales to a million sandboxes in under a minute and runs public registry images in the region you choose.
 - **Novita** gives each agent an isolated, stateful sandbox built from a Docker image, with per-sandbox egress rules and secrets that stay out of the machine. Templates set the size, and you pay per second of CPU and memory.
 - **Superserve** boots each agent into its own Firecracker microVM in under 50 ms from a template you build once, with per-sandbox egress rules and a secrets proxy that keeps real credentials out of the machine.
-- **Tenki** gives coding agents full Linux computers that start in under a second, with Claude Code, Codex, and common languages already installed, on hardware Tenki owns end to end.
 - **Unikraft Cloud** is the millisecond compute layer, with VM-grade isolation and scale to zero in under 10 ms. It's built for agents that spend most of their time waiting, and it can run on your own infrastructure.
 
 ## Sleep when idle

@@ -173,7 +173,7 @@ since everything it does appears under that account.
    `machine_pool.name`. Use `default-pool` if it's granted; its machines
    have the Node.js 24 the startup script needs. Otherwise use the only pool,
    or ask. A custom pool's image needs Node.js 24, npm, and root for
-   installing Chrome's system packages. On a Daytona, Modal, or Tenki pool,
+   installing Chrome's system packages. On a Daytona, Luxor, or Modal pool,
    delete the `sleep_after_ms` line; those providers don't support it.
 3. Use `8192` MB for `MACHINE_MEMORY_MB`, or the largest
    `max_machine_memory_mb` the pool and its grant allow if lower (both are in

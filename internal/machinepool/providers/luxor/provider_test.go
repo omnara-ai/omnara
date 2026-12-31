@@ -1,4 +1,4 @@
-package tenki
+package luxor
 
 import (
 	"context"
@@ -75,7 +75,7 @@ func TestValidateMachineConfigLimitsBootEnvSize(t *testing.T) {
 	big := strings.Repeat("x", maxRuntimeEnvBytes)
 	filtered := map[string]string{"lower_Case_1": "x", "my-var": big}
 	require.NoError(t, p.ValidateMachineConfig(testProvisioning(), filtered))
-	require.ErrorContains(t, p.ValidateMachineConfig(testProvisioning(), map[string]string{"BIG": big}), "tenki env")
+	require.ErrorContains(t, p.ValidateMachineConfig(testProvisioning(), map[string]string{"BIG": big}), "luxor env")
 }
 
 func TestLostCreateResponseNeverCreatesDuplicate(t *testing.T) {

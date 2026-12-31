@@ -83,7 +83,7 @@ kept machines count toward the pool's machine limit. A schedule sends every
 run to one standing agent, so it uses one machine that stays signed in.
 
 `sleep_after_ms` is an Arker, Blaxel, boxd, CreateOS, Freestyle, and Unikraft
-Cloud option. On a Daytona, Modal, or Tenki pool, delete that line; those
+Cloud option. On a Daytona, Luxor, or Modal pool, delete that line; those
 machines don't sleep.
 
 The startup script pins agent-browser to a tested version, so a new release
