@@ -95,7 +95,7 @@ func TestClaudeToolImageAcrossTurns(t *testing.T) {
 	require.Equal(t, image.Pt(2_000, 125), img.Bounds().Size())
 	line, _, _, _ := img.At(1000, 60).RGBA()
 	require.Greater(t, line, uint32(0x1000), "the one-pixel line should survive downsampling")
-	require.Equal(t, model.AnthropicImageTokenEstimate(client.ProviderModelSlug, rendered.Media), rendered.TokenEstimate)
+	require.Equal(t, 72*5, rendered.TokenEstimate, "28-pixel patches in the 2000×125 preview")
 
 	bundle.Messages = append(bundle.Messages, modelcontext.Message{
 		Role: modelprotocol.RoleUser, Sequence: 4, Content: mediaRefs(small, 1),
@@ -150,12 +150,12 @@ func TestImageLimitsByRoute(t *testing.T) {
 		}},
 		ResolvedMedia: map[string]modelcontext.ResolvedMedia{large.ArtifactID: large},
 	}
-	for _, client := range []anthropicmessages.Client{native, bedrock} {
+	for _, client := range []anthropicmessages.Client{native, bedrock, compatible} {
 		request := projectImages(t, client, single)
 		require.Len(t, request.RenderedMedia, 1)
 		part := request.RenderedMedia[0]
 		require.Contains(t, string(request.Body), base64.StdEncoding.EncodeToString(part.Media.Data))
-		require.Equal(t, model.AnthropicImageTokenEstimate(client.ProviderModelSlug, part.Media), part.TokenEstimate)
+		require.Equal(t, 72, part.TokenEstimate, "28-pixel patches in the rotated 20×2000 preview")
 		preview, err := jpeg.Decode(bytes.NewReader(part.Media.Data))
 		require.NoError(t, err)
 		size := preview.Bounds().Size()
@@ -165,10 +165,8 @@ func TestImageLimitsByRoute(t *testing.T) {
 		bottomRight, _, _, _ := preview.At(3*size.X/4, 3*size.Y/4).RGBA()
 		require.Greater(t, topRight, max(topLeft, bottomRight))
 	}
-	for _, client := range []model.Client{gpt, compatible} {
-		request := projectImages(t, client, single)
-		require.Contains(t, string(request.Body), base64.StdEncoding.EncodeToString(large.Data))
-	}
+	request := projectImages(t, gpt, single)
+	require.Contains(t, string(request.Body), base64.StdEncoding.EncodeToString(large.Data))
 }
 
 func TestImageByteLimitAppliesToPreviewAcrossTurns(t *testing.T) {
@@ -187,7 +185,8 @@ func TestImageByteLimitAppliesToPreviewAcrossTurns(t *testing.T) {
 		limit  int
 		client model.Client
 	}{
-		{7_500_000, anthropicmessages.Client{EndpointPath: "/messages", ProviderModelSlug: "claude-sonnet-5"}},
+		{7_500_000, anthropicmessages.Client{BaseURL: "https://gateway.example",
+			EndpointPath: "/messages", ProviderModelSlug: "private-deployment"}},
 		{3_750_000, anthropicmessages.Client{BaseURL: "https://bedrock-mantle.us-west-2.api.aws/anthropic/v1",
 			EndpointPath: "/messages", ProviderModelSlug: "private-deployment"}},
 		{3_750_000, anthropicmessages.Client{APIVariant: modelprotocol.APIVariantBedrock,
@@ -219,6 +218,7 @@ func TestUnusableToolImageKeepsArtifactReference(t *testing.T) {
 		EndpointPath: "/chat/completions", ProviderModelSlug: "anthropic/claude-sonnet-5",
 	}
 	broken := testPNG(t, 8001, 80)
+	broken.Filename = "chart.png"
 	broken.Data = broken.Data[:len(broken.Data)/2]
 	var buf bytes.Buffer
 	require.NoError(t, gif.EncodeAll(&buf, &gif.GIF{
@@ -231,10 +231,14 @@ func TestUnusableToolImageKeepsArtifactReference(t *testing.T) {
 	}
 	for _, media := range []modelcontext.ResolvedMedia{broken, huge} {
 		request := projectImages(t, client, uploadedImageBundle(media))
+		require.False(t, request.MediaPrunedForBudget)
 		require.Empty(t, request.RenderedMedia)
 		require.NotContains(t, string(request.Body), "image_url")
 		require.Contains(t, string(request.Body), modelcontext.ArtifactPublicID(media.ArtifactID))
 		require.Contains(t, string(request.Body), "a safe image preview could not be generated")
+		if media.Filename != "" {
+			require.Contains(t, string(request.Body), media.Filename)
+		}
 	}
 }
 
@@ -267,7 +271,7 @@ func TestGrowingPreviewCanOnlyDisplaceHistory(t *testing.T) {
 	client.ModelCapabilities.InputModalities = []string{"text", "file", "image"}
 	prepared, err := model.PrepareForSend(t.Context(), client, input)
 	require.NoError(t, err)
-	require.True(t, prepared.MediaPruned)
+	require.True(t, prepared.MediaPrunedForBudget)
 	require.Len(t, prepared.RenderedMedia, 1)
 	require.Equal(t, img.ArtifactID, prepared.RenderedMedia[0].Media.ArtifactID)
 	require.Greater(t, prepared.RenderedMedia[0].Media.SizeBytes, img.SizeBytes)
@@ -276,7 +280,9 @@ func TestGrowingPreviewCanOnlyDisplaceHistory(t *testing.T) {
 	bundle.Messages[0].AgentInputID = opening.String()
 	media := client.ProjectRenderedMedia(bundle)
 	models := model.ProviderRouteForClient(client, "https://api.anthropic.com/v1").ImageModels(nil)
-	require.NoError(t, models.RenderImages(t.Context(), media, bundle))
+	pruned, err := models.RenderImages(t.Context(), media, bundle)
+	require.NoError(t, err)
+	require.True(t, pruned)
 	require.Empty(t, media[0].OmissionReason)
 	require.Contains(t, media[1].OmissionReason, "another current attachment")
 }

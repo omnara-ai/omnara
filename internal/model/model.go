@@ -176,7 +176,7 @@ type PreparedRequest struct {
 	InputBudget            InputBudgetAssessment
 	MaxOutputTokens        int
 	RenderedMedia          []modelcontext.RenderedMedia
-	MediaPruned            bool
+	MediaPrunedForBudget   bool
 	UsesProviderInputUsage bool
 }
 

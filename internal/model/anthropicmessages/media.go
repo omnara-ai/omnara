@@ -43,7 +43,7 @@ func (c Client) buildWithinRequestBodyLimit(
 				oversizedBodyBytes,
 				limit,
 			)
-			prepared.MediaPruned = prepared.MediaPruned || len(omittedArtifacts) > 0
+			prepared.MediaPrunedForBudget = prepared.MediaPrunedForBudget || len(omittedArtifacts) > 0
 			return prepared, nil
 		}
 		oldest := slices.IndexFunc(prepared.RenderedMedia, func(part modelcontext.RenderedMedia) bool {

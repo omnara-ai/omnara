@@ -49,14 +49,11 @@ const (
 func (r ProviderRoute) ImageModels(options json.RawMessage) ImageModels {
 	router := r.isOpenRouter()
 	if !router && r.APIFormat == modelprotocol.APIFormatAnthropicMessages {
-		m := ImageModels{slugs: []string{r.ProviderModelSlug}, anthropicMessages: true}
-		switch {
-		case r.isBedrock():
-			m.maxImageBytes = bedrockImageBytes
-		case IsAnthropicHost(r.BaseURL), IsClaudeFamilyModelSlug(r.ProviderModelSlug):
-			m.maxImageBytes = anthropicImageBytes
+		limit := anthropicImageBytes
+		if r.isBedrock() {
+			limit = bedrockImageBytes
 		}
-		return m
+		return ImageModels{slugs: []string{r.ProviderModelSlug}, anthropicMessages: true, maxImageBytes: limit}
 	}
 
 	slugs := []string{r.ProviderModelSlug}

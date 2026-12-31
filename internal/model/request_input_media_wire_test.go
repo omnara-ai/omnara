@@ -173,7 +173,7 @@ func TestOpenRouterFallbackModelsBudgetLargestImageCandidate(t *testing.T) {
 			require.Len(t, cheap.RenderedMedia, 1)
 			sent := cheap.RenderedMedia[0]
 			require.Equal(t, "image/jpeg", sent.Media.MediaType)
-			require.Equal(t, model.OpenAIImageTokenEstimate(gpt, sent.Media), sent.TokenEstimate)
+			require.Equal(t, 2_722, sent.TokenEstimate, "GPT-5.6 estimate for the 2000×1125 preview")
 			require.True(t, cheap.InputBudget.OverBudget(), "the retry can still route to the expensive model")
 			require.False(t, cheap.UsesProviderInputUsage)
 			expensive := prepare(12_000)

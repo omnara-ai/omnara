@@ -17,18 +17,18 @@ func (m ImageModels) RenderImages(
 	ctx context.Context,
 	media []modelcontext.RenderedMedia,
 	bundle modelcontext.Bundle,
-) error {
+) (prunedForBudget bool, err error) {
 	if m.maxImageBytes == 0 {
 		for i := range media {
 			if err := ctx.Err(); err != nil {
-				return err
+				return false, err
 			}
 			part := &media[i]
 			if part.Media.Kind == modelcontext.AttachmentKindImage && part.Media.Data != nil {
 				m.estimateImage(part, imageDimensions(part.Media.Data))
 			}
 		}
-		return nil
+		return false, nil
 	}
 
 	previews := bundle.ImagePreviews
@@ -40,14 +40,14 @@ func (m ImageModels) RenderImages(
 				continue
 			}
 			if err := ctx.Err(); err != nil {
-				return err
+				return false, err
 			}
 			if previews == nil {
 				previews = modelcontext.NewImagePreviews()
 			}
 			fitted, size, err := previews.Fit(ctx, part.Media, claudePreviewMaxEdge, m.maxImageBytes)
 			if err != nil {
-				return err
+				return false, err
 			}
 			if fitted.Data == nil {
 				part.OmissionReason = "a safe image preview could not be generated within the model's limits"
@@ -60,7 +60,7 @@ func (m ImageModels) RenderImages(
 	}
 	overBudget := fitMediaBudget(bundle, media)
 	logent.ModelPreviewOmissions(ctx, unavailable, overBudget)
-	return ctx.Err()
+	return overBudget > 0, ctx.Err()
 }
 
 func fitMediaBudget(bundle modelcontext.Bundle, media []modelcontext.RenderedMedia) int {

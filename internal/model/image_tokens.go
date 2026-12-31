@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/omnara-ai/omnara/internal/modelcontext"
 	_ "golang.org/x/image/webp"
 )
 
@@ -28,15 +27,7 @@ type imageResolutionLimits struct {
 	maxTokens int
 }
 
-// AnthropicImageTokenEstimate follows https://platform.claude.com/docs/en/build-with-claude/vision.
-func AnthropicImageTokenEstimate(
-	providerModelSlug string,
-	media modelcontext.ResolvedMedia,
-) int {
-	size := imageDimensions(media.Data)
-	return anthropicImageTokenEstimateForDimensions(providerModelSlug, size.X, size.Y)
-}
-
+// https://platform.claude.com/docs/en/build-with-claude/vision
 func anthropicImageTokenEstimateForDimensions(providerModelSlug string, width, height int) int {
 	if width <= 0 || height <= 0 {
 		return anthropicImageResolutionLimits(providerModelSlug).maxTokens
@@ -120,18 +111,6 @@ func resizedImagePatchTokens(
 	return ceilDiv(low, patchSize) * ceilDiv(resizedHeight, patchSize)
 }
 
-// OpenAIImageTokenEstimate follows https://developers.openai.com/api/docs/guides/images-vision.
-func OpenAIImageTokenEstimate(providerModelSlug string, media modelcontext.ResolvedMedia) int {
-	return OpenAIImageTokenEstimateForModels([]string{providerModelSlug}, media)
-}
-
-func OpenAIImageTokenEstimateForModels(
-	providerModelSlugs []string,
-	media modelcontext.ResolvedMedia,
-) int {
-	return imageTokensForModels(providerModelSlugs, imageDimensions(media.Data))
-}
-
 func imageTokensForModels(providerModelSlugs []string, size image.Point) int {
 	largest := 0
 	for _, slug := range providerModelSlugs {
@@ -143,6 +122,7 @@ func imageTokensForModels(providerModelSlugs []string, size image.Point) int {
 	return largest
 }
 
+// https://developers.openai.com/api/docs/guides/images-vision
 func imageTokenEstimateForDimensions(providerModelSlug string, width, height int) int {
 	name := normalizedProviderModelName(providerModelSlug)
 	if IsClaudeFamilyModelSlug(name) {

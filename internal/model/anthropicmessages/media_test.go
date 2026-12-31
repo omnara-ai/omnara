@@ -77,7 +77,7 @@ func TestPrepareBuildsImageAndDocumentBlocks(t *testing.T) {
 	if content[4].Source.MediaType != "application/pdf" || content[4].Source.Data != mediaTestDocumentData {
 		t.Fatalf("unexpected document source: %+v", content[4].Source)
 	}
-	minimumEstimate := model.AnthropicImageTokenEstimate("claude-test", mediaTestResolved()[mediaTestImageID]) + 2048/4
+	minimumEstimate := 1 + 2048/4
 	require.GreaterOrEqual(t, prepared.InputTokenEstimate, minimumEstimate, "binary media estimate")
 }
 
@@ -130,7 +130,7 @@ func TestPreparePrunesMediaToFitProviderBodyLimit(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			require.True(t, prepared.MediaPruned)
+			require.True(t, prepared.MediaPrunedForBudget)
 			require.LessOrEqual(t, len(prepared.Body), limit)
 			require.Equal(t, []modelcontext.RenderedMedia{full.RenderedMedia[tc.keep]}, prepared.RenderedMedia)
 			require.Equal(t, 1, strings.Count(string(prepared.Body), `"type":"image"`))

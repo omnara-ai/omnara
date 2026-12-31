@@ -413,16 +413,22 @@ func MediaRefText(part map[string]json.RawMessage) string {
 	if json.Unmarshal(part["artifact_id"], &artifactID) != nil || artifactID == "" {
 		return ""
 	}
-	return mediaRefText(artifactID, "")
+	return mediaRefText(artifactID, "", "")
 }
 
-func mediaRefText(artifactID, filename string) string {
-	attachment := "A prior attachment"
+func mediaRefText(artifactID, filename, reason string) string {
+	attachment := "Attachment"
 	if filename != "" {
 		attachment = fmt.Sprintf("Attachment %q", filename)
+	} else if reason == "" {
+		attachment = "A prior attachment"
 	}
-	return attachment + " with artifact ID " + ArtifactPublicID(artifactID) +
-		" is not included in the current model context."
+	text := attachment + " with artifact ID " + ArtifactPublicID(artifactID) +
+		" is not included in the current model context"
+	if reason != "" {
+		text += " because " + reason
+	}
+	return text + "."
 }
 
 func ArtifactPublicID(artifactID string) string {
@@ -477,8 +483,7 @@ func (b *Bundle) IsExpandedPreview(part RenderedMedia) bool {
 }
 
 func (m RenderedMedia) omissionText() string {
-	return "Attachment with artifact ID " + ArtifactPublicID(m.Media.ArtifactID) +
-		" is not included in the current model context because " + m.OmissionReason + "."
+	return mediaRefText(m.Media.ArtifactID, m.Media.Filename, m.OmissionReason)
 }
 
 func (b *Bundle) OmitForBodyLimit(part RenderedMedia) error {
@@ -514,7 +519,7 @@ func replaceMediaOccurrenceWithText(bundle *Bundle, ref MediaOccurrenceRef, text
 		var artifactID string
 		if json.Unmarshal(parts[ref.partIndex]["artifact_id"], &artifactID) == nil {
 			if media, ok := bundle.ResolvedMedia[artifactID]; ok && media.Filename != "" {
-				text = mediaRefText(artifactID, media.Filename)
+				text = mediaRefText(artifactID, media.Filename, "")
 			}
 		}
 	}
