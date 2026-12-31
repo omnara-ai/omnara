@@ -46,6 +46,7 @@ Write the description as a trigger—“Use when…”—because it helps the mo
 | `description` | Required, up to 1,024 characters. |
 | `SKILL.md` | Must sit directly inside the top-level directory, up to 256 KB. |
 | Archive | Up to 25 MB and 1,000 entries. Symlinks are rejected; macOS metadata (`__MACOSX/`, `.DS_Store`, `._*`) is ignored. |
+| Paths | Use relative paths like `templates/example.md` without `..` segments. Files like `README.md` and `readme.md` can prevent installation on case-insensitive filesystems. |
 
 <Tabs>
 <Tab title="API">
@@ -95,6 +96,12 @@ Each update creates the next revision; the skill's name cannot change.
   Click the skill's name to open its page. Edit `SKILL.md` in place and click **Save**; the other files are kept. Frontmatter errors are marked in the editor, and **Save** stays disabled until they are fixed. To replace every file, click **Upload new version** and choose a new archive; the `SKILL.md` name must stay the same.
 </Tab>
 </Tabs>
+
+### Fix an invalid archive
+
+An archive warning (`archive_error` in the API) means you can still read `SKILL.md`, but you can't edit it or download the files.
+
+If you own the skill, choose **Upload new version** and upload the corrected archive under the same name. The skill keeps its ID and project grants.
 
 ## List, inspect, delete
 

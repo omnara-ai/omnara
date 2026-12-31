@@ -2631,9 +2631,8 @@ paths:
       tags: [Skills]
       summary: Create skill
       description: >-
-        Uploads a skill archive. If a skill with the archive's name already
-        exists for the requested owner, the upload becomes the skill's next
-        revision. The owner is immutable after creation.
+        Creates a skill or adds a revision if the owner already has a skill
+        with the `name` from `SKILL.md`. The owner cannot change.
       security:
         - bearerAuth: []
         - browserSessionCookie: []
@@ -2737,10 +2736,10 @@ paths:
       tags: [Skills]
       summary: Get skill through ownership authority
       description: >-
-        Returns one skill with its latest SKILL.md text and file listing.
+        Returns the latest `skill_md` and either `files` or `archive_error`.
       responses:
         '200':
-          description: Visible skill metadata, instructions, and archive file listing.
+          description: Current skill revision.
           content:
             application/json:
               schema:
@@ -2766,10 +2765,9 @@ paths:
       tags: [Skills]
       summary: Update skill by uploading a new revision
       description: >-
-        Creates the skill's next revision from either a replacement archive or
-        replacement SKILL.md content (which keeps every other file from the
-        current revision). The SKILL.md frontmatter `name` must match the
-        skill's existing name.
+        Provide exactly one of `archive` or `skill_md`. The `name` in `SKILL.md`
+        must match the skill name. The `createSkill` upload rules apply.
+        If `getSkill` returns `archive_error`, `skill_md` updates return 409.
       security:
         - bearerAuth: []
         - browserSessionCookie: []
@@ -9490,6 +9488,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '410':
           $ref: '#/components/responses/Gone'
         '503':
@@ -12829,12 +12829,16 @@ components:
           type: string
         skill_md:
           type: string
+        archive_error:
+          type: string
+          description: >-
+            Returned only by `getSkill` when the owner must replace the archive.
+            `skill_md` remains available, but `files` is omitted.
         files:
           type: array
           description: >-
-            Files in the skill archive, including SKILL.md, with paths relative
-            to the skill's top-level directory. Returned when fetching a single
-            skill; omitted from list responses.
+            Archive files, including `SKILL.md`, with paths relative to the top-level directory.
+            Returned by `getSkill` for valid archives and by `updateSkill`.
           items:
             $ref: '#/components/schemas/SkillFile'
         created_at:
@@ -17013,8 +17017,8 @@ components:
           format: uri
           minLength: 1
           description: >-
-            OAuth token endpoint used to refresh the access token. Must be HTTPS, except for loopback hosts in
-            local development.
+            Absolute HTTPS URL for token refresh, without user information or
+            a fragment. HTTP is supported only for loopback hosts in local development.
         client_id:
           description: OAuth client ID.
           type: string

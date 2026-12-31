@@ -509,6 +509,11 @@ type SkillOffer struct {
 	Digest string `json:"digest"`
 }
 
+const (
+	SkillErrorInvalidArchive = "invalid_archive"
+	SkillErrorPathConflict   = "path_conflict"
+)
+
 type SkillReport struct {
 	RequestID string     `json:"request_id"`
 	SkillID   string     `json:"skill_id"`

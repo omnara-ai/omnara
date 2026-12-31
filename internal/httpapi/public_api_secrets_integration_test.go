@@ -261,9 +261,23 @@ func TestPublicUserOwnedSecretAndGrantParties(t *testing.T) {
 		ProjectID: project.ProjectUUID, UserID: owner.ID, Role: authz.ProjectRoleDeveloper})
 	require.NoError(t, err)
 
-	personal := requestJSONWithHeaders(t, handler, http.MethodPost,
-		"/api/v1/orgs/"+project.OrgID+"/secrets",
-		`{"owner":{"kind":"user"},"name":"personal","material":{"kind":"oauth_token_set","access_token":"personal-access","refresh":{"refresh_token":"personal-refresh","token_endpoint":"https://issuer.example/token","client_id":"client-id","resource":"https://mcp.example"}}}`,
+	secretsPath := "/api/v1/orgs/" + project.OrgID + "/secrets"
+	const material = `{"kind":"oauth_token_set","access_token":"personal-access","refresh":{
+		"refresh_token":"personal-refresh","token_endpoint":"https://issuer.example/token",
+		"client_id":"client-id","resource":"https://mcp.example"}}`
+	const create = `{"owner":{"kind":"user"},"name":"personal","material":` + material + `}`
+	rejectEndpoint := func(path, body string) {
+		t.Helper()
+		invalid := strings.Replace(body, "issuer.example/token", "issuer.example/token#", 1)
+		response := requestJSONWithHeaders(t, handler, http.MethodPost, path, invalid, "",
+			http.StatusBadRequest, authHeaders(ownerToken))
+		message := testutil.RequireType[string](t, response["error"])
+		require.Contains(t, message, "refresh.token_endpoint")
+		require.NotContains(t, message, "issuer.example")
+		require.NotContains(t, message, "personal-")
+	}
+	rejectEndpoint(secretsPath, create)
+	personal := requestJSONWithHeaders(t, handler, http.MethodPost, secretsPath, create,
 		"", http.StatusCreated, authHeaders(ownerToken))
 	secretID := testutil.RequireType[string](t, personal["id"])
 	assertSecretOwner(t, personal, secretstore.SecretOwnerUser, mustPublicUserID(t, owner.ID))
@@ -301,6 +315,7 @@ func TestPublicUserOwnedSecretAndGrantParties(t *testing.T) {
 	}
 	requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs/"+project.OrgID+"/secrets/"+secretID+"/versions",
 		`{"material":{"kind":"generic","value":"wrong-kind"}}`, "", http.StatusBadRequest, authHeaders(ownerToken))
+	rejectEndpoint(secretsPath+"/"+secretID+"/versions", `{"material":`+material+`}`)
 	rotated := requestJSONWithHeaders(t, handler, http.MethodPost,
 		"/api/v1/orgs/"+project.OrgID+"/secrets/"+secretID+"/versions",
 		`{"material":{"kind":"oauth_token_set","access_token":"next-access","refresh":{"refresh_token":"next-refresh","token_endpoint":"https://issuer.example/token","client_id":"client-id","resource":"https://mcp.example"}}}`,
