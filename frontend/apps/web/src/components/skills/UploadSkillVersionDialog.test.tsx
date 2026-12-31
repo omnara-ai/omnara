@@ -168,7 +168,7 @@ it('keeps instructions readable and offers a replacement for an invalid archive'
   await waitForUI(() => {
     expect(alert()).toBe(warning)
   })
-  expect(dom.container.textContent).toContain(instructions)
+  expect(field('SKILL.md')).toMatchObject({ readOnly: true, value: instructions })
   expect(dom.container.textContent).not.toContain('Save')
   act(() => {
     button('Upload new version').click()

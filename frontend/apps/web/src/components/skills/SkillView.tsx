@@ -10,6 +10,7 @@ import { UploadSkillVersionDialog } from '@/components/skills/UploadSkillVersion
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader } from '@/components/ui/empty'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Textarea } from '@/components/ui/textarea'
 import { useUnsavedChangesWarning } from '@/hooks/use-unsaved-changes-warning'
 import { checkSkillMd } from '@/lib/skill-bundles'
 import { errorMessage } from '@/lib/submit-status'
@@ -166,12 +167,12 @@ function SkillPage({
           <p role="alert" className="text-destructive text-sm">
             {skill.archive_error}
           </p>
-          <pre
+          <Textarea
             aria-label="SKILL.md"
-            className="type-code max-h-[60vh] overflow-auto rounded-xl border p-3 break-words whitespace-pre-wrap"
-          >
-            {skill.skill_md}
-          </pre>
+            className="type-code max-h-[60vh]"
+            readOnly
+            value={skill.skill_md ?? ''}
+          />
         </>
       ) : (
         <>

@@ -134,7 +134,7 @@ func TestExtractMetadataRejectsInvalidLayouts(t *testing.T) {
 		"missing SKILL.md": {files: map[string]string{"pdf-tools/README.md": "hi"}, want: "missing SKILL.md"},
 		"path traversal": {
 			files: map[string]string{"pdf-tools/SKILL.md": sampleSkillMd, "pdf-tools/../../etc/passwd": "owned"},
-			want:  "escapes top-level directory",
+			want:  "must not contain '..' segments",
 		},
 		"file and directory": {
 			files: map[string]string{"pdf-tools/SKILL.md": sampleSkillMd, "pdf-tools/bin": "x", "pdf-tools/bin/": ""},
@@ -243,6 +243,7 @@ func TestSkillArchiveRejectsZipSymlink(t *testing.T) {
 	}, "pdf-tools/link", "/etc/passwd")
 	_, err := ExtractMetadata(raw)
 	require.ErrorContains(t, err, "symlink")
+	require.NotContains(t, ArchiveErrorReason(err), "pdf-tools/link")
 	dst := filepath.Join(t.TempDir(), "skill")
 	require.ErrorContains(t, ExtractInto(FormatZip, raw, dst), "symlink")
 	_, statErr := os.Stat(filepath.Join(dst, "link"))
@@ -447,8 +448,8 @@ func TestSkillArchiveRejectsAmbiguousPaths(t *testing.T) {
 		t.Run(string(tc.format), func(t *testing.T) {
 			raw := tc.build(t, map[string]string{"pdf-tools/sub/../SKILL.md": sampleSkillMd})
 			_, err := ExtractMetadata(raw)
-			require.ErrorContains(t, err, "escapes top-level directory")
-			require.ErrorContains(t, ExtractInto(tc.format, raw, t.TempDir()), "escapes top-level directory")
+			require.ErrorContains(t, err, "must not contain '..' segments")
+			require.ErrorContains(t, ExtractInto(tc.format, raw, t.TempDir()), "must not contain '..' segments")
 
 			raw = tc.build(t, map[string]string{
 				"pdf-tools/SKILL.md": sampleSkillMd,
@@ -456,7 +457,7 @@ func TestSkillArchiveRejectsAmbiguousPaths(t *testing.T) {
 				"./pdf-tools/run":    "second",
 			})
 			_, err = InspectStoredArchive(raw)
-			require.ErrorContains(t, err, "duplicate file")
+			require.Equal(t, "skill archive contains duplicate file", ArchiveErrorReason(err))
 			require.ErrorIs(t, ExtractInto(tc.format, raw, t.TempDir()), os.ErrExist)
 		})
 	}

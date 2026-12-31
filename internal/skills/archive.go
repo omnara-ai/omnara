@@ -57,7 +57,23 @@ func ValidateName(name string) error {
 	return nil
 }
 
-var errExtractionLimitExceeded = errors.New("skill archive extraction limit exceeded")
+type archiveError string
+
+func (e archiveError) Error() string { return string(e) }
+
+// ArchiveErrorReason excludes entry names and arbitrary parser errors from logs.
+func ArchiveErrorReason(err error) string {
+	var reason archiveError
+	if errors.As(err, &reason) {
+		return reason.Error()
+	}
+	return "invalid archive data"
+}
+
+const (
+	errEmptyArchive            = archiveError("skill archive is empty")
+	errExtractionLimitExceeded = archiveError("skill archive extraction limit exceeded")
+)
 
 type extractionBudget struct {
 	totalRemaining int64
@@ -164,14 +180,14 @@ func InspectStoredArchive(raw []byte) (ArchiveLayout, error) {
 
 func inspectArchive(raw []byte, requirePortablePaths bool) (ArchiveLayout, error) {
 	if len(raw) == 0 {
-		return ArchiveLayout{}, errors.New("skill archive is empty")
+		return ArchiveLayout{}, errEmptyArchive
 	}
 	if len(raw) > MaxArchiveBytes {
 		return ArchiveLayout{}, fmt.Errorf("skill archive exceeds %d bytes", MaxArchiveBytes)
 	}
 	format, ok := DetectFormat(raw)
 	if !ok {
-		return ArchiveLayout{}, errors.New("archive must be .zip or .tar.gz")
+		return ArchiveLayout{}, archiveError("archive must be .zip or .tar.gz")
 	}
 	entries, err := readEntries(format, raw)
 	if err != nil {
@@ -473,7 +489,7 @@ func readTarGzEntries(raw []byte) ([]archiveEntry, error) {
 
 func cleanEntryPath(raw string) (string, error) {
 	if !utf8.ValidString(raw) || strings.ContainsRune(raw, 0) {
-		return "", errors.New("archive entry names must be valid UTF-8 without NUL bytes")
+		return "", archiveError("archive entry names must be valid UTF-8 without NUL bytes")
 	}
 	if strings.ContainsRune(raw, '\\') {
 		return "", fmt.Errorf("archive entry %q uses backslash separators", raw)
@@ -488,7 +504,7 @@ func cleanEntryPath(raw string) (string, error) {
 	}
 	for _, segment := range strings.Split(trimmed, "/") {
 		if segment == ".." {
-			return "", fmt.Errorf("archive entry %q escapes top-level directory", raw)
+			return "", fmt.Errorf("%w: %q", archiveError("archive entries must not contain '..' segments"), raw)
 		}
 	}
 	return cleaned, nil
@@ -512,7 +528,7 @@ func isMacOSMetadata(cleaned string) bool {
 
 func validateLayout(format ArchiveFormat, entries []archiveEntry, requirePortablePaths bool) (ArchiveLayout, error) {
 	if len(entries) == 0 {
-		return ArchiveLayout{}, errors.New("skill archive is empty")
+		return ArchiveLayout{}, errEmptyArchive
 	}
 	budget := newExtractionBudget()
 	files := make([]FileEntry, 0, len(entries))
@@ -545,7 +561,7 @@ func validateLayout(format ArchiveFormat, entries []archiveEntry, requirePortabl
 			continue
 		}
 		if rel == "" {
-			return ArchiveLayout{}, fmt.Errorf("skill archive file %q must be inside the top-level directory", entry.Path)
+			return ArchiveLayout{}, fmt.Errorf("%w: %q", archiveError("file must be inside the top-level directory"), entry.Path)
 		}
 		files = append(files, FileEntry{Path: rel, Size: entry.Size})
 		if err := budget.accountFileSize(entry.Path, entry.Size); err != nil {
@@ -567,7 +583,7 @@ func validateLayout(format ArchiveFormat, entries []archiveEntry, requirePortabl
 	}
 	slices.SortFunc(files, func(a, b FileEntry) int { return strings.Compare(a.Path, b.Path) })
 	if !hasSkillMd {
-		return ArchiveLayout{}, errors.New("skill archive is missing SKILL.md at the top-level directory")
+		return ArchiveLayout{}, archiveError("skill archive is missing SKILL.md at the top-level directory")
 	}
 	return ArchiveLayout{Format: format, RootDir: rootDir, SkillMd: skillMd, Files: files}, nil
 }
@@ -613,9 +629,9 @@ func validateArchivePaths(entries []archiveEntry, portable bool) error {
 			case current.name != name:
 				return fmt.Errorf("skill archive names %q and %q conflict on case-insensitive filesystems", current.name, name)
 			case current.isDir != isDir:
-				return fmt.Errorf("skill archive uses %q as both a file and a directory", name)
+				return fmt.Errorf("%w: %q", archiveError("skill archive uses a name as both a file and a directory"), name)
 			case !isDir:
-				return fmt.Errorf("skill archive contains duplicate file %q", name)
+				return fmt.Errorf("%w %q", archiveError("skill archive contains duplicate file"), name)
 			}
 			if more {
 				next = append(next, path{parent: current.id, rest: tail, isDir: p.isDir})

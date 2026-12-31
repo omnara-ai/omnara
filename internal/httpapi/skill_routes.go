@@ -128,6 +128,18 @@ func skillAPIError(ctx context.Context, err error) apierror.ResponseError {
 	}
 }
 
+func inspectSkillArchive(ctx context.Context, skillID, revisionID string, raw []byte) (skills.ArchiveLayout, error) {
+	layout, err := skills.InspectStoredArchive(raw)
+	if err != nil {
+		logpkg.Attach(ctx, logpkg.Fields{
+			"skill.id":            skillID,
+			"skill.revision_id":   revisionID,
+			"skill.archive_error": skills.ArchiveErrorReason(err),
+		})
+	}
+	return layout, err
+}
+
 func (s strictOpenAPIServer) CreateSkill(
 	ctx context.Context,
 	request openapi.CreateSkillRequestObject,
@@ -347,7 +359,7 @@ func (s strictOpenAPIServer) UpdateSkill(
 		if loadErr != nil {
 			return nil, skillAPIError(ctx, loadErr)
 		}
-		layout, err := skills.InspectStoredArchive(current)
+		layout, err := inspectSkillArchive(ctx, request.SkillID, revisionID, current)
 		if err != nil {
 			return nil, apierror.FromCode(openapi.ErrorCodeConflict, invalidSkillArchive)
 		}
@@ -609,7 +621,7 @@ func (s strictOpenAPIServer) GetSkill(
 	if err != nil {
 		return nil, skillAPIError(ctx, err)
 	}
-	layout, err := skills.InspectStoredArchive(archive)
+	layout, err := inspectSkillArchive(ctx, response.Id, response.RevisionId, archive)
 	if err != nil {
 		message := invalidSkillArchive
 		response.ArchiveError = &message
@@ -854,7 +866,7 @@ func (s strictOpenAPIServer) GetDaemonSkillArchive(
 	if err != nil {
 		return nil, skillAPIError(ctx, err)
 	}
-	if _, err := skills.InspectStoredArchive(content); err != nil {
+	if _, err := inspectSkillArchive(ctx, skillID, revisionID, content); err != nil {
 		return nil, apierror.FromCode(openapi.ErrorCodeConflict, invalidSkillArchive)
 	}
 	return daemonSkillArchiveResponse{content: content, digest: meta.Digest}, nil
