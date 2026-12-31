@@ -415,7 +415,7 @@ func (c Client) Project(ctx context.Context, input model.PrepareInput) (model.Pr
 		return model.PreparedRequest{}, SetupError{Err: err}
 	}
 	media, models := c.Protocol.ProjectMedia(input.Context)
-	prunedForBudget, err := models.RenderImages(ctx, media, input.Context)
+	omissions, err := models.RenderImages(ctx, media, input.Context)
 	if err != nil {
 		return model.PreparedRequest{}, err
 	}
@@ -441,7 +441,7 @@ func (c Client) Project(ctx context.Context, input model.PrepareInput) (model.Pr
 	sent := slices.DeleteFunc(media, func(part modelcontext.RenderedMedia) bool { return part.OmissionReason != "" })
 	return model.PreparedRequest{
 		Body: body, InputTokenEstimate: estimate, RenderedMedia: sent,
-		InputFingerprint: fingerprint, MediaPrunedForBudget: prunedForBudget,
+		InputFingerprint: fingerprint, MediaOmissions: omissions,
 	}, nil
 }
 

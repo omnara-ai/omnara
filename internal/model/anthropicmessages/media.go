@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/omnara-ai/omnara/internal/log/logent"
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/model/route"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
@@ -37,13 +36,11 @@ func (c Client) buildWithinRequestBodyLimit(
 			return model.PreparedRequest{}, err
 		}
 		if limit <= 0 || len(prepared.Body) <= limit {
-			logent.ModelRequestMediaOmittedForBodyLimit(
-				ctx,
-				len(omittedArtifacts),
-				oversizedBodyBytes,
-				limit,
-			)
-			prepared.MediaPrunedForBudget = prepared.MediaPrunedForBudget || len(omittedArtifacts) > 0
+			if len(omittedArtifacts) > 0 {
+				prepared.MediaOmissions.BodyLimitArtifacts = len(omittedArtifacts)
+				prepared.MediaOmissions.OriginalBodyBytes = oversizedBodyBytes
+				prepared.MediaOmissions.BodyLimitBytes = limit
+			}
 			return prepared, nil
 		}
 		oldest := slices.IndexFunc(prepared.RenderedMedia, func(part modelcontext.RenderedMedia) bool {

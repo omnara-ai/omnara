@@ -13,22 +13,39 @@ import (
 // https://platform.claude.com/docs/en/build-with-claude/vision#request-limits
 const claudePreviewMaxEdge = 2_000
 
+type MediaOmissions struct {
+	UnavailablePreviews int
+	OverBudget          int
+	BodyLimitArtifacts  int
+	OriginalBodyBytes   int
+	BodyLimitBytes      int
+}
+
+func (o MediaOmissions) PrunedForBudget() bool {
+	return o.OverBudget > 0 || o.BodyLimitArtifacts > 0
+}
+
+func (o MediaOmissions) Log(ctx context.Context) {
+	logent.ModelPreviewOmissions(ctx, o.UnavailablePreviews, o.OverBudget)
+	logent.ModelRequestMediaOmittedForBodyLimit(ctx, o.BodyLimitArtifacts, o.OriginalBodyBytes, o.BodyLimitBytes)
+}
+
 func (m ImageModels) RenderImages(
 	ctx context.Context,
 	media []modelcontext.RenderedMedia,
 	bundle modelcontext.Bundle,
-) (prunedForBudget bool, err error) {
+) (MediaOmissions, error) {
 	if m.maxImageBytes == 0 {
 		for i := range media {
 			if err := ctx.Err(); err != nil {
-				return false, err
+				return MediaOmissions{}, err
 			}
 			part := &media[i]
-			if part.Media.Kind == modelcontext.AttachmentKindImage && part.Media.Data != nil {
+			if part.Media.Kind == modelcontext.AttachmentKindImage {
 				m.estimateImage(part, imageDimensions(part.Media.Data))
 			}
 		}
-		return false, nil
+		return MediaOmissions{}, nil
 	}
 
 	previews := bundle.ImagePreviews
@@ -40,14 +57,14 @@ func (m ImageModels) RenderImages(
 				continue
 			}
 			if err := ctx.Err(); err != nil {
-				return false, err
+				return MediaOmissions{}, err
 			}
 			if previews == nil {
 				previews = modelcontext.NewImagePreviews()
 			}
 			fitted, size, err := previews.Fit(ctx, part.Media, claudePreviewMaxEdge, m.maxImageBytes)
 			if err != nil {
-				return false, err
+				return MediaOmissions{}, err
 			}
 			if fitted.Data == nil {
 				part.OmissionReason = "a safe image preview could not be generated within the model's limits"
@@ -58,9 +75,7 @@ func (m ImageModels) RenderImages(
 			m.estimateImage(part, size)
 		}
 	}
-	overBudget := fitMediaBudget(bundle, media)
-	logent.ModelPreviewOmissions(ctx, unavailable, overBudget)
-	return overBudget > 0, ctx.Err()
+	return MediaOmissions{UnavailablePreviews: unavailable, OverBudget: fitMediaBudget(bundle, media)}, ctx.Err()
 }
 
 func fitMediaBudget(bundle modelcontext.Bundle, media []modelcontext.RenderedMedia) int {

@@ -137,7 +137,7 @@ func TestOpenRouterFallbackModelsBudgetLargestImageCandidate(t *testing.T) {
 		}},
 		{"responses", openairesponses.Client{
 			BaseURL: baseURL, EndpointPath: "/responses", ModelCapabilities: caps, ProviderModelSlug: gpt,
-			APIVariantOptions: json.RawMessage(`{"models":["` + claude + `"]}`),
+			APIVariantOptions: json.RawMessage(`{"models":["` + claude + `@preset/support"]}`),
 		}},
 		{"messages", anthropicmessages.Client{
 			BaseURL: baseURL, EndpointPath: "/messages", ModelCapabilities: caps, ProviderModelSlug: claude,

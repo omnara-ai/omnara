@@ -130,7 +130,7 @@ func TestPreparePrunesMediaToFitProviderBodyLimit(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			require.True(t, prepared.MediaPrunedForBudget)
+			require.Equal(t, 1, prepared.MediaOmissions.BodyLimitArtifacts)
 			require.LessOrEqual(t, len(prepared.Body), limit)
 			require.Equal(t, []modelcontext.RenderedMedia{full.RenderedMedia[tc.keep]}, prepared.RenderedMedia)
 			require.Equal(t, 1, strings.Count(string(prepared.Body), `"type":"image"`))

@@ -23,7 +23,7 @@ func applyRequestInputMeasurement(
 	input PrepareInput,
 ) {
 	bundle := input.Context
-	if prepared.MediaPrunedForBudget ||
+	if prepared.MediaOmissions.PrunedForBudget() ||
 		bundle.AgentConfigID == uuid.Nil || bundle.ConfiguredModelRevisionID == uuid.Nil {
 		return
 	}

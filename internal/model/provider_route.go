@@ -57,12 +57,21 @@ func (r ProviderRoute) ImageModels(options json.RawMessage) ImageModels {
 	}
 
 	slugs := []string{r.ProviderModelSlug}
+	dynamic := false
 	if router {
 		slugs = r.openRouterModels(options)
+		// https://openrouter.ai/docs/guides/features/presets#using-presets
+		for i, slug := range slugs {
+			name, _, preset := strings.Cut(slug, "@preset/")
+			slugs[i] = name
+			if preset && name == "" {
+				dynamic = true
+			}
+		}
 	}
-	auto := slices.ContainsFunc(slugs, isAutoRouter)
-	m := ImageModels{slugs: slugs, multiModel: auto || len(slugs) > 1}
-	if auto || slices.ContainsFunc(slugs, IsClaudeFamilyModelSlug) {
+	dynamic = dynamic || slices.ContainsFunc(slugs, isAutoRouter)
+	m := ImageModels{slugs: slugs, multiModel: dynamic || len(slugs) > 1}
+	if dynamic || slices.ContainsFunc(slugs, IsClaudeFamilyModelSlug) {
 		m.maxImageBytes = bedrockImageBytes
 	}
 	return m
