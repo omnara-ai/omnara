@@ -4757,6 +4757,183 @@ paths:
           $ref: '#/components/responses/ClientError'
         '5XX':
           $ref: '#/components/responses/ServerError'
+  /orgs/{orgID}/projects/{projectID}/agent-profiles/{agentProfileID}/versions:
+    parameters:
+      - name: orgID
+        in: path
+        description: Organization ID (org_...).
+        required: true
+        schema:
+          $ref: '#/components/schemas/OrganizationID'
+      - name: projectID
+        in: path
+        description: Project ID (proj_...).
+        required: true
+        schema:
+          $ref: '#/components/schemas/ProjectID'
+      - name: agentProfileID
+        in: path
+        description: Agent profile ID (aprf_...).
+        required: true
+        schema:
+          $ref: '#/components/schemas/AgentProfileID'
+    get:
+      operationId: listAgentProfileVersions
+      tags: [Configs and Profiles]
+      summary: List agent profile versions
+      description: >-
+        Lists every version of an agent profile, newest generation first. Each version records the
+        agent config the profile pointed at, why it changed, and when. Items include a summary of
+        each version's config, not its full compiled definition; fetch one version for that.
+      parameters:
+        - $ref: '#/components/parameters/PageLimit'
+        - $ref: '#/components/parameters/PageCursor'
+      responses:
+        '200':
+          description: Versions of the agent profile, newest generation first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListAgentProfileVersionsResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '4XX':
+          $ref: '#/components/responses/ClientError'
+        '5XX':
+          $ref: '#/components/responses/ServerError'
+  /orgs/{orgID}/projects/{projectID}/agent-profiles/{agentProfileID}/versions/{generation}:
+    parameters:
+      - name: orgID
+        in: path
+        description: Organization ID (org_...).
+        required: true
+        schema:
+          $ref: '#/components/schemas/OrganizationID'
+      - name: projectID
+        in: path
+        description: Project ID (proj_...).
+        required: true
+        schema:
+          $ref: '#/components/schemas/ProjectID'
+      - name: agentProfileID
+        in: path
+        description: Agent profile ID (aprf_...).
+        required: true
+        schema:
+          $ref: '#/components/schemas/AgentProfileID'
+      - name: generation
+        in: path
+        description: Profile version generation, starting at 1.
+        required: true
+        schema:
+          $ref: '#/components/schemas/AgentProfileGeneration'
+    get:
+      operationId: getAgentProfileVersion
+      tags: [Configs and Profiles]
+      summary: Get agent profile version
+      description: >-
+        Returns one version of an agent profile with its full config, including the compiled
+        definition and the source it was saved with.
+      responses:
+        '200':
+          description: Agent profile version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentProfileVersion'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '4XX':
+          $ref: '#/components/responses/ClientError'
+        '5XX':
+          $ref: '#/components/responses/ServerError'
+  /orgs/{orgID}/projects/{projectID}/agent-profiles/{agentProfileID}/versions/{generation}/restore:
+    parameters:
+      - name: orgID
+        in: path
+        description: Organization ID (org_...).
+        required: true
+        schema:
+          $ref: '#/components/schemas/OrganizationID'
+      - name: projectID
+        in: path
+        description: Project ID (proj_...).
+        required: true
+        schema:
+          $ref: '#/components/schemas/ProjectID'
+      - name: agentProfileID
+        in: path
+        description: Agent profile ID (aprf_...).
+        required: true
+        schema:
+          $ref: '#/components/schemas/AgentProfileID'
+      - name: generation
+        in: path
+        description: Profile version generation to restore.
+        required: true
+        schema:
+          $ref: '#/components/schemas/AgentProfileGeneration'
+    post:
+      operationId: restoreAgentProfileVersion
+      tags: [Configs and Profiles]
+      summary: Restore agent profile version
+      description: >-
+        Points the profile back at the config of an earlier version by recording a new version with
+        reason `restore`; history is never rewritten. Existing agents keep their current config;
+        agents launched from the profile afterward use the restored one. Restoring the config the
+        profile already uses returns the profile unchanged. Fails with 409 unless
+        expected_current_config_id matches the profile's current config.
+      security:
+        - bearerAuth: []
+        - browserSessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RestoreAgentProfileVersionRequest'
+      responses:
+        '200':
+          description: Agent profile restored.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentProfile'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '4XX':
+          $ref: '#/components/responses/ClientError'
+        '5XX':
+          $ref: '#/components/responses/ServerError'
   /orgs/{orgID}/projects/{projectID}/integrations/{integrationID}/oauth/setup:
     parameters:
       - name: orgID
@@ -5719,6 +5896,58 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '4XX':
+          $ref: '#/components/responses/ClientError'
+        '5XX':
+          $ref: '#/components/responses/ServerError'
+  /orgs/{orgID}/projects/{projectID}/agents/{agentID}/config-versions:
+    parameters:
+      - name: orgID
+        in: path
+        description: Organization ID (org_...).
+        required: true
+        schema:
+          $ref: '#/components/schemas/OrganizationID'
+      - name: projectID
+        in: path
+        description: Project ID (proj_...).
+        required: true
+        schema:
+          $ref: '#/components/schemas/ProjectID'
+      - name: agentID
+        in: path
+        description: Agent ID (agt_...).
+        required: true
+        schema:
+          $ref: '#/components/schemas/AgentID'
+    get:
+      operationId: listAgentConfigVersions
+      tags: [Agents]
+      summary: List agent config versions
+      description: >-
+        Lists every config the agent has run with, newest first: the config it launched with and
+        each later config change. Versions are numbered from 1 in the order they took effect. Items
+        include a summary of each config; fetch the agent config for its full compiled definition.
+      parameters:
+        - $ref: '#/components/parameters/PageLimit'
+        - $ref: '#/components/parameters/PageCursor'
+      responses:
+        '200':
+          description: Config versions of the agent, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListAgentConfigVersionsResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '4XX':
@@ -14643,6 +14872,123 @@ components:
           description: >-
             Model usage by the profile's agents and their subagents since
             `stats_since`.
+    AgentProfileGeneration:
+      description: Agent profile version generation. The first version is 1.
+      type: integer
+      format: int32
+      minimum: 1
+    AgentProfileVersionReason:
+      description: >-
+        Why the version was recorded: create (the profile was created), retarget (the profile was
+        pointed at a new config), or restore (an earlier version's config was restored). Other
+        values may be added.
+      type: string
+    AgentProfileVersionSummary:
+      type: object
+      additionalProperties: false
+      required: [agent_profile_id, generation, config_id, reason, current, created_at, config]
+      properties:
+        agent_profile_id:
+          $ref: '#/components/schemas/AgentProfileID'
+        generation:
+          $ref: '#/components/schemas/AgentProfileGeneration'
+        config_id:
+          $ref: '#/components/schemas/AgentConfigID'
+        reason:
+          $ref: '#/components/schemas/AgentProfileVersionReason'
+        current:
+          type: boolean
+          description: Whether this is the profile's current version.
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        config:
+          $ref: '#/components/schemas/AgentConfigSummary'
+    AgentProfileVersion:
+      type: object
+      additionalProperties: false
+      required: [agent_profile_id, generation, config_id, reason, current, created_at, config]
+      properties:
+        agent_profile_id:
+          $ref: '#/components/schemas/AgentProfileID'
+        generation:
+          $ref: '#/components/schemas/AgentProfileGeneration'
+        config_id:
+          $ref: '#/components/schemas/AgentConfigID'
+        reason:
+          $ref: '#/components/schemas/AgentProfileVersionReason'
+        current:
+          type: boolean
+          description: Whether this is the profile's current version.
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        config:
+          $ref: '#/components/schemas/AgentConfig'
+    ListAgentProfileVersionsResponse:
+      type: object
+      additionalProperties: false
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/AgentProfileVersionSummary'
+        next_cursor:
+          type: [string, "null"]
+          description: Opaque cursor for the next page, or null when this is the last page.
+    RestoreAgentProfileVersionRequest:
+      type: object
+      additionalProperties: false
+      required: [expected_current_config_id]
+      properties:
+        expected_current_config_id:
+          $ref: '#/components/schemas/AgentConfigID'
+    AgentConfigVersion:
+      type: object
+      additionalProperties: false
+      required: [agent_id, version, sequence, agent_input_id, config_id, reason, current, created_at, config]
+      properties:
+        agent_id:
+          $ref: '#/components/schemas/AgentID'
+        version:
+          description: Position of this config in the agent's history, starting at 1 for the launch config.
+          type: integer
+          format: int32
+          minimum: 1
+        sequence:
+          description: Sequence of the agent_input event that applied this config.
+          $ref: '#/components/schemas/AgentSequence'
+        agent_input_id:
+          description: The config_change input that applied this config.
+          $ref: '#/components/schemas/AgentInputID'
+        config_id:
+          $ref: '#/components/schemas/AgentConfigID'
+        reason:
+          description: >-
+            Why the config changed, such as launch, api, assistant_update, or machine_deleted. Empty
+            when not recorded. Other values may be added.
+          type: string
+        actor_id:
+          description: Actor that changed the config. Absent for changes Omnara made on its own.
+          $ref: '#/components/schemas/ActorID'
+        current:
+          type: boolean
+          description: Whether this is the agent's current config.
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        config:
+          $ref: '#/components/schemas/AgentConfigSummary'
+    ListAgentConfigVersionsResponse:
+      type: object
+      additionalProperties: false
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/AgentConfigVersion'
+        next_cursor:
+          type: [string, "null"]
+          description: Opaque cursor for the next page, or null when this is the last page.
     AgentProfile:
       type: object
       additionalProperties: false

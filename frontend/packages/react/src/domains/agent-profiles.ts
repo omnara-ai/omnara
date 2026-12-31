@@ -1,19 +1,25 @@
 import {
   type ListAgentProfilesData,
   type ListOrgAgentProfilesData,
+  type OmnaraClient,
+  type RestoreAgentProfileVersionRequest,
   sdk,
   type UpdateAgentProfileRequest,
 } from '@omnara/sdk'
 import {
   getAgentProfileOptions,
   getAgentProfileQueryKey,
+  getAgentProfileVersionOptions,
   getOrgOverviewQueryKey,
   listAgentProfilesInfiniteOptions,
   listAgentProfilesQueryKey,
+  listAgentProfileVersionsInfiniteOptions,
+  listAgentProfileVersionsQueryKey,
   listOrgAgentProfilesInfiniteOptions,
   listOrgAgentProfilesQueryKey,
 } from '@omnara/sdk/tanstack'
 import {
+  type QueryClient,
   useInfiniteQuery,
   useMutation,
   useQuery,
@@ -147,6 +153,7 @@ export function useUpdateAgentProfile(orgID: string, projectID: string) {
             client,
           }),
         }),
+        invalidateAgentProfileVersions(queryClient, client, orgID, projectID, agentProfileID),
       ])
     },
   })
@@ -218,5 +225,92 @@ export function useDeleteAgentProfile(orgID: string, projectID: string) {
         }),
       ])
     },
+  })
+}
+
+/** Version history of one agent profile, newest generation first. */
+export function useAgentProfileVersions(
+  orgID: string,
+  projectID: string,
+  agentProfileID: string,
+  options?: { enabled?: boolean; limit?: number },
+) {
+  const client = useOmnaraClient()
+  return useInfiniteQuery({
+    ...cursorPaginated(
+      listAgentProfileVersionsInfiniteOptions({
+        path: { orgID, projectID, agentProfileID },
+        query: { limit: options?.limit ?? 50 },
+        client,
+      }),
+    ),
+    enabled: options?.enabled ?? true,
+  })
+}
+
+/** One agent profile version with its full config. Versions never change. */
+export function useAgentProfileVersion(
+  orgID: string,
+  projectID: string,
+  agentProfileID: string,
+  generation?: number,
+) {
+  const client = useOmnaraClient()
+  return useQuery({
+    ...getAgentProfileVersionOptions({
+      path: { orgID, projectID, agentProfileID, generation: generation ?? 1 },
+      client,
+    }),
+    enabled: generation !== undefined,
+    staleTime: Infinity,
+  })
+}
+
+export function useRestoreAgentProfileVersion(orgID: string, projectID: string) {
+  const client = useOmnaraClient()
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async ({
+      agentProfileID,
+      generation,
+      ...body
+    }: RestoreAgentProfileVersionRequest & { agentProfileID: string; generation: number }) => {
+      const { data } = await sdk.restoreAgentProfileVersion({
+        path: { orgID, projectID, agentProfileID, generation },
+        body,
+        client,
+      })
+      return data
+    },
+    onSuccess: async (data, { agentProfileID }) => {
+      queryClient.setQueryData(
+        getAgentProfileQueryKey({ path: { orgID, projectID, agentProfileID }, client }),
+        data,
+      )
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: listAgentProfilesQueryKey({ path: { orgID, projectID }, client }),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: listOrgAgentProfilesQueryKey({ path: { orgID }, client }),
+        }),
+        invalidateAgentProfileVersions(queryClient, client, orgID, projectID, agentProfileID),
+      ])
+    },
+  })
+}
+
+function invalidateAgentProfileVersions(
+  queryClient: QueryClient,
+  client: OmnaraClient,
+  orgID: string,
+  projectID: string,
+  agentProfileID: string,
+) {
+  return queryClient.invalidateQueries({
+    queryKey: listAgentProfileVersionsQueryKey({
+      path: { orgID, projectID, agentProfileID },
+      client,
+    }),
   })
 }

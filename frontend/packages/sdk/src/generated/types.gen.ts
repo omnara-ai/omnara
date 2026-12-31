@@ -2711,6 +2711,93 @@ export type AgentProfileStats = {
     usage: UsageTotals;
 };
 
+/**
+ * Agent profile version generation. The first version is 1.
+ */
+export type AgentProfileGeneration = number;
+
+/**
+ * Why the version was recorded: create (the profile was created), retarget (the profile was pointed at a new config), or restore (an earlier version's config was restored). Other values may be added.
+ */
+export type AgentProfileVersionReason = string;
+
+export type AgentProfileVersionSummary = {
+    agent_profile_id: AgentProfileId;
+    generation: AgentProfileGeneration;
+    config_id: AgentConfigId;
+    reason: AgentProfileVersionReason;
+    /**
+     * Whether this is the profile's current version.
+     */
+    current: boolean;
+    created_at: Timestamp;
+    config: AgentConfigSummary;
+};
+
+export type AgentProfileVersion = {
+    agent_profile_id: AgentProfileId;
+    generation: AgentProfileGeneration;
+    config_id: AgentConfigId;
+    reason: AgentProfileVersionReason;
+    /**
+     * Whether this is the profile's current version.
+     */
+    current: boolean;
+    created_at: Timestamp;
+    config: AgentConfig;
+};
+
+export type ListAgentProfileVersionsResponse = {
+    data: Array<AgentProfileVersionSummary>;
+    /**
+     * Opaque cursor for the next page, or null when this is the last page.
+     */
+    next_cursor: string | null;
+};
+
+export type RestoreAgentProfileVersionRequest = {
+    expected_current_config_id: AgentConfigId;
+};
+
+export type AgentConfigVersion = {
+    agent_id: AgentId;
+    /**
+     * Position of this config in the agent's history, starting at 1 for the launch config.
+     */
+    version: number;
+    /**
+     * Sequence of the agent_input event that applied this config.
+     */
+    sequence: AgentSequence;
+    /**
+     * The config_change input that applied this config.
+     */
+    agent_input_id: AgentInputId;
+    config_id: AgentConfigId;
+    /**
+     * Why the config changed, such as launch, api, assistant_update, or machine_deleted. Empty when not recorded. Other values may be added.
+     */
+    reason: string;
+    /**
+     * Actor that changed the config. Absent for changes Omnara made on its own.
+     */
+    actor_id?: ActorId;
+    /**
+     * Whether this is the agent's current config.
+     */
+    current: boolean;
+    created_at: Timestamp;
+    config: AgentConfigSummary;
+};
+
+export type ListAgentConfigVersionsResponse = {
+    data: Array<AgentConfigVersion>;
+    /**
+     * Opaque cursor for the next page, or null when this is the last page.
+     */
+    next_cursor: string | null;
+};
+
 export type AgentProfile = {
     id: AgentProfileId;
     org_id: OrganizationId;
@@ -14615,6 +14702,255 @@ export type UpdateAgentProfileResponses = {
 
 export type UpdateAgentProfileResponse = UpdateAgentProfileResponses[keyof UpdateAgentProfileResponses];
 
+export type ListAgentProfileVersionsData = {
+    body?: never;
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: OrganizationId;
+        /**
+         * Project ID (proj_...).
+         */
+        projectID: ProjectId;
+        /**
+         * Agent profile ID (aprf_...).
+         */
+        agentProfileID: AgentProfileId;
+    };
+    query?: {
+        /**
+         * Maximum number of items to return in one page.
+         */
+        limit?: number;
+        /**
+         * Opaque pagination cursor from a previous response's next_cursor. Omit for the first page.
+         */
+        cursor?: string;
+    };
+    url: '/orgs/{orgID}/projects/{projectID}/agent-profiles/{agentProfileID}/versions';
+};
+
+export type ListAgentProfileVersionsErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type ListAgentProfileVersionsError = ListAgentProfileVersionsErrors[keyof ListAgentProfileVersionsErrors];
+
+export type ListAgentProfileVersionsResponses = {
+    /**
+     * Versions of the agent profile, newest generation first.
+     */
+    200: ListAgentProfileVersionsResponse;
+};
+
+export type ListAgentProfileVersionsResponse2 = ListAgentProfileVersionsResponses[keyof ListAgentProfileVersionsResponses];
+
+export type GetAgentProfileVersionData = {
+    body?: never;
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: OrganizationId;
+        /**
+         * Project ID (proj_...).
+         */
+        projectID: ProjectId;
+        /**
+         * Agent profile ID (aprf_...).
+         */
+        agentProfileID: AgentProfileId;
+        /**
+         * Profile version generation, starting at 1.
+         */
+        generation: AgentProfileGeneration;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/projects/{projectID}/agent-profiles/{agentProfileID}/versions/{generation}';
+};
+
+export type GetAgentProfileVersionErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type GetAgentProfileVersionError = GetAgentProfileVersionErrors[keyof GetAgentProfileVersionErrors];
+
+export type GetAgentProfileVersionResponses = {
+    /**
+     * Agent profile version.
+     */
+    200: AgentProfileVersion;
+};
+
+export type GetAgentProfileVersionResponse = GetAgentProfileVersionResponses[keyof GetAgentProfileVersionResponses];
+
+export type RestoreAgentProfileVersionData = {
+    body: RestoreAgentProfileVersionRequest;
+    headers?: {
+        /**
+         * Idempotency key for replay-safe mutating requests.
+         */
+        'Idempotency-Key'?: string;
+    };
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: OrganizationId;
+        /**
+         * Project ID (proj_...).
+         */
+        projectID: ProjectId;
+        /**
+         * Agent profile ID (aprf_...).
+         */
+        agentProfileID: AgentProfileId;
+        /**
+         * Profile version generation to restore.
+         */
+        generation: AgentProfileGeneration;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/projects/{projectID}/agent-profiles/{agentProfileID}/versions/{generation}/restore';
+};
+
+export type RestoreAgentProfileVersionErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type RestoreAgentProfileVersionError = RestoreAgentProfileVersionErrors[keyof RestoreAgentProfileVersionErrors];
+
+export type RestoreAgentProfileVersionResponses = {
+    /**
+     * Agent profile restored.
+     */
+    200: AgentProfile;
+};
+
+export type RestoreAgentProfileVersionResponse = RestoreAgentProfileVersionResponses[keyof RestoreAgentProfileVersionResponses];
+
 export type CreateIntegrationOAuthSetupData = {
     body: CreateIntegrationOAuthSetupRequest;
     path: {
@@ -16023,6 +16359,89 @@ export type UpdateAgentConfigResponses = {
 };
 
 export type UpdateAgentConfigResponse2 = UpdateAgentConfigResponses[keyof UpdateAgentConfigResponses];
+
+export type ListAgentConfigVersionsData = {
+    body?: never;
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: OrganizationId;
+        /**
+         * Project ID (proj_...).
+         */
+        projectID: ProjectId;
+        /**
+         * Agent ID (agt_...).
+         */
+        agentID: AgentId;
+    };
+    query?: {
+        /**
+         * Maximum number of items to return in one page.
+         */
+        limit?: number;
+        /**
+         * Opaque pagination cursor from a previous response's next_cursor. Omit for the first page.
+         */
+        cursor?: string;
+    };
+    url: '/orgs/{orgID}/projects/{projectID}/agents/{agentID}/config-versions';
+};
+
+export type ListAgentConfigVersionsErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type ListAgentConfigVersionsError = ListAgentConfigVersionsErrors[keyof ListAgentConfigVersionsErrors];
+
+export type ListAgentConfigVersionsResponses = {
+    /**
+     * Config versions of the agent, newest first.
+     */
+    200: ListAgentConfigVersionsResponse;
+};
+
+export type ListAgentConfigVersionsResponse2 = ListAgentConfigVersionsResponses[keyof ListAgentConfigVersionsResponses];
 
 export type CreateAgentInputData = {
     body: CreateAgentInputRequest;

@@ -48,10 +48,13 @@ export {
   useAgentProfile,
   useAgentProfileQuery,
   useAgentProfiles,
+  useAgentProfileVersion,
+  useAgentProfileVersions,
   useCreateAgentProfile,
   useDeleteAgentProfile,
   useOrgAgentProfiles,
   useRenameAgentProfile,
+  useRestoreAgentProfileVersion,
   useUpdateAgentProfile,
 } from './domains/agent-profiles'
 export { useAgentTurns, useTurnTrace } from './domains/agent-traces'
@@ -63,6 +66,7 @@ export {
   SUBAGENT_PAGE_SIZE,
   useAgent,
   useAgentConfig,
+  useAgentConfigVersions,
   useAgentQuery,
   useAgents,
   useAgentSubagents,

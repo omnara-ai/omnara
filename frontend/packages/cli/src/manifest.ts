@@ -22,6 +22,9 @@ import { runMcpOAuth, zMcpOAuthBody } from './mcp-oauth.ts'
 import { loadMemoryUpload, memoryDownloadOp, zMemoryUploadBody } from './memory-files.ts'
 import { loadSkillArchive, zCreateSkillCliBody } from './skill-archive.ts'
 
+// Command-line arguments arrive as text; profile generations are integers.
+const zGenerationArgument = z.coerce.number().pipe(schemas.zAgentProfileGeneration)
+
 const zInitialBudgets = schemas.zCreateAgentProfileRequest.shape.budgets.describe(
   'budgets created with it, one per interval',
 )
@@ -103,6 +106,14 @@ export const commandGroups: CommandGroup[] = [
           ...renderConfigSource(attachment),
           expected_current_config_id,
         }),
+      }),
+      op({
+        verb: 'config-versions',
+        summary: 'List the configs an agent has run with, newest first',
+        fn: sdk.listAgentConfigVersions,
+        format: formatTable(['version', 'current', 'reason', 'config_id', 'created_at']),
+        path: schemas.zListAgentConfigVersionsPath,
+        query: schemas.zListAgentConfigVersionsQuery,
       }),
       op({
         verb: 'cancel',
@@ -926,6 +937,37 @@ export const commandGroups: CommandGroup[] = [
             expected_current_config_id: expected,
           }
         },
+      }),
+      op({
+        verb: 'versions',
+        summary: "List an agent profile's versions, newest first",
+        fn: sdk.listAgentProfileVersions,
+        format: formatTable(['generation', 'current', 'reason', 'config_id', 'created_at']),
+        path: schemas.zListAgentProfileVersionsPath,
+        query: schemas.zListAgentProfileVersionsQuery,
+      }),
+      op({
+        verb: 'version',
+        summary: 'Fetch one agent profile version with its full config',
+        fn: sdk.getAgentProfileVersion,
+        format: formatRecord(),
+        path: schemas.zGetAgentProfileVersionPath.extend({ generation: zGenerationArgument }),
+      }),
+      op({
+        verb: 'restore',
+        summary: "Restore an earlier version's config as the profile's new version",
+        fn: sdk.restoreAgentProfileVersion,
+        format: formatRecord(),
+        path: schemas.zRestoreAgentProfileVersionPath.extend({ generation: zGenerationArgument }),
+        body: z.object({
+          expected_current_config_id: schemas.zAgentConfigId
+            .optional()
+            .describe('fail unless the profile still points at this config'),
+        }),
+        transformBody: async ({ expected_current_config_id }, { client, path }) => ({
+          expected_current_config_id:
+            expected_current_config_id ?? (await currentProfileConfigId(client, path)),
+        }),
       }),
       op({
         verb: 'rename',

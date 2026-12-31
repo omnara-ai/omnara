@@ -238,6 +238,8 @@ func TestAnnotationsDeriveFromMethod(t *testing.T) {
 		{name: "pools_update", idempotent: true, destructive: true},
 		{name: "agents_update", destructive: true},
 		{name: "profiles_update", destructive: true},
+		{name: "profiles_versions_list", readOnly: true, idempotent: true},
+		{name: "profiles_versions_restore", destructive: true},
 		{name: "models_delete", idempotent: true, destructive: true},
 		{name: "agents_cancel", destructive: true},
 		{name: "agents_archive", destructive: true},
