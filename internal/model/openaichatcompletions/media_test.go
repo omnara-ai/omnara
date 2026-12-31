@@ -170,41 +170,6 @@ func TestPrepareKeepsAssistantMediaReferenceWhenSwitchingFormats(t *testing.T) {
 		"provider-specific media metadata leaked into Chat Completions: %s", prepared.Body)
 }
 
-func TestProjectRenderedMediaOmitsHistoricalImagesAboveClaudeLimit(t *testing.T) {
-	const maxClaudeImageBytes = claudeImageBase64Limit * 3 / 4
-	openRouterGPTWithClaudeFallback := Client{
-		ProviderModelSlug: "openai/gpt-6-sol",
-		APIVariant:        modelprotocol.APIVariantOpenRouter,
-		APIVariantOptions: json.RawMessage(`{"models":["anthropic/claude-fable-5.1"]}`),
-	}
-	for _, test := range []struct {
-		client    Client
-		sizeBytes int64
-		want      int
-	}{
-		{client: Client{ProviderModelSlug: "anthropic/claude-fable-5.1"}, sizeBytes: maxClaudeImageBytes, want: 1},
-		{client: Client{ProviderModelSlug: "anthropic/claude-fable-5.1"}, sizeBytes: maxClaudeImageBytes + 1},
-		{client: Client{ProviderModelSlug: "us.anthropic.claude-opus-5-5"}, sizeBytes: maxClaudeImageBytes + 1},
-		{client: openRouterGPTWithClaudeFallback, sizeBytes: maxClaudeImageBytes + 1},
-		{client: Client{ProviderModelSlug: "claude-proxy/gpt-5.6"}, sizeBytes: maxClaudeImageBytes + 1, want: 1},
-	} {
-		resolved := mediaTestResolved()
-		image := resolved[mediaTestImageID]
-		image.SizeBytes = test.sizeBytes
-		image.Data = nil
-		resolved[mediaTestImageID] = image
-		rendered := test.client.ProjectRenderedMedia(modelcontext.Bundle{
-			ToolResults: []modelcontext.ToolResultRef{{
-				Name:                "storage_read",
-				SourceEventSequence: 1,
-				ContentParts:        json.RawMessage(`[{"type":"media_ref","artifact_id":"` + mediaTestImageID + `"}]`),
-			}},
-			ResolvedMedia: resolved,
-		})
-		require.Len(t, rendered, test.want, "%s with a %d", test.client.ProviderModelSlug, test.sizeBytes)
-	}
-}
-
 func TestToolResultOutputOmitsResolvedImageFromText(t *testing.T) {
 	got := toolResultOutput([]modelcontext.ContentBlock{
 		{Type: modelcontext.BlockText, Text: "before image"},

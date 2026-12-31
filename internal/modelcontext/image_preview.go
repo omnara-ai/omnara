@@ -13,7 +13,6 @@ import (
 )
 
 const (
-	maxPreviewBytes        = 5_000_000 / 4 * 3
 	maxPreviewSourceEdge   = 65_535
 	maxBundlePreviewPixels = 200_000_000
 )
@@ -41,14 +40,14 @@ func NewImagePreviews() *ImagePreviews {
 }
 
 func (p *ImagePreviews) Fit(
-	ctx context.Context, media ResolvedMedia, edge int,
+	ctx context.Context, media ResolvedMedia, edge, maxBytes int,
 ) (ResolvedMedia, image.Point, error) {
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(media.Data))
 	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
 		return ResolvedMedia{}, image.Point{}, nil
 	}
 	long := max(cfg.Width, cfg.Height)
-	if long <= edge {
+	if long <= edge && len(media.Data) <= maxBytes {
 		media.MediaType = "image/" + format
 		return media, image.Pt(cfg.Width, cfg.Height), nil
 	}
@@ -71,7 +70,7 @@ func (p *ImagePreviews) Fit(
 		preview = resize(media.Data, image.Pt(cfg.Width, cfg.Height), edge)
 		p.cache[key] = preview
 	}
-	if preview.data == nil {
+	if preview.data == nil || len(preview.data) > maxBytes {
 		return ResolvedMedia{}, image.Point{}, nil
 	}
 	media.MediaType = mediaTypeImageJPEG
@@ -86,6 +85,7 @@ func resize(data []byte, source image.Point, edge int) imagePreview {
 		return imagePreview{}
 	}
 	long := max(source.X, source.Y)
+	edge = min(edge, long)
 	scale := func(n int) int {
 		return max(1, (n*edge+long/2)/long)
 	}
@@ -100,13 +100,9 @@ func resize(data []byte, source image.Point, edge int) imagePreview {
 	dst := image.NewRGBA(image.Rectangle{Max: size})
 	draw.Draw(dst, dst.Bounds(), image.White, image.Point{}, draw.Src)
 	rect := image.Rectangle{Max: source}
-	if orientation >= 2 && orientation <= 8 {
-		draw.ApproxBiLinear.Transform(dst, orientedScale(orientation, source, size), src, rect, draw.Over, nil)
-	} else {
-		draw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, rect, draw.Over, nil)
-	}
+	draw.BiLinear.Transform(dst, orientedScale(orientation, source, size), src, rect, draw.Over, nil)
 	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 85}); err != nil || buf.Len() > maxPreviewBytes {
+	if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 85}); err != nil {
 		return imagePreview{}
 	}
 	return imagePreview{data: buf.Bytes(), size: size}

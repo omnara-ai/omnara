@@ -94,6 +94,10 @@ func (media projectedMedia) bind(blocks []ContentBlock, kind mediaOccurrenceOwne
 		if out == nil {
 			out = slices.Clone(blocks)
 		}
+		if m.OmissionReason != "" {
+			out[i] = ContentBlock{Type: BlockText, Text: m.omissionText()}
+			continue
+		}
 		out[i].Media = m
 	}
 	if out == nil {

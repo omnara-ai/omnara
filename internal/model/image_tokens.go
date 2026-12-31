@@ -7,7 +7,6 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"math"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -27,16 +26,6 @@ const (
 type imageResolutionLimits struct {
 	maxEdge   int
 	maxTokens int
-}
-
-type ImageModels struct {
-	slugs             []string
-	anthropicMessages bool
-	nativeClaude      bool
-}
-
-func (m ImageModels) IncludesClaude() bool {
-	return m.nativeClaude || slices.ContainsFunc(m.slugs, IsClaudeFamilyModelSlug)
 }
 
 // AnthropicImageTokenEstimate follows https://platform.claude.com/docs/en/build-with-claude/vision.

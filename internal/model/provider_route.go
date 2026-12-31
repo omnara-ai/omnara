@@ -28,18 +28,57 @@ func (r ProviderRoute) isOpenRouter() bool {
 	return r.APIVariant == modelprotocol.APIVariantOpenRouter || IsOpenRouterHost(r.BaseURL)
 }
 
-func (r ProviderRoute) IsBedrock() bool {
+func (r ProviderRoute) isBedrock() bool {
 	return r.APIVariant == modelprotocol.APIVariantBedrock ||
 		modelprotocol.ParseBedrockHost(hostname(r.BaseURL)).Service != ""
 }
 
+type ImageModels struct {
+	slugs             []string
+	anthropicMessages bool
+	multiModel        bool
+	maxImageBytes     int
+}
+
+// https://platform.claude.com/docs/en/build-with-claude/vision#request-limits
+const (
+	anthropicImageBytes = 10_000_000 / 4 * 3
+	bedrockImageBytes   = 5_000_000 / 4 * 3
+)
+
 func (r ProviderRoute) ImageModels(options json.RawMessage) ImageModels {
-	models := ImageModels{slugs: []string{r.ProviderModelSlug}}
-	if !r.isOpenRouter() {
-		models.anthropicMessages = r.APIFormat == modelprotocol.APIFormatAnthropicMessages
-		models.nativeClaude = models.anthropicMessages && (IsAnthropicHost(r.BaseURL) || r.IsBedrock())
-		return models
+	router := r.isOpenRouter()
+	if !router && r.APIFormat == modelprotocol.APIFormatAnthropicMessages {
+		m := ImageModels{slugs: []string{r.ProviderModelSlug}, anthropicMessages: true}
+		switch {
+		case r.isBedrock():
+			m.maxImageBytes = bedrockImageBytes
+		case IsAnthropicHost(r.BaseURL), IsClaudeFamilyModelSlug(r.ProviderModelSlug):
+			m.maxImageBytes = anthropicImageBytes
+		}
+		return m
 	}
+
+	slugs := []string{r.ProviderModelSlug}
+	if router {
+		slugs = r.openRouterModels(options)
+	}
+	auto := slices.ContainsFunc(slugs, isAutoRouter)
+	m := ImageModels{slugs: slugs, multiModel: auto || len(slugs) > 1}
+	if auto || slices.ContainsFunc(slugs, IsClaudeFamilyModelSlug) {
+		m.maxImageBytes = bedrockImageBytes
+	}
+	return m
+}
+
+// https://openrouter.ai/docs/guides/routing/routers/auto-router
+func isAutoRouter(slug string) bool {
+	name, _, _ := strings.Cut(normalizedProviderModelSlug(slug), ":")
+	return name == "openrouter/auto" || name == "openrouter/auto-code" || name == "openrouter/auto-beta"
+}
+
+func (r ProviderRoute) openRouterModels(options json.RawMessage) []string {
+	models := []string{r.ProviderModelSlug}
 	var routing struct {
 		Models    []string        `json:"models"`
 		Fallbacks json.RawMessage `json:"fallbacks"`
@@ -59,8 +98,8 @@ func (r ProviderRoute) ImageModels(options json.RawMessage) ImageModels {
 		}
 	}
 	for _, slug := range routing.Models {
-		if slug = strings.TrimSpace(slug); slug != "" && !slices.Contains(models.slugs, slug) {
-			models.slugs = append(models.slugs, slug)
+		if slug = strings.TrimSpace(slug); slug != "" && !slices.Contains(models, slug) {
+			models = append(models, slug)
 		}
 	}
 	return models

@@ -72,7 +72,16 @@ func TestClaudeToolImageAcrossTurns(t *testing.T) {
 		BaseURL: "https://openrouter.ai/api/v1", EndpointPath: "/chat/completions",
 		ProviderModelSlug: "anthropic/claude-sonnet-5",
 	}
-	large, small := testPNG(t, 4000, 400), testPNG(t, 32, 32)
+	screenshot := image.NewGray(image.Rect(0, 0, 8000, 500))
+	draw.Draw(screenshot, image.Rect(4000, 0, 4001, 500), image.White, image.Point{}, draw.Src)
+	var buf bytes.Buffer
+	encoder := png.Encoder{CompressionLevel: png.NoCompression}
+	require.NoError(t, encoder.Encode(&buf, screenshot))
+	large := modelcontext.ResolvedMedia{
+		ArtifactID: uuid.NewString(), Kind: modelcontext.AttachmentKindImage, MediaType: "image/png",
+		SizeBytes: int64(buf.Len()), Data: buf.Bytes(),
+	}
+	small := testPNG(t, 32, 32)
 	original := bytes.Clone(large.Data)
 	bundle := uploadedImageBundle(large)
 	bundle.ResolvedMedia[small.ArtifactID] = small
@@ -83,7 +92,9 @@ func TestClaudeToolImageAcrossTurns(t *testing.T) {
 	preview := rendered.Media.Data
 	img, err := jpeg.Decode(bytes.NewReader(preview))
 	require.NoError(t, err)
-	require.Equal(t, image.Pt(2_000, 200), img.Bounds().Size())
+	require.Equal(t, image.Pt(2_000, 125), img.Bounds().Size())
+	line, _, _, _ := img.At(1000, 60).RGBA()
+	require.Greater(t, line, uint32(0x1000), "the one-pixel line should survive downsampling")
 	require.Equal(t, model.AnthropicImageTokenEstimate(client.ProviderModelSlug, rendered.Media), rendered.TokenEstimate)
 
 	bundle.Messages = append(bundle.Messages, modelcontext.Message{
@@ -100,7 +111,7 @@ func TestClaudeToolImageAcrossTurns(t *testing.T) {
 	for _, request := range []model.PreparedRequest{atLimit, atThreshold, retained} {
 		body := string(request.Body)
 		require.Contains(t, body, "data:image/jpeg;base64,"+base64.StdEncoding.EncodeToString(preview))
-		require.NotContains(t, body, base64.StdEncoding.EncodeToString(original))
+		require.NotContains(t, body, "data:image/png;base64,"+base64.StdEncoding.EncodeToString(original[:96]))
 		require.Contains(t, body, base64.StdEncoding.EncodeToString(small.Data))
 	}
 	require.Equal(t, original, bundle.ResolvedMedia[large.ArtifactID].Data)
@@ -148,8 +159,7 @@ func TestImageLimitsByRoute(t *testing.T) {
 		preview, err := jpeg.Decode(bytes.NewReader(part.Media.Data))
 		require.NoError(t, err)
 		size := preview.Bounds().Size()
-		require.LessOrEqual(t, size.Y, 3_000)
-		require.Greater(t, size.Y, size.X)
+		require.Equal(t, image.Pt(20, 2000), size)
 		topRight, _, _, _ := preview.At(3*size.X/4, size.Y/4).RGBA()
 		topLeft, _, _, _ := preview.At(size.X/4, size.Y/4).RGBA()
 		bottomRight, _, _, _ := preview.At(3*size.X/4, 3*size.Y/4).RGBA()
@@ -158,6 +168,49 @@ func TestImageLimitsByRoute(t *testing.T) {
 	for _, client := range []model.Client{gpt, compatible} {
 		request := projectImages(t, client, single)
 		require.Contains(t, string(request.Body), base64.StdEncoding.EncodeToString(large.Data))
+	}
+}
+
+func TestImageByteLimitAppliesToPreviewAcrossTurns(t *testing.T) {
+	photo := testPNG(t, 100, 50)
+	data := make([]byte, 7_500_001)
+	copy(data, photo.Data)
+	opening := uuid.New()
+	bundle := modelcontext.Bundle{
+		Messages: []modelcontext.Message{{
+			Role: modelprotocol.RoleUser, Sequence: 1, AgentInputID: opening.String(), Content: mediaRefs(photo, 1),
+		}},
+		ResolvedMedia: map[string]modelcontext.ResolvedMedia{photo.ArtifactID: photo},
+	}
+	const router = "https://openrouter.ai/api/v1"
+	for _, tc := range []struct {
+		limit  int
+		client model.Client
+	}{
+		{7_500_000, anthropicmessages.Client{EndpointPath: "/messages", ProviderModelSlug: "claude-sonnet-5"}},
+		{3_750_000, anthropicmessages.Client{BaseURL: "https://bedrock-mantle.us-west-2.api.aws/anthropic/v1",
+			EndpointPath: "/messages", ProviderModelSlug: "private-deployment"}},
+		{3_750_000, anthropicmessages.Client{APIVariant: modelprotocol.APIVariantBedrock,
+			EndpointPath: "/messages", BaseURL: "https://proxy.example", ProviderModelSlug: "private-deployment"}},
+		{3_750_000, openaichatcompletions.Client{BaseURL: router, EndpointPath: "/chat/completions",
+			ProviderModelSlug: "openrouter/auto"}},
+		{3_750_000, openairesponses.Client{BaseURL: router, EndpointPath: "/responses",
+			ProviderModelSlug: "anthropic/claude-sonnet-5"}},
+	} {
+		client := tc.client
+		photo.Data = data[:tc.limit+1]
+		photo.SizeBytes = int64(len(photo.Data))
+		bundle.ResolvedMedia[photo.ArtifactID] = photo
+		bundle.OpeningInputIDs = []uuid.UUID{opening}
+		current := projectImages(t, client, bundle)
+		require.Len(t, current.RenderedMedia, 1)
+		sent := current.RenderedMedia[0]
+		preview, err := jpeg.Decode(bytes.NewReader(sent.Media.Data))
+		require.NoError(t, err)
+		require.Equal(t, image.Pt(100, 50), preview.Bounds().Size())
+		require.Contains(t, string(current.Body), base64.StdEncoding.EncodeToString(sent.Media.Data))
+		bundle.OpeningInputIDs = nil
+		require.Equal(t, current.Body, projectImages(t, client, bundle).Body)
 	}
 }
 
@@ -181,11 +234,11 @@ func TestUnusableToolImageKeepsArtifactReference(t *testing.T) {
 		require.Empty(t, request.RenderedMedia)
 		require.NotContains(t, string(request.Body), "image_url")
 		require.Contains(t, string(request.Body), modelcontext.ArtifactPublicID(media.ArtifactID))
-		require.Contains(t, string(request.Body), "not included in the current model context")
+		require.Contains(t, string(request.Body), "a safe image preview could not be generated")
 	}
 }
 
-func TestOpeningPreviewTakesPriorityOverHistoricalPDF(t *testing.T) {
+func TestGrowingPreviewCanOnlyDisplaceHistory(t *testing.T) {
 	opening := uuid.New()
 	img := testPNG(t, 9000, 8)
 	doc := modelcontext.ResolvedMedia{
@@ -214,9 +267,16 @@ func TestOpeningPreviewTakesPriorityOverHistoricalPDF(t *testing.T) {
 	client.ModelCapabilities.InputModalities = []string{"text", "file", "image"}
 	prepared, err := model.PrepareForSend(t.Context(), client, input)
 	require.NoError(t, err)
-	require.False(t, prepared.MediaPrunedForBodyLimit)
+	require.True(t, prepared.MediaPruned)
 	require.Len(t, prepared.RenderedMedia, 1)
 	require.Equal(t, img.ArtifactID, prepared.RenderedMedia[0].Media.ArtifactID)
 	require.Greater(t, prepared.RenderedMedia[0].Media.SizeBytes, img.SizeBytes)
 	require.Contains(t, string(prepared.Body), modelcontext.ArtifactPublicID(doc.ArtifactID))
+
+	bundle.Messages[0].AgentInputID = opening.String()
+	media := client.ProjectRenderedMedia(bundle)
+	models := model.ProviderRouteForClient(client, "https://api.anthropic.com/v1").ImageModels(nil)
+	require.NoError(t, models.RenderImages(t.Context(), media, bundle))
+	require.Empty(t, media[0].OmissionReason)
+	require.Contains(t, media[1].OmissionReason, "another current attachment")
 }

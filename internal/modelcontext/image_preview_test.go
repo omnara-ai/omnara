@@ -21,7 +21,7 @@ func TestCanceledPreviewLeavesQueueAndCanRetry(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
 		go func() {
-			_, _, err := previews.Fit(ctx, media, 4)
+			_, _, err := previews.Fit(ctx, media, 4, 1024)
 			done <- err
 		}()
 		synctest.Wait()
@@ -34,7 +34,7 @@ func TestCanceledPreviewLeavesQueueAndCanRetry(t *testing.T) {
 			t.Error("canceled preview still waiting for capacity")
 		}
 		previewPixels.Release(maxDecodedImagePixels)
-		fitted, size, err := previews.Fit(t.Context(), media, 4)
+		fitted, size, err := previews.Fit(t.Context(), media, 4, 1024)
 		require.NoError(t, err)
 		require.NotEmpty(t, fitted.Data)
 		require.Equal(t, image.Pt(4, 2), size)

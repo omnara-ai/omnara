@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -414,10 +415,10 @@ func (c Client) Project(ctx context.Context, input model.PrepareInput) (model.Pr
 		return model.PreparedRequest{}, SetupError{Err: err}
 	}
 	media, models := c.Protocol.ProjectMedia(input.Context)
-	input.Context.RenderedMedia, err = models.RenderImages(ctx, media, input.Context.ImagePreviews)
-	if err != nil {
+	if err := models.RenderImages(ctx, media, input.Context); err != nil {
 		return model.PreparedRequest{}, err
 	}
+	input.Context.RenderedMedia = media
 	payload, err := c.Protocol.BuildPayload(input)
 	if err != nil {
 		return model.PreparedRequest{}, SetupError{Err: err}
@@ -436,9 +437,10 @@ func (c Client) Project(ctx context.Context, input model.PrepareInput) (model.Pr
 			return model.PreparedRequest{}, SetupError{Err: errors.New("model stream media type is required")}
 		}
 	}
+	sent := slices.DeleteFunc(media, func(part modelcontext.RenderedMedia) bool { return part.OmissionReason != "" })
 	return model.PreparedRequest{
-		Body: body, InputTokenEstimate: estimate, RenderedMedia: input.Context.RenderedMedia,
-		InputFingerprint: fingerprint,
+		Body: body, InputTokenEstimate: estimate, RenderedMedia: sent,
+		InputFingerprint: fingerprint, MediaPruned: len(sent) != len(media),
 	}, nil
 }
 

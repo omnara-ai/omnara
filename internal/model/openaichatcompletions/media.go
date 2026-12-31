@@ -11,10 +11,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 )
 
-const (
-	claudeImageBase64Limit = 5_000_000
-	minAudioTokenEstimate  = 256
-)
+const minAudioTokenEstimate = 256
 
 func (p protocol) ProjectMedia(bundle modelcontext.Bundle) ([]modelcontext.RenderedMedia, model.ImageModels) {
 	var rendered []modelcontext.RenderedMedia
@@ -25,7 +22,6 @@ func (p protocol) ProjectMedia(bundle modelcontext.Bundle) ([]modelcontext.Rende
 	route := p.client.providerRoute()
 	compat := compatFor(route)
 	models := route.ImageModels(p.client.APIVariantOptions)
-	servesClaude := models.IncludesClaude()
 	for _, occurrence := range occurrences {
 		if occurrence.MessageRole != modelprotocol.RoleUser && !occurrence.IsToolResult() {
 			continue
@@ -39,9 +35,6 @@ func (p protocol) ProjectMedia(bundle modelcontext.Bundle) ([]modelcontext.Rende
 		routeParsed := compat.parsesPDFDocuments && item.MediaType == "application/pdf"
 		switch item.Kind {
 		case modelcontext.AttachmentKindImage:
-			if servesClaude && !occurrence.Opening && item.ExceedsBase64Limit(claudeImageBase64Limit) {
-				continue
-			}
 		case modelcontext.AttachmentKindDocument:
 			if !occurrence.Opening && item.MediaType == "application/pdf" && !routeParsed &&
 				!p.client.ModelCapabilities.AllowsInputModality(modelcontext.InputModalityFile) {

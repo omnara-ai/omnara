@@ -73,6 +73,7 @@ func (o ResolvedMediaOccurrence) IsToolResult() bool {
 }
 
 type RenderedMedia struct {
+	OmissionReason     string
 	Opening            bool
 	Occurrence         MediaOccurrenceRef
 	Media              ResolvedMedia

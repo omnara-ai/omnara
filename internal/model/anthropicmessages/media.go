@@ -15,19 +15,6 @@ import (
 
 const anthropicMessagesRequestBodyLimit = 32_000_000 - 1024
 
-// https://platform.claude.com/docs/en/build-with-claude/vision#request-limits
-const (
-	anthropicMessagesImageBase64Limit = 10_000_000
-	anthropicBedrockImageBase64Limit  = 5_000_000
-)
-
-func imageBase64Limit(provider model.ProviderRoute) int {
-	if provider.IsBedrock() {
-		return anthropicBedrockImageBase64Limit
-	}
-	return anthropicMessagesImageBase64Limit
-}
-
 func (c Client) prepareWithinRequestBodyLimit(
 	ctx context.Context,
 	input model.PrepareInput,
@@ -42,23 +29,6 @@ func (c Client) buildWithinRequestBodyLimit(
 	limit int,
 	build func(context.Context, model.PrepareInput) (model.PreparedRequest, error),
 ) (model.PreparedRequest, error) {
-	imageLimit := imageBase64Limit(c.providerRoute())
-	occurrences := mediaOccurrences(input.Context, imageLimit)
-	historical := occurrences[:0]
-	for _, occurrence := range occurrences {
-		if !occurrence.Opening {
-			historical = append(historical, occurrence)
-			continue
-		}
-		media := occurrence.Media
-		if media.Kind == modelcontext.AttachmentKindImage && media.ExceedsBase64Limit(imageLimit) {
-			return model.PreparedRequest{}, route.SetupError{
-				Kind: model.ErrorKindInvalidRequest,
-				Err: fmt.Errorf("current image %s exceeds Anthropic's %d byte base64 image limit",
-					occurrence.Media.ArtifactID, imageLimit),
-			}
-		}
-	}
 	omittedArtifacts := map[string]bool{}
 	oversizedBodyBytes := 0
 	for {
@@ -73,10 +43,16 @@ func (c Client) buildWithinRequestBodyLimit(
 				oversizedBodyBytes,
 				limit,
 			)
-			prepared.MediaPrunedForBodyLimit = len(omittedArtifacts) > 0
+			prepared.MediaPruned = prepared.MediaPruned || len(omittedArtifacts) > 0
 			return prepared, nil
 		}
-		if len(historical) == 0 {
+		oldest := slices.IndexFunc(prepared.RenderedMedia, func(part modelcontext.RenderedMedia) bool {
+			return !part.Opening
+		})
+		if oldest < 0 {
+			oldest = slices.IndexFunc(prepared.RenderedMedia, input.Context.IsExpandedPreview)
+		}
+		if oldest < 0 {
 			return model.PreparedRequest{}, route.SetupError{
 				Kind: model.ErrorKindInvalidRequest,
 				Err: fmt.Errorf(
@@ -90,25 +66,30 @@ func (c Client) buildWithinRequestBodyLimit(
 			input.Context.Messages = slices.Clone(input.Context.Messages)
 			input.Context.ToolResults = slices.Clone(input.Context.ToolResults)
 		}
-		occurrence := historical[0]
-		historical = historical[1:]
-		if err := modelcontext.ReplaceMediaOccurrenceWithText(&input.Context, occurrence.Ref); err != nil {
+		part := prepared.RenderedMedia[oldest]
+		if err := input.Context.OmitForBodyLimit(part); err != nil {
 			return model.PreparedRequest{}, route.SetupError{Err: err}
 		}
-		omittedArtifacts[occurrence.Media.ArtifactID] = true
+		omittedArtifacts[part.Media.ArtifactID] = true
 	}
 }
 
 func (p protocol) ProjectMedia(bundle modelcontext.Bundle) ([]modelcontext.RenderedMedia, model.ImageModels) {
-	provider := p.client.providerRoute()
-	occurrences := mediaOccurrences(bundle, imageBase64Limit(provider))
+	occurrences := modelcontext.ResolvedMediaOccurrences(bundle)
 	if len(occurrences) == 0 {
 		return nil, model.ImageModels{}
 	}
-	models := provider.ImageModels(p.client.APIVariantOptions)
+	models := p.client.providerRoute().ImageModels(p.client.APIVariantOptions)
 	var rendered []modelcontext.RenderedMedia
 	for _, occurrence := range occurrences {
+		if occurrence.MessageRole != modelprotocol.RoleUser && !occurrence.IsToolResult() {
+			continue
+		}
 		item := occurrence.Media
+		if item.Kind != modelcontext.AttachmentKindImage && item.MediaType != "application/pdf" &&
+			!modelcontext.IsTextDocumentMediaType(item.MediaType) {
+			continue
+		}
 		representation := modelcontext.MediaRepresentationInline
 		if modelcontext.IsTextDocumentMediaType(item.MediaType) {
 			representation = modelcontext.MediaRepresentationInlineText
@@ -118,25 +99,6 @@ func (p protocol) ProjectMedia(bundle modelcontext.Bundle) ([]modelcontext.Rende
 		})
 	}
 	return rendered, models
-}
-
-func mediaOccurrences(bundle modelcontext.Bundle, imageLimit int) []modelcontext.ResolvedMediaOccurrence {
-	var rendered []modelcontext.ResolvedMediaOccurrence
-	for _, occurrence := range modelcontext.ResolvedMediaOccurrences(bundle) {
-		if occurrence.MessageRole != modelprotocol.RoleUser && !occurrence.IsToolResult() {
-			continue
-		}
-		media := occurrence.Media
-		if media.Kind == modelcontext.AttachmentKindImage {
-			if !occurrence.Opening && media.ExceedsBase64Limit(imageLimit) {
-				continue
-			}
-		} else if media.MediaType != "application/pdf" && !modelcontext.IsTextDocumentMediaType(media.MediaType) {
-			continue
-		}
-		rendered = append(rendered, occurrence)
-	}
-	return rendered
 }
 
 type mediaBlock struct {

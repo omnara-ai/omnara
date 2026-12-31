@@ -30,10 +30,6 @@ type ResolvedMedia struct {
 	Data       []byte `json:"-"`
 }
 
-func (m ResolvedMedia) ExceedsBase64Limit(limit int) bool {
-	return max(m.SizeBytes, int64(len(m.Data))) > int64(limit/4)*3
-}
-
 // Opening media is mandatory; historical media is selected newest-first.
 func (b Builder) resolveMedia(
 	ctx context.Context, bundle *Bundle, projector MediaProjector, textBudgetTokens int,
@@ -405,7 +401,7 @@ func rewriteOmittedMediaOccurrences(
 		if _, resolvable := records[occurrence.artifactID]; !resolvable {
 			continue
 		}
-		if err := ReplaceMediaOccurrenceWithText(bundle, occurrence.ref()); err != nil {
+		if err := replaceMediaOccurrenceWithText(bundle, occurrence.ref(), ""); err != nil {
 			return fmt.Errorf("replace omitted media occurrence: %w", err)
 		}
 	}
@@ -475,8 +471,19 @@ func ResolvedMediaOccurrences(bundle Bundle) []ResolvedMediaOccurrence {
 	return out
 }
 
-func ReplaceMediaOccurrenceWithText(bundle *Bundle, ref MediaOccurrenceRef) error {
-	return replaceMediaOccurrenceWithText(bundle, ref, "")
+func (b *Bundle) IsExpandedPreview(part RenderedMedia) bool {
+	original, ok := b.ResolvedMedia[part.Media.ArtifactID]
+	return ok && part.Media.Kind == AttachmentKindImage && len(part.Media.Data) > len(original.Data)
+}
+
+func (m RenderedMedia) omissionText() string {
+	return "Attachment with artifact ID " + ArtifactPublicID(m.Media.ArtifactID) +
+		" is not included in the current model context because " + m.OmissionReason + "."
+}
+
+func (b *Bundle) OmitForBodyLimit(part RenderedMedia) error {
+	part.OmissionReason = "it exceeds the provider request size limit"
+	return replaceMediaOccurrenceWithText(b, part.Occurrence, part.omissionText())
 }
 
 func replaceMediaOccurrenceWithText(bundle *Bundle, ref MediaOccurrenceRef, text string) error {

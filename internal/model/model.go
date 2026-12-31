@@ -170,14 +170,14 @@ func (in PrepareInput) History() ([]modelcontext.HistoryEntry, error) {
 }
 
 type PreparedRequest struct {
-	Body                    json.RawMessage
-	InputFingerprint        string
-	InputTokenEstimate      int
-	InputBudget             InputBudgetAssessment
-	MaxOutputTokens         int
-	RenderedMedia           []modelcontext.RenderedMedia
-	MediaPrunedForBodyLimit bool
-	UsesProviderInputUsage  bool
+	Body                   json.RawMessage
+	InputFingerprint       string
+	InputTokenEstimate     int
+	InputBudget            InputBudgetAssessment
+	MaxOutputTokens        int
+	RenderedMedia          []modelcontext.RenderedMedia
+	MediaPruned            bool
+	UsesProviderInputUsage bool
 }
 
 type PrepareForSendInput struct {
