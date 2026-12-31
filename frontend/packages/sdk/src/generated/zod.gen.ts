@@ -5070,7 +5070,7 @@ export const zGetSkillPath = z.object({
 });
 
 /**
- * Visible skill metadata, instructions, and archive file listing.
+ * Current skill revision.
  */
 export const zGetSkillResponse = zSkill;
 

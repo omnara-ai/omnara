@@ -1666,11 +1666,11 @@ export type Skill = {
     description: string;
     skill_md?: string;
     /**
-     * Returned when a stored archive fails layout or extraction safety checks. The stored SKILL.md remains readable, but files are omitted. Upload a replacement archive before editing SKILL.md or installing the files.
+     * Returned only by `getSkill` when the owner must replace the archive. `skill_md` remains available, but `files` is omitted.
      */
     archive_error?: string;
     /**
-     * Files in the skill archive, including SKILL.md, with paths relative to the skill's top-level directory. Returned when fetching a single skill with a valid archive and after an update. Omitted from lists.
+     * Archive files, including `SKILL.md`, with paths relative to the top-level directory. Returned by `getSkill` for valid archives and by `updateSkill`.
      */
     files?: Array<SkillFile>;
     created_at: Timestamp;
@@ -4243,7 +4243,7 @@ export type OAuthRefreshSecretMaterial = {
      */
     refresh_token: string;
     /**
-     * Absolute OAuth token endpoint for refresh. Use HTTPS except for loopback hosts in local development. User information, fragments (including an empty #), whitespace, control characters, and backslashes are rejected.
+     * Absolute HTTPS URL for token refresh, without user information or a fragment. HTTP is supported only for loopback hosts in local development.
      */
     token_endpoint: string;
     /**
@@ -11189,7 +11189,7 @@ export type GetSkillError = GetSkillErrors[keyof GetSkillErrors];
 
 export type GetSkillResponses = {
     /**
-     * Visible skill metadata, instructions, and archive file listing.
+     * Current skill revision.
      */
     200: Skill;
 };

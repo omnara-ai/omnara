@@ -2632,10 +2632,9 @@ paths:
       tags: [Skills]
       summary: Create skill
       description: >-
-        Uploads a skill archive. If a skill with the archive's name already
-        exists for the requested owner, the upload becomes the skill's next
-        revision. The owner is immutable after creation.
-        Uploaded paths must be unique even after Unicode normalization and case folding.
+        Creates a skill or adds a revision if the owner already has a skill
+        with the `name` from `SKILL.md`. The owner cannot change. Within each
+        directory, names must be unique after Unicode normalization and case folding.
       security:
         - bearerAuth: []
         - browserSessionCookie: []
@@ -2739,10 +2738,10 @@ paths:
       tags: [Skills]
       summary: Get skill through ownership authority
       description: >-
-        Returns one skill with its latest SKILL.md text and file listing.
+        Returns the latest `skill_md` and either `files` or `archive_error`.
       responses:
         '200':
-          description: Visible skill metadata, instructions, and archive file listing.
+          description: Current skill revision.
           content:
             application/json:
               schema:
@@ -2768,13 +2767,9 @@ paths:
       tags: [Skills]
       summary: Update skill by uploading a new revision
       description: >-
-        Creates the skill's next revision from either a replacement archive or
-        replacement SKILL.md content (which keeps every other file from the
-        current revision). The SKILL.md frontmatter `name` must match the
-        skill's existing name. New revisions require paths that are distinct
-        after Unicode normalization and case folding. An unsafe archive layout
-        requires a replacement archive (409 on an instruction-only edit).
-        Older frontmatter can be corrected by editing SKILL.md alone.
+        Provide exactly one of `archive` or `skill_md`. The `name` in `SKILL.md`
+        must match the skill name. The `createSkill` upload rules apply.
+        If `getSkill` returns `archive_error`, `skill_md` updates return 409.
       security:
         - bearerAuth: []
         - browserSessionCookie: []
@@ -12839,15 +12834,13 @@ components:
         archive_error:
           type: string
           description: >-
-            Returned when a stored archive fails layout or extraction safety checks.
-            The stored SKILL.md remains readable, but files are omitted. Upload
-            a replacement archive before editing SKILL.md or installing the files.
+            Returned only by `getSkill` when the owner must replace the archive.
+            `skill_md` remains available, but `files` is omitted.
         files:
           type: array
           description: >-
-            Files in the skill archive, including SKILL.md, with paths relative
-            to the skill's top-level directory. Returned when fetching a single
-            skill with a valid archive and after an update. Omitted from lists.
+            Archive files, including `SKILL.md`, with paths relative to the top-level directory.
+            Returned by `getSkill` for valid archives and by `updateSkill`.
           items:
             $ref: '#/components/schemas/SkillFile'
         created_at:
@@ -17026,9 +17019,8 @@ components:
           format: uri
           minLength: 1
           description: >-
-            Absolute OAuth token endpoint for refresh. Use HTTPS except for loopback hosts in
-            local development. User information, fragments (including an empty #), whitespace,
-            control characters, and backslashes are rejected.
+            Absolute HTTPS URL for token refresh, without user information or
+            a fragment. HTTP is supported only for loopback hosts in local development.
         client_id:
           description: OAuth client ID.
           type: string

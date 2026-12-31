@@ -1358,7 +1358,7 @@ export const listSkills = <ThrowOnError extends boolean = true>(options: Options
 /**
  * Create skill
  *
- * Uploads a skill archive. If a skill with the archive's name already exists for the requested owner, the upload becomes the skill's next revision. The owner is immutable after creation. Uploaded paths must be unique even after Unicode normalization and case folding.
+ * Creates a skill or adds a revision if the owner already has a skill with the `name` from `SKILL.md`. The owner cannot change. Within each directory, names must be unique after Unicode normalization and case folding.
  */
 export const createSkill = <ThrowOnError extends boolean = true>(options: Options<CreateSkillData, ThrowOnError>): RequestResult<CreateSkillResponses, CreateSkillErrors, ThrowOnError> => (options.client ?? client).post<CreateSkillResponses, CreateSkillErrors, ThrowOnError>({
     ...formDataBodySerializer,
@@ -1411,7 +1411,7 @@ export const deleteSkill = <ThrowOnError extends boolean = true>(options: Option
 /**
  * Get skill through ownership authority
  *
- * Returns one skill with its latest SKILL.md text and file listing.
+ * Returns the latest `skill_md` and either `files` or `archive_error`.
  */
 export const getSkill = <ThrowOnError extends boolean = true>(options: Options<GetSkillData, ThrowOnError>): RequestResult<GetSkillResponses, GetSkillErrors, ThrowOnError> => (options.client ?? client).get<GetSkillResponses, GetSkillErrors, ThrowOnError>({
     responseValidator: relaxedResponseValidator(zGetSkillResponse),
@@ -1431,7 +1431,7 @@ export const getSkill = <ThrowOnError extends boolean = true>(options: Options<G
 /**
  * Update skill by uploading a new revision
  *
- * Creates the skill's next revision from either a replacement archive or replacement SKILL.md content (which keeps every other file from the current revision). The SKILL.md frontmatter `name` must match the skill's existing name. New revisions require paths that are distinct after Unicode normalization and case folding. An unsafe archive layout requires a replacement archive (409 on an instruction-only edit). Older frontmatter can be corrected by editing SKILL.md alone.
+ * Provide exactly one of `archive` or `skill_md`. The `name` in `SKILL.md` must match the skill name. The `createSkill` upload rules apply. If `getSkill` returns `archive_error`, `skill_md` updates return 409.
  */
 export const updateSkill = <ThrowOnError extends boolean = true>(options: Options<UpdateSkillData, ThrowOnError>): RequestResult<UpdateSkillResponses, UpdateSkillErrors, ThrowOnError> => (options.client ?? client).post<UpdateSkillResponses, UpdateSkillErrors, ThrowOnError>({
     ...formDataBodySerializer,
