@@ -27,15 +27,6 @@ func (p protocol) IsStreamingResponse(contentType string) bool {
 	return route.MatchesMediaType(contentType, route.ServerSentEventsMediaType)
 }
 
-func (p protocol) BuildStreamRequest(body json.RawMessage) (json.RawMessage, error) {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(body, &fields); err != nil || fields == nil {
-		return nil, errors.New("gemini-interactions request body must be a JSON object")
-	}
-	fields["stream"] = json.RawMessage(`true`)
-	return json.Marshal(fields)
-}
-
 func (p protocol) ConsumeStream(
 	ctx context.Context,
 	body io.Reader,

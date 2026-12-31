@@ -78,16 +78,10 @@ func TestValidateAPIVariantOptionsRejectsUnsupportedTopLevelFields(t *testing.T)
 		"continuation_token",
 	} {
 		t.Run(field, func(t *testing.T) {
-			require.Contains(t, UnsupportedTopLevelFields(), field)
 			err := ValidateAPIVariantOptions(json.RawMessage(`{"` + field + `":null}`))
 			require.ErrorContains(t, err, "api_variant_options."+field+" is not supported")
 		})
 	}
-}
-
-func TestUnsupportedTopLevelFieldsReturnsCopy(t *testing.T) {
-	UnsupportedTopLevelFields()[0] = "changed"
-	require.NotContains(t, UnsupportedTopLevelFields(), "changed")
 }
 
 func TestDecodeReturnsFields(t *testing.T) {

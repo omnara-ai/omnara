@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 )
 
 var unsupportedTopLevelFields = []string{
@@ -20,11 +19,6 @@ var unsupportedTopLevelFields = []string{
 	"agent",
 	"agent_config",
 	"continuation_token",
-}
-
-// UnsupportedTopLevelFields returns the top-level fields api_variant_options may not set.
-func UnsupportedTopLevelFields() []string {
-	return slices.Clone(unsupportedTopLevelFields)
 }
 
 // ValidateAPIVariantOptions reports whether raw is usable for gemini-interactions.
@@ -87,8 +81,10 @@ func decodeObject(raw json.RawMessage) (map[string]json.RawMessage, error) {
 
 func validateResponseFormat(raw json.RawMessage) error {
 	raw = bytes.TrimSpace(raw)
-	formats := []json.RawMessage{raw}
-	if len(raw) > 0 && raw[0] == '[' {
+	var formats []json.RawMessage
+	if len(raw) == 0 || raw[0] != '[' {
+		formats = []json.RawMessage{raw}
+	} else {
 		if err := json.Unmarshal(raw, &formats); err != nil || len(formats) == 0 {
 			return errors.New("api_variant_options.response_format must be a non-empty text response format")
 		}

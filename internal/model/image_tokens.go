@@ -301,28 +301,24 @@ func tileImageTokens(width, height, base, perTile int) int {
 	return base + tiles*perTile
 }
 
-func GeminiImageTokenEstimate(media modelcontext.ResolvedMedia) int {
-	return GeminiImageTokenEstimateForModel("", media)
-}
-
-func GeminiImageTokenEstimateForModel(modelSlug string, media modelcontext.ResolvedMedia) int {
-	name := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(modelSlug), "models/"))
-	isGemini3Plus := strings.HasPrefix(name, "gemini-3") || strings.Contains(name, "/gemini-3") ||
-		strings.HasPrefix(name, "gemini-4") || strings.Contains(name, "/gemini-4")
-	width, height, ok := imageDimensions(media.Data)
-	if isGemini3Plus {
-		if ok && width <= geminiSmallImageMaxEdge && height <= geminiSmallImageMaxEdge {
+func geminiImageTokenEstimateForDimensions(providerModelSlug string, width, height int) int {
+	known := width > 0 && height > 0
+	small := known && width <= geminiSmallImageMaxEdge && height <= geminiSmallImageMaxEdge
+	name := normalizedProviderModelName(providerModelSlug)
+	if strings.HasPrefix(name, "gemini-3") || strings.HasPrefix(name, "gemini-4") {
+		if small {
 			return gemini3SmallImageTokens
 		}
 		return gemini3DefaultImageTokens
 	}
-	if !ok {
+	switch {
+	case !known:
 		return geminiUnknownImageTokens
-	}
-	if width <= geminiSmallImageMaxEdge && height <= geminiSmallImageMaxEdge {
+	case small:
 		return geminiImageTokensPerTile
+	default:
+		return ceilDiv(width, geminiImageTileEdge) * ceilDiv(height, geminiImageTileEdge) * geminiImageTokensPerTile
 	}
-	return ceilDiv(width, geminiImageTileEdge) * ceilDiv(height, geminiImageTileEdge) * geminiImageTokensPerTile
 }
 
 func ceilDiv(value, divisor int) int {

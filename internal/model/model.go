@@ -95,9 +95,10 @@ type modalityMediaProjector struct {
 	capabilities Capabilities
 }
 
-func (p imagelessMediaProjector) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontext.RenderedMedia {
+func (p modalityMediaProjector) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontext.RenderedMedia {
 	return slices.DeleteFunc(p.projector.ProjectRenderedMedia(bundle), func(media modelcontext.RenderedMedia) bool {
-		return media.Media.Kind == modelcontext.AttachmentKindImage && !media.Opening
+		modality := media.InputModality()
+		return modality != "" && !p.capabilities.AllowsInputModality(modality) && !media.Opening
 	})
 }
 

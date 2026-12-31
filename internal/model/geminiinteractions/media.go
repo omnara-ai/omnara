@@ -12,15 +12,18 @@ import (
 
 const minAudioTokenEstimate = 256
 
-func (p protocol) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontext.RenderedMedia {
-	var rendered []modelcontext.RenderedMedia
-	for _, occurrence := range p.client.mediaOccurrences(bundle) {
+func (p protocol) ProjectMedia(bundle modelcontext.Bundle) ([]modelcontext.RenderedMedia, model.ImageModels) {
+	occurrences := p.client.mediaOccurrences(bundle)
+	if len(occurrences) == 0 {
+		return nil, model.ImageModels{}
+	}
+	route := model.ProviderRouteForClient(p.client, p.client.endpoint().ResolvedBaseURL())
+	rendered := make([]modelcontext.RenderedMedia, 0, len(occurrences))
+	for _, occurrence := range occurrences {
 		item := occurrence.Media
 		tokenEstimate := 0
 		representation := modelcontext.MediaRepresentationInline
 		switch item.Kind {
-		case modelcontext.AttachmentKindImage:
-			tokenEstimate = model.GeminiImageTokenEstimateForModel(p.client.ProviderModelSlug, item)
 		case modelcontext.AttachmentKindAudio:
 			tokenEstimate = audioTokenEstimate(item)
 		case modelcontext.AttachmentKindDocument:
@@ -30,12 +33,13 @@ func (p protocol) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontex
 		}
 		rendered = append(rendered, modelcontext.RenderedMedia{
 			Occurrence:     occurrence.Ref,
+			Opening:        occurrence.Opening,
 			Media:          item,
 			Representation: representation,
 			TokenEstimate:  tokenEstimate,
 		})
 	}
-	return rendered
+	return rendered, route.ImageModels(p.client.APIVariantOptions)
 }
 
 func (c Client) mediaOccurrences(bundle modelcontext.Bundle) []modelcontext.ResolvedMediaOccurrence {
@@ -111,50 +115,19 @@ func rendersAsDocument(resolved modelcontext.ResolvedMedia) bool {
 	return rendersAsText(resolved) || resolved.MediaType == "application/pdf"
 }
 
-func (c Client) renderableMedia(
-	media map[string]modelcontext.ResolvedMedia,
-) map[string]modelcontext.ResolvedMedia {
-	out := make(map[string]modelcontext.ResolvedMedia, len(media))
-	for id, resolved := range media {
-		if len(resolved.Data) == 0 && !rendersAsText(resolved) {
-			continue
-		}
-		switch resolved.Kind {
-		case modelcontext.AttachmentKindImage:
-			if !sendsUserImage(resolved) {
-				continue
-			}
-		case modelcontext.AttachmentKindDocument:
-			if !rendersAsDocument(resolved) {
-				continue
-			}
-		case modelcontext.AttachmentKindAudio:
-			if !c.sendsAudio(resolved) {
-				continue
-			}
-		default:
-			continue
-		}
-		out[id] = resolved
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
-}
-
 type textContent struct {
 	Type string `json:"type"`
 	Text string `json:"text"`
 }
 
 type mediaContent struct {
-	Type     string `json:"type"`
-	MIMEType string `json:"mime_type"`
-	Data     string `json:"data"`
+	Type     string                      `json:"type"`
+	MIMEType string                      `json:"mime_type"`
+	Data     modelcontext.AccountedValue `json:"data"`
 }
 
-func interactionMediaContent(resolved modelcontext.ResolvedMedia, isToolResult bool) (any, bool) {
+func interactionMediaContent(media modelcontext.RenderedMedia) (any, bool) {
+	resolved := media.Media
 	if rendersAsText(resolved) {
 		text := string(resolved.Data)
 		if resolved.Filename != "" {
@@ -162,42 +135,20 @@ func interactionMediaContent(resolved modelcontext.ResolvedMedia, isToolResult b
 		}
 		return textContent{Type: "text", Text: text}, true
 	}
+	content := mediaContent{MIMEType: resolved.MediaType}
 	switch resolved.Kind {
 	case modelcontext.AttachmentKindImage:
-		if isToolResult && !sendsToolResultImage(resolved) {
-			return nil, false
-		}
-		if !isToolResult && !sendsUserImage(resolved) {
-			return nil, false
-		}
-		return mediaContent{
-			Type:     "image",
-			MIMEType: resolved.MediaType,
-			Data:     base64.StdEncoding.EncodeToString(resolved.Data),
-		}, true
+		content.Type = "image"
 	case modelcontext.AttachmentKindAudio:
-		if isToolResult {
-			return nil, false
+		content.Type = "audio"
+		if content.MIMEType == "audio/mp4" {
+			content.MIMEType = "audio/m4a"
 		}
-		mimeType := resolved.MediaType
-		if mimeType == "audio/mp4" {
-			mimeType = "audio/m4a"
-		}
-		return mediaContent{
-			Type:     "audio",
-			MIMEType: mimeType,
-			Data:     base64.StdEncoding.EncodeToString(resolved.Data),
-		}, true
 	case modelcontext.AttachmentKindDocument:
-		if resolved.MediaType != "application/pdf" {
-			return nil, false
-		}
-		return mediaContent{
-			Type:     "document",
-			MIMEType: resolved.MediaType,
-			Data:     base64.StdEncoding.EncodeToString(resolved.Data),
-		}, true
+		content.Type = "document"
 	default:
 		return nil, false
 	}
+	content.Data = media.InlineData(base64.StdEncoding.EncodeToString(resolved.Data))
+	return content, true
 }

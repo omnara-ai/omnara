@@ -33,20 +33,3 @@ func wrapDeferredToolCall(name string, input json.RawMessage) (json.RawMessage, 
 func deferredToolNames(specs []modelcontext.ToolSpec) map[string]bool {
 	return deferredtool.ToolNames(specs)
 }
-
-func toolSearchResultText(specs []modelcontext.ToolSpec, search modelcontext.ToolSearchResult) string {
-	toolNames := search.ToolNames
-	if toolNames == nil {
-		toolNames = []string{}
-	}
-	encoded, err := json.Marshal(map[string]any{
-		"pattern":              search.Pattern,
-		"tool_names":           toolNames,
-		"total_deferred_tools": search.TotalDeferredTools,
-		"tools":                modelcontext.DeferredToolSearchDefinitions(specs, search),
-	})
-	if err != nil {
-		return err.Error()
-	}
-	return string(encoded)
-}

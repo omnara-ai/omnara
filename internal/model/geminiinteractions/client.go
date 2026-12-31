@@ -29,6 +29,7 @@ type Client struct {
 }
 
 var _ modelcontext.MediaProjector = Client{}
+var _ model.Client = Client{}
 
 func (c Client) RequestedProviderModelSlug() string {
 	return c.ProviderModelSlug
@@ -47,7 +48,8 @@ func (c Client) Capabilities() model.Capabilities {
 }
 
 func (c Client) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontext.RenderedMedia {
-	return (protocol{client: c}).ProjectRenderedMedia(bundle)
+	media, _ := (protocol{client: c}).ProjectMedia(bundle)
+	return media
 }
 
 type protocol struct {

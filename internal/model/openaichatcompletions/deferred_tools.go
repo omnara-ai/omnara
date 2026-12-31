@@ -7,14 +7,6 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 )
 
-const callDeferredToolDescription = "Call a tool that tool_search loaded. Use only tool names returned by " +
-	"tool_search and follow that tool's input_schema exactly."
-
-type deferredToolCall struct {
-	ToolName  string          `json:"tool_name"`
-	Arguments json.RawMessage `json:"arguments"`
-}
-
 func callDeferredToolDefinition(compat compat) chatToolDefinition {
 	var strict *bool
 	if compat.sendsStrictFalse {

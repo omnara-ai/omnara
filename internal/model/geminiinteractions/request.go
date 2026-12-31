@@ -2,7 +2,6 @@ package geminiinteractions
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,8 +20,7 @@ import (
 
 var toolNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.:-]{0,63}$`)
 
-func (p protocol) BuildRequest(ctx context.Context, input model.PrepareInput) (json.RawMessage, error) {
-	_ = ctx
+func (p protocol) BuildPayload(input model.PrepareInput) (any, error) {
 	c := p.client
 	providerModelSlug := normalizedModelSlug(c.RequestedProviderModelSlug())
 	if providerModelSlug == "" {
@@ -46,9 +44,8 @@ func (p protocol) BuildRequest(ctx context.Context, input model.PrepareInput) (j
 	if input.Policy.SupportsReasoning != nil {
 		supportsReasoning = *input.Policy.SupportsReasoning
 	}
-	steps, err := c.buildInputSteps(
-		input.Context,
-		input.Policy,
+	steps, err := buildInputSteps(
+		input,
 		model.ProviderReplayIdentityForClient(c.ModelProviderConfigID, c),
 	)
 	if err != nil {
@@ -57,6 +54,7 @@ func (p protocol) BuildRequest(ctx context.Context, input model.PrepareInput) (j
 	payload := interactionRequest{
 		Model:             providerModelSlug,
 		Store:             false,
+		Stream:            true,
 		SystemInstruction: strings.TrimSpace(modelcontext.ProjectedSystemPrompt(input.Context)),
 		Input:             steps,
 		Tools:             buildTools(input.Context.ToolSpecs),
@@ -72,21 +70,16 @@ func (p protocol) BuildRequest(ctx context.Context, input model.PrepareInput) (j
 	if len(generationConfig) > 0 {
 		payload.GenerationConfig = generationConfig
 	}
-	ownedFields := append([]string{
-		"model",
-		"store",
-		"stream",
-		"system_instruction",
-		"input",
-		"tools",
-		"generation_config",
-	}, geminioptions.UnsupportedTopLevelFields()...)
-	return apivariantbody.MarshalWithAPIVariantOptions(c.APIVariantOptions, payload, ownedFields...)
+	payload.Options = options
+	payload.Options.Exclude("model", "store", "stream", "system_instruction", "input", "tools", "generation_config")
+	return payload, nil
 }
 
 type interactionRequest struct {
+	Options           apivariantbody.Options     `json:",embed"`
 	Model             string                     `json:"model"`
 	Store             bool                       `json:"store"`
+	Stream            bool                       `json:"stream"`
 	SystemInstruction string                     `json:"system_instruction,omitempty"`
 	Input             []any                      `json:"input"`
 	Tools             []interactionTool          `json:"tools,omitempty"`
@@ -221,16 +214,15 @@ type toolCallRef struct {
 	name string
 }
 
-func (c Client) buildInputSteps(
-	bundle modelcontext.Bundle,
-	policy model.RequestPolicy,
+func buildInputSteps(
+	input model.PrepareInput,
 	replayIdentity modelenvelope.ProviderReplayIdentity,
 ) ([]any, error) {
-	history, err := modelcontext.CanonicalHistory(bundle)
+	bundle, policy := input.Context, input.Policy
+	history, err := input.History()
 	if err != nil {
 		return nil, fmt.Errorf("build gemini-interactions history: %w", err)
 	}
-	media := c.renderableMedia(bundle.ResolvedMedia)
 	deferredNames := deferredToolNames(bundle.ToolSpecs)
 
 	capacity := len(bundle.Messages) + len(bundle.ToolResults)*2
@@ -267,16 +259,15 @@ func (c Client) buildInputSteps(
 					}
 					ref = toolCallRef{id: result.ProviderCallID, name: name}
 				}
-				steps = append(steps, buildFunctionResultStep(
-					result,
-					ref,
-					bundle.ToolSpecs,
-					media,
-				))
+				step, buildErr := buildFunctionResultStep(result, ref)
+				if buildErr != nil {
+					return nil, buildErr
+				}
+				steps = append(steps, step)
 			}
 			continue
 		}
-		userContent := renderUserContentBlocks(entry.Message.Content, media)
+		userContent := renderContentBlocks(entry.UserContent)
 		if len(userContent) > 0 {
 			steps = append(steps, userInputStep{
 				Type:    "user_input",
@@ -293,34 +284,19 @@ func (c Client) buildInputSteps(
 	return steps, nil
 }
 
-func renderUserContentBlocks(
-	raw json.RawMessage,
-	media map[string]modelcontext.ResolvedMedia,
-) []any {
-	var parts []map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &parts); err != nil {
-		return nil
-	}
+func renderContentBlocks(parts []modelcontext.ContentBlock) []any {
 	out := make([]any, 0, len(parts))
 	for _, part := range parts {
-		partType := jsonFieldText(part["type"])
-		if partType == "media_ref" {
-			artifactID := jsonFieldText(part["artifact_id"])
-			if resolved, ok := media[artifactID]; ok {
-				if rendered, ok := interactionMediaContent(resolved, false); ok {
-					if ref := modelcontext.ArtifactPublicID(artifactID); ref != "" {
-						out = append(out, textContent{Type: "text", Text: "artifact_id: " + ref})
-					}
-					out = append(out, rendered)
-					continue
+		if part.Media != nil {
+			if rendered, ok := interactionMediaContent(*part.Media); ok {
+				if ref := modelcontext.ArtifactPublicID(part.ArtifactID); ref != "" {
+					out = append(out, textContent{Type: "text", Text: "artifact_id: " + ref})
 				}
+				out = append(out, rendered)
+				continue
 			}
-			if text := modelcontext.MediaRefText(part); text != "" {
-				out = append(out, textContent{Type: "text", Text: text})
-			}
-			continue
 		}
-		if text := textFromPart(part, partType); strings.TrimSpace(text) != "" {
+		if text := part.VisibleText(); text != "" {
 			out = append(out, textContent{Type: "text", Text: text})
 		}
 	}
@@ -328,126 +304,46 @@ func renderUserContentBlocks(
 }
 
 func buildFunctionResultStep(
-	result modelcontext.ToolResultRef,
+	result modelcontext.HistoryToolResult,
 	ref toolCallRef,
-	specs []modelcontext.ToolSpec,
-	media map[string]modelcontext.ResolvedMedia,
-) functionResultStep {
-	isErr := result.Outcome == executionstore.ToolResultOutcomeFailed
-	if search, ok := modelcontext.ToolSearchResultFromToolResult(result); ok {
-		return functionResultStep{
-			Type:    "function_result",
-			CallID:  ref.id,
-			Name:    ref.name,
-			IsError: isErr,
-			Result:  toolSearchResultText(specs, search),
-		}
-	}
-	blocks, textOnly := toolResultBlocks(result.ContentParts, media)
-	if len(blocks) == 0 {
-		fallback := ""
-		if isErr {
-			fallback = "Tool execution failed."
-		}
-		return functionResultStep{
-			Type:    "function_result",
-			CallID:  ref.id,
-			Name:    ref.name,
-			IsError: isErr,
-			Result:  fallback,
-		}
-	}
-	if textOnly {
-		var combined strings.Builder
-		for i, block := range blocks {
-			if i > 0 {
-				combined.WriteByte('\n')
-			}
-			if textBlock, ok := block.(textContent); ok {
-				combined.WriteString(textBlock.Text)
-			}
-		}
-		return functionResultStep{
-			Type:    "function_result",
-			CallID:  ref.id,
-			Name:    ref.name,
-			IsError: isErr,
-			Result:  combined.String(),
-		}
-	}
-	return functionResultStep{
+) (functionResultStep, error) {
+	step := functionResultStep{
 		Type:    "function_result",
 		CallID:  ref.id,
 		Name:    ref.name,
-		IsError: isErr,
-		Result:  blocks,
+		IsError: result.Outcome == executionstore.ToolResultOutcomeFailed,
 	}
-}
-
-func toolResultBlocks(
-	raw json.RawMessage,
-	media map[string]modelcontext.ResolvedMedia,
-) ([]any, bool) {
-	var parts []map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &parts); err != nil {
-		return nil, true
-	}
-	var blocks []any
-	textOnly := true
-	for _, part := range parts {
-		partType := jsonFieldText(part["type"])
-		if partType == "media_ref" {
-			artifactID := jsonFieldText(part["artifact_id"])
-			if resolved, ok := media[artifactID]; ok && resolved.Kind != modelcontext.AttachmentKindAudio {
-				if rendered, ok := interactionMediaContent(resolved, true); ok {
-					if ref := modelcontext.ArtifactPublicID(artifactID); ref != "" {
-						blocks = append(blocks, textContent{Type: "text", Text: "artifact_id: " + ref})
-					}
-					if _, isText := rendered.(textContent); !isText {
-						textOnly = false
-					}
-					blocks = append(blocks, rendered)
-					continue
-				}
-			}
-			if text := modelcontext.MediaRefText(part); text != "" {
-				blocks = append(blocks, textContent{Type: "text", Text: text})
-			}
-			continue
+	if result.ToolSearch != nil {
+		// Encoded as a string because Gemini reads $ref in a structured result as a media reference.
+		encoded, err := json.Marshal(result.ToolSearch)
+		if err != nil {
+			return functionResultStep{}, err
 		}
-		if text := textFromPart(part, partType); strings.TrimSpace(text) != "" {
-			blocks = append(blocks, textContent{Type: "text", Text: text})
+		step.Result = string(encoded)
+		return step, nil
+	}
+	blocks := renderContentBlocks(result.Blocks)
+	texts := make([]string, 0, len(blocks))
+	for _, block := range blocks {
+		if text, ok := block.(textContent); ok {
+			texts = append(texts, text.Text)
 		}
 	}
-	return blocks, textOnly
-}
-
-func textFromPart(part map[string]json.RawMessage, partType string) string {
-	if partType == "reasoning" {
-		return ""
+	switch {
+	case len(blocks) == 0 && step.IsError:
+		step.Result = "Tool execution failed."
+	case len(texts) == len(blocks):
+		step.Result = strings.Join(texts, "\n")
+	default:
+		step.Result = blocks
 	}
-	if text := jsonFieldText(part["text"]); strings.TrimSpace(text) != "" {
-		return text
-	}
-	if partType == "structured_data" {
-		if value := part["value"]; len(value) != 0 {
-			return modelcontext.StructuredDataText(value)
-		}
-	}
-	switch partType {
-	case "status", "error", "summary", "agent_ref", "tool_call_ref", "tool_result_ref", "interaction_ref":
-		body, err := json.Marshal(map[string]any{"type": partType, "payload": part})
-		if err == nil {
-			return modelcontext.StructuredDataText(body)
-		}
-	}
-	return ""
+	return step, nil
 }
 
 func modelStepsForEntry(
 	source modelcontext.Message,
 	entries []modelcontext.AssistantContentEntry,
-	results []modelcontext.ToolResultRef,
+	results []modelcontext.HistoryToolResult,
 	replayIdentity modelenvelope.ProviderReplayIdentity,
 	policy model.RequestPolicy,
 	deferredNames map[string]bool,
@@ -508,11 +404,7 @@ func modelStepsForEntry(
 				name: wireName,
 			}
 		case modelcontext.AssistantBlockEntry:
-			raw, err := json.Marshal([]json.RawMessage{entry.Content})
-			if err != nil {
-				return nil, nil, err
-			}
-			pendingOutput = append(pendingOutput, renderUserContentBlocks(raw, nil)...)
+			pendingOutput = append(pendingOutput, renderContentBlocks([]modelcontext.ContentBlock{entry.ContentBlock})...)
 		default:
 			return nil, nil, fmt.Errorf("unsupported assistant content entry %T", entry)
 		}
@@ -555,9 +447,20 @@ func completeInteractionsReplay(
 	if !ok || !sameInteractionSemantics(replayed, canonical) {
 		return nil, nil, false
 	}
+	replayTokens := 0
+	if replaysReasoning(rawSteps) {
+		replayTokens = modelcontext.ReplayOutput(source.Usage)
+	}
+	measured := replayTokens > 0
 	steps := make([]any, 0, len(rawSteps))
 	for _, raw := range rawSteps {
-		steps = append(steps, raw)
+		if !measured {
+			steps = append(steps, raw)
+			continue
+		}
+		// The first step carries the measured output of the whole response.
+		steps = append(steps, modelcontext.AccountedValue{Value: raw, Tokens: replayTokens})
+		replayTokens = 0
 	}
 	callRefs := make(map[string]toolCallRef)
 	for index := range canonical {
@@ -569,6 +472,17 @@ func completeInteractionsReplay(
 		}
 	}
 	return steps, callRefs, true
+}
+
+func replaysReasoning(rawSteps []json.RawMessage) bool {
+	for _, raw := range rawSteps {
+		var step thoughtStep
+		if json.Unmarshal(raw, &step) == nil && step.Type == "thought" &&
+			step.Signature != model.GeminiSkipThoughtSignature {
+			return true
+		}
+	}
+	return false
 }
 
 func interactionsReplayCompatible(source, target modelenvelope.ProviderReplayIdentity) bool {
@@ -668,23 +582,11 @@ func canonicalInteractionSemantics(
 				input:  input,
 			})
 		case modelcontext.AssistantBlockEntry:
-			var part map[string]json.RawMessage
-			if json.Unmarshal(entry.Content, &part) != nil {
-				return nil, false
-			}
-			switch jsonFieldText(part["type"]) {
-			case "text":
-				semantics = append(semantics, interactionReplaySemantic{
-					kind: "text",
-					text: jsonFieldText(part["text"]),
-				})
-			case "reasoning":
-				semantics = append(semantics, interactionReplaySemantic{
-					kind: "reasoning",
-					text: jsonFieldText(part["text"]),
-				})
-			case "media_ref":
-				semantics = append(semantics, interactionReplaySemantic{kind: "media"})
+			switch entry.Type {
+			case modelcontext.BlockText:
+				semantics = append(semantics, interactionReplaySemantic{kind: "text", text: entry.Text})
+			case modelcontext.BlockReasoning:
+				semantics = append(semantics, interactionReplaySemantic{kind: "reasoning", text: entry.Text})
 			default:
 				return nil, false
 			}
@@ -715,12 +617,4 @@ func sameInteractionSemantics(replayed, canonical []interactionReplaySemantic) b
 		}
 	}
 	return true
-}
-
-func jsonFieldText(raw json.RawMessage) string {
-	var value string
-	if len(raw) == 0 || json.Unmarshal(raw, &value) != nil {
-		return ""
-	}
-	return value
 }

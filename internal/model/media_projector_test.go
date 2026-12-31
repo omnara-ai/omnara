@@ -67,7 +67,7 @@ func TestMediaProjectorOmitsHistoricalMediaForUnsupportedModalities(t *testing.T
 	openingInputID := uuid.New()
 	clients := map[string]func(model.Capabilities) model.Client{
 		"anthropic messages": func(c model.Capabilities) model.Client {
-			return anthropicmessages.Client{ModelCapabilities: c}
+			return anthropicmessages.Client{ProviderModelSlug: "claude-sonnet-5", ModelCapabilities: c}
 		},
 		"gemini interactions": func(c model.Capabilities) model.Client {
 			return geminiinteractions.Client{ModelCapabilities: c}
@@ -79,24 +79,81 @@ func TestMediaProjectorOmitsHistoricalMediaForUnsupportedModalities(t *testing.T
 			return openairesponses.Client{ModelCapabilities: c}
 		},
 	}
-	textOnly := model.Capabilities{InputModalities: []string{modelcontext.InputModalityText}}
-	clients := map[string]model.Client{
-		"anthropic messages": anthropicmessages.Client{ProviderModelSlug: "claude-sonnet-5", ModelCapabilities: textOnly},
-		"openai chat":        openaichatcompletions.Client{ModelCapabilities: textOnly},
-		"openai responses":   openairesponses.Client{ModelCapabilities: textOnly},
-	}
-	openingInputID := uuid.New()
-	for name, client := range clients {
-		t.Run(name, func(t *testing.T) {
-			projector := model.MediaProjectorForClient(client)
-			historical := projector.ProjectRenderedMedia(modelcontext.Bundle{
-				Messages: []modelcontext.Message{{Sequence: 1, Role: modelprotocol.RoleUser, Content: mediaRef}},
-				ToolResults: []modelcontext.ToolResultRef{{
-					Name:                "storage_read",
-					SourceEventSequence: 2,
-					ContentParts:        mediaRef,
-				}},
-				ResolvedMedia: resolved,
+	// Audio-capable providers project audio only for models that declare it, so
+	// unsupported audio is omitted even when it opens the turn.
+	audioClients := []string{"gemini interactions", "openai chat"}
+	for _, media := range []struct {
+		name        string
+		kind        string
+		mediaType   string
+		modality    string
+		unsupported [][]string
+	}{
+		{
+			name: "image", kind: modelcontext.AttachmentKindImage, mediaType: "image/png", modality: image,
+			unsupported: [][]string{{text}, {text, file, audio}},
+		},
+		{
+			name: "pdf", kind: modelcontext.AttachmentKindDocument, mediaType: "application/pdf", modality: file,
+			unsupported: [][]string{{text}, {text, image, audio}},
+		},
+		{
+			name: "audio", kind: modelcontext.AttachmentKindAudio, mediaType: "audio/wav", modality: audio,
+			unsupported: [][]string{{text}, {text, image, file}},
+		},
+		{
+			name: "inline text", kind: modelcontext.AttachmentKindDocument, mediaType: "text/plain",
+		},
+	} {
+		resolved := map[string]modelcontext.ResolvedMedia{artifactID: {
+			ArtifactID: artifactID,
+			Kind:       media.kind,
+			MediaType:  media.mediaType,
+			SizeBytes:  16,
+			Data:       []byte("media"),
+		}}
+		message := modelcontext.Message{
+			AgentInputID: openingInputID.String(), Sequence: 1, Role: modelprotocol.RoleUser, Content: mediaRef,
+		}
+		historicalMessage := modelcontext.Bundle{Messages: []modelcontext.Message{message}, ResolvedMedia: resolved}
+		historicalToolResult := modelcontext.Bundle{
+			ToolResults: []modelcontext.ToolResultRef{{
+				Name: "storage_read", SourceEventSequence: 2, ContentParts: mediaRef,
+			}},
+			ResolvedMedia: resolved,
+		}
+		opening := historicalMessage
+		opening.OpeningInputIDs = []uuid.UUID{openingInputID}
+
+		for name, newClient := range clients {
+			sendsMedia := media.modality != audio || slices.Contains(audioClients, name)
+			project := func(modalities []string, bundle modelcontext.Bundle) []modelcontext.RenderedMedia {
+				client := newClient(model.Capabilities{InputModalities: modalities})
+				return model.MediaProjectorForClient(client).ProjectRenderedMedia(bundle)
+			}
+			t.Run(name+"/"+media.name, func(t *testing.T) {
+				supported := []string{text}
+				if media.modality != "" {
+					supported = append(supported, media.modality)
+				}
+				wantSupported := 0
+				if sendsMedia {
+					wantSupported = 1
+				}
+				require.Len(t, project(supported, historicalMessage), wantSupported, "supported history")
+				require.Len(t, project(supported, opening), wantSupported, "supported opening")
+
+				for _, modalities := range media.unsupported {
+					require.Empty(t, project(modalities, historicalMessage), "message history with %v", modalities)
+					require.Empty(t, project(modalities, historicalToolResult), "tool result history with %v", modalities)
+					rendered := project(modalities, opening)
+					if media.modality == audio {
+						require.Empty(t, rendered, "opening with %v", modalities)
+						continue
+					}
+					require.Len(t, rendered, 1, "opening with %v", modalities)
+					require.Equal(t, artifactID, rendered[0].Media.ArtifactID)
+				}
 			})
 		}
 	}

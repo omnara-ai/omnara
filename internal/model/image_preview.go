@@ -114,6 +114,10 @@ func (m ImageModels) estimateImage(part *modelcontext.RenderedMedia, size image.
 		part.TokenEstimate = anthropicImageTokenEstimateForDimensions(m.slugs[0], size.X, size.Y)
 		return
 	}
+	if m.gemini {
+		part.TokenEstimate = geminiImageTokenEstimateForDimensions(m.slugs[0], size.X, size.Y)
+		return
+	}
 	part.TokenEstimate = imageTokensForModels(m.slugs, size)
 	part.MultiModelEstimate = m.multiModel
 }

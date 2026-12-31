@@ -175,5 +175,9 @@ func setReasoningReplay(message *modelcontext.Message, client model.Client, prov
 	case modelprotocol.APIFormatAnthropicMessages:
 		message.ProviderReplay = json.RawMessage(`[{"type":"thinking","thinking":"thinking","signature":"` + opaque + `"},` +
 			`{"type":"text","text":"answer"}]`)
+	case modelprotocol.APIFormatGeminiInteractions:
+		message.ProviderReplay = json.RawMessage(`[{"type":"thought","signature":"` + opaque + `",` +
+			`"summary":[{"type":"text","text":"thinking"}]},` +
+			`{"type":"model_output","content":[{"type":"text","text":"answer"}]}]`)
 	}
 }
