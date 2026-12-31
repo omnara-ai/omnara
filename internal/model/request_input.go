@@ -156,9 +156,12 @@ func RequestInputFingerprint(body json.RawMessage, endpoint string) (string, err
 // withoutOutputLimit removes the output allowance that Gemini nests in
 // generation_config. It returns nil when the config holds nothing else.
 func withoutOutputLimit(raw json.RawMessage) (json.RawMessage, error) {
-	var config map[string]json.RawMessage
-	if json.Unmarshal(raw, &config) != nil {
+	if !bytes.HasPrefix(raw, []byte("{")) {
 		return raw, nil
+	}
+	var config map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &config); err != nil {
+		return nil, err
 	}
 	if _, found := config["max_output_tokens"]; !found {
 		return raw, nil
