@@ -243,6 +243,7 @@ export async function requestWithPolicy<T>(
     ) {
       handoff = result.response === lastResponse ? 'response' : 'none'
       if (
+        result.response.status !== 204 &&
         result.response.body !== null &&
         'data' in result &&
         result.data === result.response.body

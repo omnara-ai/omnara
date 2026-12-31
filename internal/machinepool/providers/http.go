@@ -84,11 +84,11 @@ func DoHTTPResponse(
 		return HTTPResponse{}, fmt.Errorf("build %s request: %w", provider, err)
 	}
 	request.Header.Set("Accept", "application/json")
-	for key, value := range headers {
-		request.Header.Set(key, value)
-	}
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
+	}
+	for key, value := range headers {
+		request.Header.Set(key, value)
 	}
 	response, err := httpClient.Do(request)
 	if err != nil {
