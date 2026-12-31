@@ -61,7 +61,6 @@ type archiveError string
 
 func (e archiveError) Error() string { return string(e) }
 
-// ArchiveErrorReason excludes entry names and arbitrary parser errors from logs.
 func ArchiveErrorReason(err error) string {
 	var reason archiveError
 	if errors.As(err, &reason) {
@@ -173,7 +172,6 @@ func ExtractMetadata(raw []byte) (Metadata, error) {
 	return Metadata{ArchiveLayout: layout, Name: name, Description: description}, nil
 }
 
-// InspectStoredArchive enforces safe extraction independently of new upload requirements.
 func InspectStoredArchive(raw []byte) (ArchiveLayout, error) {
 	return inspectArchive(raw, false)
 }
@@ -604,7 +602,6 @@ func validateArchivePaths(entries []archiveEntry, portable bool) error {
 		isDir bool
 	}
 
-	// Check one level at a time so implicit directories cannot multiply the entry budget.
 	paths := make([]path, len(entries))
 	for i, entry := range entries {
 		paths[i] = path{rest: entry.Path, isDir: entry.IsDir}
