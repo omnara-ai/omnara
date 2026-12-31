@@ -131,8 +131,6 @@ func livePromptCacheRoutes() []livePromptCacheRoute {
 	}
 }
 
-// liveGeminiClient prefers GEMINI_API_KEY with the endpoint and auth of the app's
-// Gemini preset, and falls back to Google Application Default Credentials.
 func liveGeminiClient(ctx context.Context) (geminiinteractions.Client, error) {
 	if apiKey := strings.TrimSpace(os.Getenv("GEMINI_API_KEY")); apiKey != "" {
 		return geminiinteractions.Client{

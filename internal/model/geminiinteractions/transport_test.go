@@ -109,7 +109,6 @@ type hopRequest struct {
 	body map[string]any
 }
 
-// serveHops answers each request with the next reply, repeating the last one.
 func serveHops(t *testing.T, replies ...hopReply) (Client, func() []hopRequest) {
 	t.Helper()
 	var (

@@ -37,8 +37,6 @@ const (
 	ErrorKindUnknown             ErrorKind = "unknown"
 )
 
-// supportedVariants lists every API variant each API format accepts. A new
-// format supports no variants until it is added here.
 var supportedVariants = map[APIFormat][]APIVariant{
 	APIFormatOpenAIChatCompletions: {APIVariantDefault, APIVariantOpenRouter, APIVariantBedrock},
 	APIFormatOpenAIResponses:       {APIVariantDefault, APIVariantBedrock},

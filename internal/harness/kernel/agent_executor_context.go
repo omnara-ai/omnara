@@ -377,7 +377,6 @@ func (e AgentExecutor) executeModelStep(
 			response,
 		)
 	}
-	// The fingerprint lets the next request reuse this input count as a measurement.
 	if !response.InputTokensCumulative {
 		envelope.InputFingerprint = prepared.InputFingerprint
 	}

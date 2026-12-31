@@ -33,12 +33,10 @@ type call struct {
 	Arguments json.RawMessage `json:"arguments"`
 }
 
-// Parameters returns the JSON schema of the wrapper's arguments.
 func Parameters() json.RawMessage {
 	return json.RawMessage(parameters)
 }
 
-// ToolNames returns the names of the deferred tools in specs.
 func ToolNames(specs []modelcontext.ToolSpec) map[string]bool {
 	names := map[string]bool{}
 	for _, spec := range modelcontext.DeferredToolSpecs(specs) {
@@ -47,7 +45,6 @@ func ToolNames(specs []modelcontext.ToolSpec) map[string]bool {
 	return names
 }
 
-// WrapCall encodes a deferred tool call as call_deferred_tool arguments.
 func WrapCall(name string, input json.RawMessage) (json.RawMessage, error) {
 	return json.Marshal(call{ToolName: name, Arguments: input})
 }
@@ -100,7 +97,6 @@ func decodeCall(arguments json.RawMessage) (call, bool) {
 	return decoded, true
 }
 
-// decodeStringInput unquotes arguments that a model encoded as a JSON string.
 func decodeStringInput(input json.RawMessage) json.RawMessage {
 	input = bytes.TrimSpace(input)
 	var encoded *string

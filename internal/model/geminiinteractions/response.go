@@ -36,8 +36,6 @@ func (p protocol) ParseResponse(ctx context.Context, resp route.Response) (model
 	return withHopUsage(out, decoded), err
 }
 
-// parseInteractionResponse converts a terminal interaction, merging the hops that produced it. resp supplies only the
-// HTTP status and headers.
 func (p protocol) parseInteractionResponse(
 	ctx context.Context,
 	resp route.Response,

@@ -150,7 +150,6 @@ func (r *continuationRun) addIncompleteCallIDs(ids map[string]bool) {
 	maps.Copy(r.incompleteCallIDs, ids)
 }
 
-// failureEvidence reports what the abandoned run was billed for, without any of its content.
 func (r *continuationRun) failureEvidence(hop model.Response, err error) model.Response {
 	hops := r.hops
 	// A failed hop without usage doesn't by itself make the earlier hops' usage incomplete; see hopUsageUnknown.
@@ -179,8 +178,7 @@ func (r *continuationRun) retryableFailure(err error) error {
 	return providerErr
 }
 
-// finishInteraction either records a hop that needs continuation, reporting done as false, or parses the response
-// merged from every hop.
+// finishInteraction reports done as false when the response continues in another hop.
 func (p protocol) finishInteraction(
 	ctx context.Context,
 	resp route.Response,
@@ -212,8 +210,7 @@ func withHopUsage(out model.Response, hop interactionResponse) model.Response {
 	return out
 }
 
-// mergeInteractionHops joins the hops' content. Usage can't be merged before each hop's is validated, so
-// interactionHopsEvidence handles it.
+// mergeInteractionHops leaves usage to interactionHopsEvidence, which validates each hop's.
 func mergeInteractionHops(hops []interactionResponse) interactionResponse {
 	merged := hops[0]
 	merged.Steps = slices.Clone(merged.Steps)
@@ -242,7 +239,6 @@ func withoutLeadingUserInput(steps []json.RawMessage) []json.RawMessage {
 	return steps
 }
 
-// interactionHopsEvidence reports the identity and combined usage of one response's hops.
 func interactionHopsEvidence(hops []interactionResponse) model.Response {
 	if len(hops) == 1 {
 		return interactionResponseEvidence(hops[0])
@@ -253,8 +249,6 @@ func interactionHopsEvidence(hops []interactionResponse) model.Response {
 	return out
 }
 
-// sumHopUsage adds up what each hop was billed for. The total is incomplete when any hop's input or output count is
-// missing, and cached audio is unknown when any hop leaves it ambiguous.
 func sumHopUsage(hops []interactionResponse) (total modelenvelope.Usage, inputAudio int, cachedAudio *int) {
 	incomplete, cachedAudioUnknown := false, false
 	for _, hop := range hops {

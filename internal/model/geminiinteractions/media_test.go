@@ -138,7 +138,6 @@ func TestPrepareKeepsLargeMedia(t *testing.T) {
 			SizeBytes:  imageBytes,
 		}
 	}
-	// The first image is in an older message, which the former limit replaced with text.
 	prepared, err := client.Prepare(context.Background(), model.PrepareInput{Context: modelcontext.Bundle{
 		Messages: []modelcontext.Message{
 			{

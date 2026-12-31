@@ -82,7 +82,6 @@ func TestRunnerLiveAnthropicCompactionCreatesCheckpoint(t *testing.T) {
 
 func TestRunnerLiveGeminiCompactionCreatesCheckpoint(t *testing.T) {
 	if apiKey := strings.TrimSpace(os.Getenv("GEMINI_API_KEY")); apiKey != "" {
-		// Matches the endpoint and auth of the app's Gemini preset.
 		runLiveCompactionProvider(t, modelgeminiinteractions.Client{
 			Auth:         route.HeaderAuth{Header: "x-goog-api-key", Value: apiKey},
 			BaseURL:      "https://generativelanguage.googleapis.com/v1",

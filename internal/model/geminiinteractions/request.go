@@ -194,8 +194,6 @@ func buildGenerationConfig(
 		}
 		return config, nil
 	}
-	// The configured model's efforts are the source of truth; the provider
-	// rejects levels it doesn't support.
 	encodedLevel, err := json.Marshal(effort)
 	if err != nil {
 		return nil, err

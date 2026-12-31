@@ -21,15 +21,12 @@ var unsupportedTopLevelFields = []string{
 	"continuation_token",
 }
 
-// ValidateAPIVariantOptions reports whether raw is usable for gemini-interactions.
-// Empty and null values are valid.
 func ValidateAPIVariantOptions(raw json.RawMessage) error {
 	_, err := DecodeAPIVariantOptions(raw)
 	return err
 }
 
-// DecodeAPIVariantOptions validates raw and returns its top-level fields. The
-// result is never nil when the error is nil.
+// DecodeAPIVariantOptions returns a non-nil map unless it returns an error.
 func DecodeAPIVariantOptions(raw json.RawMessage) (map[string]json.RawMessage, error) {
 	options, err := decodeObject(raw)
 	if err != nil {
@@ -51,14 +48,12 @@ func DecodeAPIVariantOptions(raw json.RawMessage) (map[string]json.RawMessage, e
 	return options, nil
 }
 
-// DecodeGenerationConfig validates the generation_config option and returns its
-// fields as a map the caller may modify. Empty and null values decode to an empty map.
+// DecodeGenerationConfig returns a map the caller may modify.
 func DecodeGenerationConfig(raw json.RawMessage) (map[string]json.RawMessage, error) {
 	config, err := decodeObject(raw)
 	if err != nil {
 		return nil, fmt.Errorf("api_variant_options.generation_config must be a JSON object: %w", err)
 	}
-	// Omnara controls how the agent uses tools.
 	if _, found := config["tool_choice"]; found {
 		return nil, errors.New(
 			"api_variant_options.generation_config.tool_choice is not supported for gemini-interactions",
