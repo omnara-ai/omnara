@@ -18,6 +18,7 @@ import { ChevronRightIcon } from '@/components/icons'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Field, FieldGroup, RequiredFieldLabel } from '@/components/ui/field'
 import { Separator } from '@/components/ui/separator'
+import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import type { BudgetDraft } from '@/components/usage/budget-form'
 
@@ -103,8 +104,10 @@ export function AgentConfigBasicForm({
                 </div>
               </AgentConfigSectionCard>
             )}
-            {form.toolsPending && (
-              <p className="text-muted-foreground text-sm">Loading built-in tools…</p>
+            {(form.toolsPending || toolCatalog.isPending) && (
+              <p role="status" className="text-muted-foreground flex items-center gap-2 text-sm">
+                <Spinner className="size-4" /> Loading built-in tools…
+              </p>
             )}
             {form.toolsError && (
               <p className="text-destructive text-sm" role="alert">

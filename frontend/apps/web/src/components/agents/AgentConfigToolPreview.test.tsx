@@ -370,6 +370,31 @@ it.each([
   expect(submit).not.toHaveBeenCalled()
 })
 
+it('keeps the loading indicator until the catalog can identify built-in tools', async () => {
+  let release: (response: Response) => void = () => undefined
+  const pending = new Promise<Response>((resolve) => {
+    release = resolve
+  })
+  Providers = testProviders([
+    { method: 'GET', path: '/api/v1/tool-catalog', respond: () => pending },
+    previewToolsRoute(() => ['storage_read']),
+  ])
+  await renderAndFlush(<BasicFormHarness />)
+  await vi.waitFor(() => {
+    expect(container.querySelector('output')?.getAttribute('data-pending')).toBe('false')
+  })
+  expect(builtInToolsTrigger()).toBeNull()
+  expect(container.querySelector('[role="status"] .state-loading')).not.toBeNull()
+  await act(async () => {
+    release(Response.json(includedCatalog))
+    await pending
+  })
+  await vi.waitFor(() => {
+    expect(builtInToolsTrigger()).not.toBeNull()
+    expect(container.querySelector('[role="status"] .state-loading')).toBeNull()
+  })
+})
+
 it('clears the retained tool preview when switching projects', async () => {
   let release: (response: Response) => void = () => undefined
   const pending = new Promise<Response>((resolve) => {
@@ -390,6 +415,7 @@ it('clears the retained tool preview when switching projects', async () => {
   await renderAndFlush(<BasicFormHarness projectId="project-other" />)
   expect(builtInToolsTrigger()).toBeNull()
   expect(container.querySelector('output')?.getAttribute('data-pending')).toBe('true')
+  expect(container.querySelector('[role="status"] .state-loading')).not.toBeNull()
   await act(async () => {
     release(toolResponse([]))
     await pending
@@ -397,6 +423,7 @@ it('clears the retained tool preview when switching projects', async () => {
   await vi.waitFor(() => {
     expect(container.querySelector('output')?.getAttribute('data-pending')).toBe('false')
   })
+  expect(container.querySelector('[role="status"] .state-loading')).toBeNull()
   expect(builtInToolsTrigger()).toBeNull()
 })
 
