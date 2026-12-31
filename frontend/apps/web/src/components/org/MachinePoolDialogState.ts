@@ -48,6 +48,7 @@ export const machinePoolProviders = Object.entries(machinePoolProviderDefinition
 export function machinePoolCreatableProviders(webConfig?: WebConfig) {
   return machinePoolProviders.filter(
     ({ value }) =>
+      value !== 'daytona' &&
       (value !== 'docker' || webConfig?.dockerPoolsEnabled) &&
       (value !== 'kubernetes' || webConfig?.kubernetesPoolsEnabled),
   )
@@ -195,6 +196,7 @@ export function machinePoolCreateRequest(values: MachinePoolFormValues): CreateM
   switch (values.provider) {
     case 'agent37':
     case 'arker':
+    case 'daytona-v2':
     case 'docker':
     case 'freestyle':
     case 'kubernetes':
@@ -364,6 +366,7 @@ export function machinePoolUpdateRequest(
   switch (values.provider) {
     case 'agent37':
     case 'arker':
+    case 'daytona-v2':
     case 'docker':
     case 'freestyle':
     case 'kubernetes':
@@ -459,6 +462,7 @@ function clusterMachinePoolUpdateRequest(
   switch (values.provider) {
     case 'agent37':
     case 'arker':
+    case 'daytona-v2':
     case 'docker':
     case 'freestyle':
     case 'kubernetes':

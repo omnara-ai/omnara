@@ -32,7 +32,7 @@ require (
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/oapi-codegen/nethttp-middleware v1.3.1
 	github.com/oapi-codegen/nullable v1.2.0
-	github.com/oapi-codegen/runtime v1.7.0
+	github.com/oapi-codegen/runtime v1.9.1
 	github.com/omnara-ai/omnara/observability v0.0.0-00010101000000-000000000000
 	github.com/pressly/goose/v3 v3.28.0
 	github.com/prometheus/client_golang v1.25.0
@@ -43,6 +43,7 @@ require (
 	github.com/robfig/cron/v3 v3.0.1
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
 	github.com/stretchr/testify v1.12.1
+	go.daytona.com/sdk/v2 v2.24.0
 	go.opentelemetry.io/collector/pdata v1.73.0
 	golang.org/x/crypto v0.62.0
 	golang.org/x/image v0.49.0

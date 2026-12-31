@@ -23,6 +23,7 @@ const (
 	Boxd       = "boxd"
 	CreateOS   = "createos"
 	Daytona    = "daytona"
+	DaytonaV2  = "daytona-v2"
 	Docker     = "docker"
 	E2B        = "e2b"
 	Freestyle  = "freestyle"

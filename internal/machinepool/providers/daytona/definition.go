@@ -6,12 +6,10 @@ import (
 	"fmt"
 	"math"
 	"net/url"
-	"slices"
 	"strings"
 
 	"github.com/omnara-ai/omnara/internal/machinepool/provideroptions"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
-	"github.com/omnara-ai/omnara/internal/ssrf"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 )
 
@@ -281,35 +279,7 @@ func validateIdentifier(value string) error {
 }
 
 func validateOutboundProxyURL(raw string) error {
-	if raw == "" {
-		return nil
-	}
-	proxy, err := url.Parse(raw)
-	if err != nil || (proxy.Scheme != "https" && proxy.Scheme != "http") || proxy.Hostname() == "" ||
-		strings.HasSuffix(proxy.Host, ":") || ssrf.URLPort(proxy) == 0 {
-		return errors.New(
-			"daytona provider config outbound_proxy_url must be an HTTP or HTTPS URL with a valid host and port",
-		)
-	}
-	if proxy.User != nil || (proxy.Path != "" && proxy.Path != "/") || strings.ContainsAny(raw, "?#") {
-		return errors.New(
-			"daytona provider config outbound_proxy_url must not include credentials, a path, a query, or a fragment",
-		)
-	}
-	host := ssrf.ClassifyURLHost(proxy.Hostname())
-	if host.LocalDev || (host.IP != nil && !ssrf.IsAllowedIP(host.IP, false)) {
-		return errors.New("daytona provider config outbound_proxy_url must use a public proxy address")
-	}
-	labels := strings.Split(strings.TrimSuffix(strings.ToLower(proxy.Hostname()), "."), ".")
-	if host.IP == nil && (slices.ContainsFunc(labels, func(label string) bool {
-		return providers.ValidateDNSLabel(label) != nil
-	}) || strings.ContainsAny(labels[len(labels)-1][:1], "0123456789")) {
-		return errors.New("daytona provider config outbound_proxy_url host must be a valid hostname or IP")
-	}
-	if len(raw) > 2048 {
-		return errors.New("daytona provider config outbound_proxy_url must be at most 2048 bytes")
-	}
-	return nil
+	return providers.ValidateOutboundProxyURL("daytona provider config outbound_proxy_url", raw)
 }
 
 func normalizeAPIBaseURL(baseURL string) (string, error) {

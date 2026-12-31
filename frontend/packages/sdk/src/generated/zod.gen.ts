@@ -2882,6 +2882,7 @@ export const zCreateMachinePoolRequest = zCreateMachinePoolRequestBase.and(z.uni
         provider: z.enum([
             'agent37',
             'arker',
+            'daytona-v2',
             'docker',
             'freestyle',
             'kubernetes',

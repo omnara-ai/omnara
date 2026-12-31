@@ -6,8 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"slices"
 	"strings"
+
+	"github.com/omnara-ai/omnara/internal/ssrf"
 )
 
 func DecodeStrictJSON(raw json.RawMessage, out any) error {
@@ -68,6 +71,34 @@ func ValidateDNSLabel(value string) error {
 				value,
 			)
 		}
+	}
+	return nil
+}
+
+func ValidateOutboundProxyURL(what, raw string) error {
+	if raw == "" {
+		return nil
+	}
+	proxy, err := url.Parse(raw)
+	if err != nil || (proxy.Scheme != "https" && proxy.Scheme != "http") || proxy.Hostname() == "" ||
+		strings.HasSuffix(proxy.Host, ":") || ssrf.URLPort(proxy) == 0 {
+		return fmt.Errorf("%s must be an HTTP or HTTPS URL with a valid host and port", what)
+	}
+	if proxy.User != nil || (proxy.Path != "" && proxy.Path != "/") || strings.ContainsAny(raw, "?#") {
+		return fmt.Errorf("%s must not include credentials, a path, a query, or a fragment", what)
+	}
+	host := ssrf.ClassifyURLHost(proxy.Hostname())
+	if host.LocalDev || (host.IP != nil && !ssrf.IsAllowedIP(host.IP, false)) {
+		return fmt.Errorf("%s must use a public proxy address", what)
+	}
+	labels := strings.Split(strings.TrimSuffix(strings.ToLower(proxy.Hostname()), "."), ".")
+	if host.IP == nil && (slices.ContainsFunc(labels, func(label string) bool {
+		return ValidateDNSLabel(label) != nil
+	}) || strings.ContainsAny(labels[len(labels)-1][:1], "0123456789")) {
+		return fmt.Errorf("%s host must be a valid hostname or IP", what)
+	}
+	if len(raw) > 2048 {
+		return fmt.Errorf("%s must be at most 2048 bytes", what)
 	}
 	return nil
 }

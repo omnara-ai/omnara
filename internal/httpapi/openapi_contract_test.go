@@ -1113,6 +1113,20 @@ func TestOpenAPIRequestValidatorEnforcesMachinePoolProviderShape(t *testing.T) {
 			want: http.StatusBadRequest,
 		},
 		{
+			name: "daytona-v2",
+			body: `{"provider":"daytona-v2",` + common +
+				`,"default_machine_cpu":1,"default_machine_memory_mb":1024,` +
+				`"max_total_cpu":4,"max_total_memory_mb":8192,"max_machine_cpu":2,"max_machine_memory_mb":4096}`,
+			want: http.StatusNoContent,
+		},
+		{
+			name: "daytona-v2 missing memory",
+			body: `{"provider":"daytona-v2",` + common +
+				`,"default_machine_cpu":1,"max_total_cpu":4,"max_total_memory_mb":8192,` +
+				`"max_machine_cpu":2,"max_machine_memory_mb":4096}`,
+			want: http.StatusBadRequest,
+		},
+		{
 			name: "boxd without resource defaults",
 			body: `{"provider":"boxd",` + common +
 				`,"max_total_cpu":4,"max_total_memory_mb":16384,"max_machine_cpu":2,"max_machine_memory_mb":8192}`,

@@ -105,7 +105,7 @@ const blaxel: MachinePoolProviderDefinition = {
 }
 
 const daytona: MachinePoolProviderDefinition = {
-  label: 'Daytona',
+  label: 'Daytona v0',
   resource: {
     key: 'snapshot',
     label: 'Snapshot',
@@ -119,6 +119,32 @@ const daytona: MachinePoolProviderDefinition = {
     required: true,
   },
   resources: { cpu: 'provider-resolved', memoryMb: 'provider-resolved' },
+}
+
+const daytonaV2: MachinePoolProviderDefinition = {
+  label: 'Daytona',
+  resource: {
+    key: 'image',
+    label: 'Image',
+    placeholder: 'Daytona default image',
+    optional: true,
+    description:
+      "Leave empty to use Daytona's default image, or enter the name or ID of an image you built or pulled in your Daytona project.",
+    descriptionHref: 'https://www.daytona.com/docs/images',
+  },
+  location: {
+    key: 'region',
+    label: 'Region',
+    placeholder: 'us',
+    defaultValue: '',
+    required: false,
+  },
+  resources: {
+    cpu: 'configured',
+    memoryMb: 'configured',
+    defaultCpu: '2',
+    defaultMemoryGb: '4',
+  },
 }
 
 const modal: MachinePoolProviderDefinition = {
@@ -377,6 +403,7 @@ export const machinePoolProviderDefinitions = {
   unikraft,
   blaxel,
   daytona,
+  'daytona-v2': daytonaV2,
   docker,
   kubernetes,
   modal,
