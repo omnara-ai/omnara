@@ -1729,14 +1729,15 @@ func TestUpdateProjectModelGrantAppliesPatchSemantics(t *testing.T) {
 	effective, err := modelstore.EffectiveConfiguredModelForProjectGrant(
 		modelprotocol.APIFormatOpenAIResponses, withoutDefault, inherited)
 	require.NoError(t, err)
-	require.Equal(t, "medium", effective.DefaultReasoningEffort, "cleared default must stay within the allowed efforts")
+	require.Empty(t, effective.DefaultReasoningEffort, "clearing the inherited default must not choose another effort")
 	_, err = store.Models().UpdateProjectModelGrant(ctx, modelstore.UpdateProjectModelGrantInput{
 		OrgID:                     testOrgID,
 		ProjectID:                 testProjectID,
 		ID:                        grant.ID,
 		SupportedReasoningEfforts: &[]string{"low"},
 	})
-	require.NoError(t, err, "restrict efforts without a default")
+	require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig, "restricted efforts without a default")
+	require.ErrorContains(t, err, "requires default_reasoning_effort")
 
 	_, err = store.Models().UpdateProjectModelGrant(ctx, modelstore.UpdateProjectModelGrantInput{
 		OrgID:           testOrgID,

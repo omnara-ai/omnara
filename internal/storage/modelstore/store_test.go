@@ -742,6 +742,7 @@ func TestEffectiveConfiguredModelRevisionForProjectGrant(t *testing.T) {
 }
 
 func TestProjectModelGrantReasoningDefault(t *testing.T) {
+	const missingDefault = "requires default_reasoning_effort"
 	const defaultNotAllowed = "default_reasoning_effort must be listed"
 	for _, tc := range []struct {
 		name            string
@@ -761,15 +762,14 @@ func TestProjectModelGrantReasoningDefault(t *testing.T) {
 			grantEfforts: []string{"low"},
 			want:         "low",
 		},
-		{name: "no default prefers medium", grantEfforts: []string{"low", "medium", "high"}, want: "medium"},
+		{name: "no default", grantEfforts: []string{"low", "medium", "high"}, messageContains: missingDefault},
 		{
-			name:         "no default with model efforts",
-			modelEfforts: []string{"low", "medium", "high"},
-			grantEfforts: []string{"high", "low"},
-			want:         "low",
+			name:            "no default with the model's own efforts",
+			modelEfforts:    []string{"low", "medium", "high"},
+			grantEfforts:    []string{"low", "medium", "high"},
+			messageContains: missingDefault,
 		},
-		{name: "no default with unknown efforts", grantEfforts: []string{"turbo", "eco"}, want: "turbo"},
-		{name: "blank default", grantDefault: "  ", grantEfforts: []string{"low"}, want: "low"},
+		{name: "blank default", grantDefault: "  ", grantEfforts: []string{"low"}, messageContains: missingDefault},
 		{
 			name:            "explicit default not allowed",
 			modelDefault:    "low",
@@ -792,9 +792,6 @@ func TestProjectModelGrantReasoningDefault(t *testing.T) {
 			modelprotocol.APIFormatAnthropicMessages,
 			modelprotocol.APIFormatGeminiInteractions,
 		} {
-			if apiFormat == modelprotocol.APIFormatAnthropicMessages && slices.Contains(tc.grantEfforts, "turbo") {
-				continue
-			}
 			t.Run(tc.name+"/"+string(apiFormat), func(t *testing.T) {
 				model := ConfiguredModelRecord{
 					ID:                        uuid.New(),
@@ -812,17 +809,14 @@ func TestProjectModelGrantReasoningDefault(t *testing.T) {
 						SupportedReasoningEfforts: tc.grantEfforts,
 					}),
 				)
-				effective, patched := EffectiveConfiguredModelForProjectGrant(
-					apiFormat,
-					model,
-					applyProjectModelGrantPatch(
-						ProjectModelGrantRecord{ConfiguredModelID: model.ID},
-						UpdateProjectModelGrantInput{
-							DefaultReasoningEffort:    &tc.grantDefault,
-							SupportedReasoningEfforts: &tc.grantEfforts,
-						},
-					),
+				merged := applyProjectModelGrantPatch(
+					ProjectModelGrantRecord{ConfiguredModelID: model.ID},
+					UpdateProjectModelGrantInput{
+						DefaultReasoningEffort:    &tc.grantDefault,
+						SupportedReasoningEfforts: &tc.grantEfforts,
+					},
 				)
+				patched := validateProjectModelGrantWrite(apiFormat, model, merged)
 				for operation, err := range map[string]error{"create": created, "update": patched} {
 					if tc.messageContains == "" {
 						require.NoError(t, err, operation)
@@ -831,13 +825,18 @@ func TestProjectModelGrantReasoningDefault(t *testing.T) {
 					require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig, operation)
 					require.ErrorContains(t, err, tc.messageContains, operation)
 				}
+				if tc.messageContains == defaultNotAllowed {
+					return
+				}
+				effective, err := EffectiveConfiguredModelForProjectGrant(apiFormat, model, merged)
+				require.NoError(t, err, "a saved grant without a default must still resolve")
 				require.Equal(t, tc.want, effective.DefaultReasoningEffort)
 			})
 		}
 	}
 }
 
-func TestAgentReasoningEffortOverridesRestrictedGrantDefault(t *testing.T) {
+func TestAgentReasoningEffortAppliesToRestrictedGrantWithoutDefault(t *testing.T) {
 	model := ConfiguredModelRecord{ID: uuid.New(), ContextWindowTokens: 128000, SupportsReasoning: true}
 	effective, err := EffectiveConfiguredModelForAgentOptions(
 		modelprotocol.APIFormatOpenAIResponses,

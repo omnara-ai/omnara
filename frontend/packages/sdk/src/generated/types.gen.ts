@@ -1388,7 +1388,7 @@ export type CreateProjectModelGrantRequest = {
      */
     default_reasoning_effort?: string;
     /**
-     * Reasoning efforts this project may use, limited to the configured model's. If this excludes the inherited default_reasoning_effort, set default_reasoning_effort too. If neither the grant nor the configured model sets a default, medium is sent when allowed, otherwise another allowed effort.
+     * Reasoning efforts this project may use, limited to the configured model's. Requires a default_reasoning_effort from this list, set here or inherited from the configured model.
      */
     supported_reasoning_efforts?: Array<string>;
     /**
@@ -1434,7 +1434,7 @@ export type UpdateProjectModelGrantRequest = {
      */
     default_reasoning_effort?: string | null;
     /**
-     * Reasoning efforts this project may use, limited to the configured model's. If this excludes the inherited default_reasoning_effort, set default_reasoning_effort too. If neither the grant nor the configured model sets a default, medium is sent when allowed, otherwise another allowed effort.
+     * Reasoning efforts this project may use, limited to the configured model's. Requires a default_reasoning_effort from this list, set here or inherited from the configured model.
      */
     supported_reasoning_efforts?: Array<string>;
     /**

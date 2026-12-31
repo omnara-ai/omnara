@@ -1002,18 +1002,6 @@ func configuredModelRevisionFromConfiguredModel(input ConfiguredModelRecord) Con
 	}
 }
 
-// restrictedReasoningEffortDefault picks the effort to send when a grant limits
-// reasoning efforts and neither it nor the configured model sets a default.
-// Omitting the effort would use the provider's default, which the grant may not allow.
-func restrictedReasoningEffortDefault(allowed []string) string {
-	for _, effort := range []string{"medium", "low", "high", "minimal", "xhigh", "max"} {
-		if slices.Contains(allowed, effort) {
-			return effort
-		}
-	}
-	return allowed[0]
-}
-
 func EffectiveConfiguredModelRevisionForProjectGrant(
 	apiFormat modelprotocol.APIFormat,
 	revision ConfiguredModelRevisionRecord,
@@ -1100,10 +1088,6 @@ func EffectiveConfiguredModelRevisionForProjectGrant(
 	}
 	if grant.DefaultReasoningEffort != "" {
 		effective.DefaultReasoningEffort = grant.DefaultReasoningEffort
-	}
-	if len(grant.SupportedReasoningEfforts) > 0 && effective.SupportsReasoning &&
-		strings.TrimSpace(effective.DefaultReasoningEffort) == "" {
-		effective.DefaultReasoningEffort = restrictedReasoningEffortDefault(grant.SupportedReasoningEfforts)
 	}
 	if len(grant.InputModalities) > 0 {
 		if len(revision.InputModalities) > 0 {
@@ -1224,8 +1208,27 @@ func validateProjectModelGrantForConfiguredModel(
 		InputModalities:           append([]string(nil), input.InputModalities...),
 		OutputModalities:          append([]string(nil), input.OutputModalities...),
 	}
-	if _, err := EffectiveConfiguredModelForProjectGrant(apiFormat, configuredModel, grant); err != nil {
+	return validateProjectModelGrantWrite(apiFormat, configuredModel, grant)
+}
+
+// validateProjectModelGrantWrite adds the rule that a grant restricting
+// reasoning efforts needs a default. Resolution skips it so that grants saved
+// before the rule, or whose configured model later drops its default, keep working.
+func validateProjectModelGrantWrite(
+	apiFormat modelprotocol.APIFormat,
+	configuredModel ConfiguredModelRecord,
+	grant ProjectModelGrantRecord,
+) error {
+	effective, err := EffectiveConfiguredModelForProjectGrant(apiFormat, configuredModel, grant)
+	if err != nil {
 		return err
+	}
+	if len(grant.SupportedReasoningEfforts) > 0 && strings.TrimSpace(effective.DefaultReasoningEffort) == "" {
+		return fmt.Errorf(
+			"project model grant supported_reasoning_efforts requires default_reasoning_effort "+
+				"on the grant or the configured model: %w",
+			storeerr.ErrInvalidModelProviderConfig,
+		)
 	}
 	return nil
 }
