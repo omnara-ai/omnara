@@ -339,6 +339,7 @@ func (e AgentExecutor) executeModelStep(
 			}
 		}
 	}
+	prepared.MediaOmissions.Log(callCtx)
 	if !resent {
 		heldErrors.release(ctx)
 	}

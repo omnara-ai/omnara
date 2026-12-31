@@ -2,6 +2,8 @@ package model_test
 
 import (
 	"encoding/json"
+	"image"
+	"image/png"
 	"strconv"
 	"strings"
 	"testing"
@@ -108,12 +110,9 @@ func BenchmarkPrepareRichContext(b *testing.B) {
 					}
 					bundle.InputEventSequence = 41
 				case "Image":
-					id := uuid.NewString()
-					bundle.Messages[0].Content = json.RawMessage(`[{"type":"media_ref","artifact_id":"` + id + `"}]`)
-					bundle.ResolvedMedia = map[string]modelcontext.ResolvedMedia{id: {
-						ArtifactID: id, Kind: modelcontext.AttachmentKindImage, MediaType: "image/png",
-						Data: make([]byte, 240_000), SizeBytes: 240_000,
-					}}
+					photo := encodeTestPNG(b, image.NewGray(image.Rect(0, 0, 600, 400)), png.NoCompression)
+					bundle.Messages[0].Content = mediaRefs(photo, 1)
+					bundle.ResolvedMedia = map[string]modelcontext.ResolvedMedia{photo.ArtifactID: photo}
 					bundle.InputEventSequence = 1
 				case "Replay":
 					reply := modelcontext.Message{

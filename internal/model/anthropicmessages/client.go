@@ -63,12 +63,17 @@ func (c Client) supportsPerMessageEffort() bool {
 	return model.ClaudeSupportsPerMessageEffort(c.ProviderModelSlug)
 }
 
+func (c Client) providerRoute() model.ProviderRoute {
+	return model.ProviderRouteForClient(c, c.endpoint().ResolvedBaseURL())
+}
+
 func (c Client) Capabilities() model.Capabilities {
 	return c.ModelCapabilities
 }
 
 func (c Client) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontext.RenderedMedia {
-	return (protocol{client: c}).ProjectRenderedMedia(bundle)
+	media, _ := (protocol{client: c}).ProjectMedia(bundle)
+	return media
 }
 
 type protocol struct {

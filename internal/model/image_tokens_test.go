@@ -1,39 +1,27 @@
 package model
 
 import (
-	"bytes"
 	"image"
-	"image/color"
-	"image/png"
 	"testing"
 
-	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestProviderImageTokenEstimates(t *testing.T) {
-	media := modelcontext.ResolvedMedia{Data: pngImage(t, 1024, 1024)}
-	tests := []struct {
-		name string
-		got  int
-		want int
-	}{
-		{name: "anthropic patches", got: AnthropicImageTokenEstimate("claude-sonnet-4-6", media), want: 1_369},
-		{name: "openai original patches", got: OpenAIImageTokenEstimate("gpt-5.6-sol", media), want: 1_229},
-		{name: "openai bounded patches", got: OpenAIImageTokenEstimate("gpt-5-mini", media), want: 1_229},
-		{name: "openai nano multiplier", got: OpenAIImageTokenEstimate("gpt-5-nano", media), want: 1_536},
-		{name: "openai GPT-6 original patches", got: OpenAIImageTokenEstimate("gpt-6-astra", media), want: 1_229},
-		{name: "openai GPT-5.2 patches", got: OpenAIImageTokenEstimate("gpt-5.2", media), want: 1_229},
-		{name: "openai unmultiplied Codex patches", got: OpenAIImageTokenEstimate("gpt-5.3-codex", media), want: 1_024},
-		{name: "openai GPT-5 snapshot tiles", got: OpenAIImageTokenEstimate("gpt-5-2025-08-07", media), want: 630},
-		{name: "openai GPT-5.1 tiles", got: OpenAIImageTokenEstimate("gpt-5.1", media), want: 630},
-		{name: "openai expensive tiles", got: OpenAIImageTokenEstimate("gpt-4o-mini", media), want: 25_501},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			require.Equal(t, test.want, test.got, "estimate")
-		})
+	for slug, want := range map[string]int{
+		"claude-sonnet-4-6": 1369,
+		"gpt-5.6-sol":       1229,
+		"gpt-5-mini":        1229,
+		"gpt-5-nano":        1536,
+		"gpt-6-astra":       1229,
+		"gpt-5.2":           1229,
+		"gpt-5.3-codex":     1024,
+		"gpt-5-2025-08-07":  630,
+		"gpt-5.1":           630,
+		"gpt-4o-mini":       25_501,
+	} {
+		assert.Equal(t, want, imageTokenEstimateForDimensions(slug, 1024, 1024), "%s", slug)
 	}
 }
 
@@ -219,7 +207,7 @@ func TestOpenAIImageTokenEstimateMatchesDocumentedPatchExamples(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got := openAIImageTokenEstimateForDimensions(test.providerModelSlug, test.width, test.height)
+			got := imageTokenEstimateForDimensions(test.providerModelSlug, test.width, test.height)
 			require.Equal(t, test.want, got, "estimate")
 		})
 	}
@@ -242,39 +230,40 @@ func TestOpenAICompatibleClaudeUsesDownstreamImageTokenizer(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got := openAIImageTokenEstimateForDimensions(test.providerModelSlug, 3_840, 2_160)
+			got := imageTokenEstimateForDimensions(test.providerModelSlug, 3_840, 2_160)
 			require.Equal(t, test.want, got, "routed Claude estimate")
 		})
 	}
 }
 
 func TestAmbiguousOpenAICompatibleAliasUsesGenericImageFallback(t *testing.T) {
-	generic := openAIImageTokenEstimateForDimensions("private-deployment", 3_840, 2_160)
+	generic := imageTokenEstimateForDimensions("private-deployment", 3_840, 2_160)
 	for _, alias := range []string{"company-claude-4-router", "claude-4-router"} {
-		ambiguous := openAIImageTokenEstimateForDimensions(alias, 3_840, 2_160)
+		ambiguous := imageTokenEstimateForDimensions(alias, 3_840, 2_160)
 		assert.Equal(t, generic, ambiguous, "%s", alias)
 	}
 }
 
 func TestOpenAICompatibleFallbacksUseLargestImageEstimate(t *testing.T) {
-	media := modelcontext.ResolvedMedia{Data: pngImage(t, 3_840, 2_160)}
-	got := OpenAIImageTokenEstimateForModels([]string{"anthropic/claude-sonnet-4.6", "openai/gpt-5.6"}, media)
+	got := imageTokensForModels([]string{"anthropic/claude-sonnet-4.6", "openai/gpt-5.6"}, image.Pt(3840, 2160))
 	require.Equal(t, 9_792, got, "fallback estimate")
 }
 
 func TestUnknownOpenAIModelUsesWorstKnownAspectRatioFormula(t *testing.T) {
-	media := modelcontext.ResolvedMedia{Data: pngImage(t, 100, 10_000)}
-	worstKnown := OpenAIImageTokenEstimate("gpt-4o-mini", media)
-	require.GreaterOrEqual(t, OpenAIImageTokenEstimate("routed-model", media), worstKnown, "unknown routed estimate")
+	worstKnown := imageTokenEstimateForDimensions("gpt-4o-mini", 100, 10_000)
+	require.GreaterOrEqual(t, imageTokenEstimateForDimensions("routed-model", 100, 10_000), worstKnown)
 }
 
 func TestProviderImageTokenEstimateFallbacksAreConservative(t *testing.T) {
-	media := modelcontext.ResolvedMedia{Data: []byte("not an image")}
-	require.Equal(t, anthropicStandardMaxImageTokens, AnthropicImageTokenEstimate("claude-sonnet-4-6", media),
-		"standard anthropic fallback")
-	require.Equal(t, anthropicHighMaxImageTokens, AnthropicImageTokenEstimate("private-deployment", media),
-		"unknown anthropic fallback")
-	require.Equal(t, openAIUnknownImageTokens, OpenAIImageTokenEstimate("unknown", media), "openai fallback")
+	size := imageDimensions([]byte("not an image"))
+	for slug, want := range map[string]int{
+		"claude-sonnet-4-6":              anthropicStandardMaxImageTokens,
+		"us.anthropic.claude-sonnet-4-6": anthropicStandardMaxImageTokens,
+		"private-deployment":             anthropicHighMaxImageTokens,
+	} {
+		assert.Equal(t, want, anthropicImageTokenEstimateForDimensions(slug, size.X, size.Y), "%s", slug)
+	}
+	require.Equal(t, openAIUnknownImageTokens, imageTokenEstimateForDimensions("unknown", size.X, size.Y))
 }
 
 func TestIsClaudeFamilyModelSlugRecognizesProviderSpellings(t *testing.T) {
@@ -291,19 +280,4 @@ func TestIsClaudeFamilyModelSlugRecognizesProviderSpellings(t *testing.T) {
 	} {
 		assert.Equal(t, want, IsClaudeFamilyModelSlug(slug), "IsClaudeFamilyModelSlug(%q)", slug)
 	}
-}
-
-func TestBedrockClaudeUsesItsResolutionTier(t *testing.T) {
-	media := modelcontext.ResolvedMedia{Data: []byte("not an image")}
-	got := AnthropicImageTokenEstimate("us.anthropic.claude-sonnet-4-6", media)
-	require.Equal(t, anthropicStandardMaxImageTokens, got, "bedrock anthropic fallback")
-}
-
-func pngImage(t *testing.T, width, height int) []byte {
-	t.Helper()
-	imageValue := image.NewRGBA(image.Rect(0, 0, width, height))
-	imageValue.Set(0, 0, color.White)
-	var body bytes.Buffer
-	require.NoError(t, png.Encode(&body, imageValue), "encode png")
-	return body.Bytes()
 }

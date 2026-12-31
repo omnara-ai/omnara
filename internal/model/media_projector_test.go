@@ -66,7 +66,7 @@ func TestMediaProjectorOmitsHistoricalImagesForTextOnlyModels(t *testing.T) {
 	}
 	textOnly := model.Capabilities{InputModalities: []string{modelcontext.InputModalityText}}
 	clients := map[string]model.Client{
-		"anthropic messages": anthropicmessages.Client{ModelCapabilities: textOnly},
+		"anthropic messages": anthropicmessages.Client{ProviderModelSlug: "claude-sonnet-5", ModelCapabilities: textOnly},
 		"openai chat":        openaichatcompletions.Client{ModelCapabilities: textOnly},
 		"openai responses":   openairesponses.Client{ModelCapabilities: textOnly},
 	}

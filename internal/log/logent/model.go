@@ -46,6 +46,17 @@ func ModelContextMediaOmitted(ctx context.Context, count int, bytes int64, budge
 	log.Level(ctx, log.WarnLevel)
 }
 
+func ModelPreviewOmissions(ctx context.Context, unavailable, overBudget int) {
+	if unavailable+overBudget == 0 {
+		return
+	}
+	log.Attach(ctx, log.Fields{
+		"model_request.preview_unavailable_count": unavailable,
+		"model_request.media_over_budget_count":   overBudget,
+	})
+	log.Level(ctx, log.WarnLevel)
+}
+
 func ModelRequestMediaOmittedForBodyLimit(
 	ctx context.Context,
 	artifactCount, bodyBytes, bodyByteLimit int,

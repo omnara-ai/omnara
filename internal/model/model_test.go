@@ -176,6 +176,12 @@ func TestPrepareForSendEnforcesLiveModalities(t *testing.T) {
 	require.ErrorAs(t, err, &providerErr, "image modality error")
 	require.Equal(t, "unsupported_input_modality", providerErr.Code, "image modality error")
 
+	client.prepared.RenderedMedia = bundle.RenderedMedia
+	_, err = PrepareForSend(t.Context(), client, PrepareForSendInput{})
+	require.ErrorAs(t, err, &providerErr, "a rebuild added an image")
+	require.Equal(t, "unsupported_input_modality", providerErr.Code)
+	client.prepared.RenderedMedia = nil
+
 	client.capabilities.InputModalities = []string{"text", "image"}
 	bundle.RenderedMedia[0].Media.Kind = modelcontext.AttachmentKindDocument
 	prepareInput.Context = bundle

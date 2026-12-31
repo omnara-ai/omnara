@@ -25,10 +25,6 @@ import (
 )
 
 var sigV4ScopeComponentPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
-var bedrockRuntimeEndpointPattern = regexp.MustCompile(
-	`^(?:vpce-[a-z0-9-]+\.)?bedrock-runtime(-fips)?\.([^.]+)\.(?:vpce\.)?amazonaws\.com\.?$`,
-)
-var bedrockMantleEndpointPattern = regexp.MustCompile(`^bedrock-mantle\.([^.]+)\.api\.aws\.?$`)
 var bedrockGatewayPrefix = regexp.MustCompile(`^/gateway/[a-zA-Z0-9_-]+/`)
 
 func sameModelProviderConfigIntent(record ModelProviderConfigRecord, input CreateModelProviderConfigInput) bool {
@@ -370,11 +366,9 @@ func ModelProviderSigV4ServiceRegion(authOptions json.RawMessage) (string, strin
 }
 
 type BedrockEndpoint struct {
-	Service       string
+	modelprotocol.BedrockHost
 	GatewayPrefix string
-	region        string
 	path          string
-	fips          bool
 }
 
 func parseBedrockEndpoint(baseURL, endpointPath string) BedrockEndpoint {
@@ -382,19 +376,15 @@ func parseBedrockEndpoint(baseURL, endpointPath string) BedrockEndpoint {
 	if err != nil {
 		return BedrockEndpoint{}
 	}
-	host := strings.ToLower(parsed.Hostname())
-	path := strings.TrimRight(parsed.EscapedPath(), "/") + strings.TrimSpace(endpointPath)
-	if match := bedrockRuntimeEndpointPattern.FindStringSubmatch(host); match != nil {
-		endpoint := BedrockEndpoint{Service: "bedrock", region: match[2], path: path, fips: match[1] != ""}
-		if !endpoint.fips {
-			endpoint.GatewayPrefix = strings.TrimSuffix(bedrockGatewayPrefix.FindString(path), "/")
-		}
-		return endpoint
+	endpoint := BedrockEndpoint{BedrockHost: modelprotocol.ParseBedrockHost(parsed.Hostname())}
+	if endpoint.Service == "" {
+		return BedrockEndpoint{}
 	}
-	if match := bedrockMantleEndpointPattern.FindStringSubmatch(host); match != nil {
-		return BedrockEndpoint{Service: "bedrock-mantle", region: match[1], path: path}
+	endpoint.path = strings.TrimRight(parsed.EscapedPath(), "/") + strings.TrimSpace(endpointPath)
+	if endpoint.Service == "bedrock" && !endpoint.FIPS {
+		endpoint.GatewayPrefix = strings.TrimSuffix(bedrockGatewayPrefix.FindString(endpoint.path), "/")
 	}
-	return BedrockEndpoint{}
+	return endpoint
 }
 
 func (record ModelProviderConfigRecord) BedrockEndpoint() BedrockEndpoint {
@@ -416,14 +406,14 @@ func validateBedrockEndpoint(
 	authOptions json.RawMessage,
 ) error {
 	endpoint := parseBedrockEndpoint(baseURL, endpointPath)
-	service, region := endpoint.Service, endpoint.region
+	service, region := endpoint.Service, endpoint.Region
 	if service == "" {
 		return nil
 	}
 	if strings.ContainsAny(baseURL, "?#") {
 		return fmt.Errorf("base_url cannot include query or fragment: %w", storeerr.ErrInvalidModelProviderConfig)
 	}
-	if endpoint.fips && strings.HasPrefix(endpoint.path, "/gateway/") {
+	if endpoint.FIPS && strings.HasPrefix(endpoint.path, "/gateway/") {
 		return fmt.Errorf("cannot use Bedrock Gateway with a FIPS endpoint: %w", storeerr.ErrInvalidModelProviderConfig)
 	}
 	if authKind == ModelProviderAuthKindSigV4 {
