@@ -1151,15 +1151,6 @@ func (s *Store) DeleteMachinePoolInUnit(
 	); err != nil {
 		return nil, fmt.Errorf("delete project machine pool grants for machine pool: %w", err)
 	}
-	// When no machines need provider teardown the credential is released
-	// immediately; otherwise DeletePoolMachine releases it once the last
-	// machine finishes.
-	if err := qtx.ReleaseMachinePoolCredentialIfIdle(
-		ctx,
-		dbsqlc.ReleaseMachinePoolCredentialIfIdleParams{OrgID: orgID, MachinePoolID: id},
-	); err != nil {
-		return nil, fmt.Errorf("release machine pool credential: %w", err)
-	}
 	machines := make([]MachineRecord, 0, len(machineRows))
 	for _, machineRow := range machineRows {
 		machines = append(machines, machineRecordFromMarkMachinePoolMachinesDeletingSQLC(machineRow))

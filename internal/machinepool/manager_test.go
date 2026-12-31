@@ -358,7 +358,7 @@ func provisionWithRetryForTest(
 	provision func() (providers.ProvisionMachineResult, error),
 ) (providers.ProvisionMachineResult, error) {
 	return provisionMachineWithRetry(ctx, provisionRetryProvider{provision: provision}, uuid.UUID{}, uuid.UUID{},
-		executionstore.MachineProvisioningConfig{}, "", nil, true)
+		executionstore.MachineProvisioningConfig{}, "", nil, true, func(context.Context) bool { return true })
 }
 
 func stubProvisionRetryDelays(t *testing.T) {

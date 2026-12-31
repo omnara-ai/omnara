@@ -336,8 +336,9 @@ WHERE org_id = sqlc.arg(org_id) AND secret_id = sqlc.arg(secret_id);
 -- name: SecretIsReferenced :one
 -- @sqlc-vet-disable model-provider-configs-deleted-at integrations-deleted-at machine-pools-deleted-at
 -- Soft-deleted secrets no longer trip foreign keys, so referencing rows are
--- checked explicitly. Deleted configs, pools, and installs clear their
--- credential references; any row still holding one blocks deletion. Exporter
+-- checked explicitly. Deleted configs and installs clear their credential
+-- references; any row still holding one blocks deletion. A deleted pool blocks
+-- deletion only until its last machine finishes provider teardown. Exporter
 -- secret_headers are extras, like model provider overlay headers: they do not
 -- block deletion, and export omits a header whose secret is gone.
 SELECT EXISTS (
@@ -346,6 +347,10 @@ SELECT EXISTS (
   UNION ALL
   SELECT 1 FROM machine_pools pool
   WHERE pool.org_id = sqlc.arg(org_id) AND pool.provider_auth_secret_id = sqlc.arg(secret_id)::uuid
+    AND (pool.deleted_at IS NULL OR EXISTS (
+      SELECT 1 FROM machines machine
+      WHERE machine.org_id = pool.org_id AND machine.machine_pool_id = pool.id AND machine.deleted_at IS NULL
+    ))
   UNION ALL
   SELECT 1 FROM integrations install
   WHERE install.org_id = sqlc.arg(org_id) AND install.credential_secret_id = sqlc.arg(secret_id)::uuid

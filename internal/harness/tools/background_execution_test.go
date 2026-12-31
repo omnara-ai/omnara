@@ -1,7 +1,9 @@
 package tools
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -195,6 +197,31 @@ func TestBackgroundExecutionRunnerCancellationStopsWork(t *testing.T) {
 		require.Contains(t, body, "omnara_background_execution_submissions_total{result=\"accepted\"} 2\n")
 		require.Contains(t, body, "omnara_background_execution_submissions_total{result=\"shutdown\"} 3\n")
 	})
+}
+
+func TestBackgroundExecutionRunnerLogsFailuresDuringCancellation(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		failure    error
+		wantLogged bool
+	}{
+		{name: "canceled"},
+		{name: "canceled with failure", failure: errors.New("cleanup failed"), wantLogged: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			runner, err := NewBackgroundExecutionRunner(ctx, slog.New(slog.NewJSONHandler(&logs, nil)), 1, nil)
+			require.NoError(t, err)
+			require.True(t, runner.Submit("task", func(ctx context.Context) error {
+				cancel()
+				return errors.Join(ctx.Err(), test.failure)
+			}))
+			runner.Shutdown()
+			require.Equal(t, test.wantLogged, strings.Contains(logs.String(), "background execution failed"))
+		})
+	}
 }
 
 func collect(values <-chan string) []string {

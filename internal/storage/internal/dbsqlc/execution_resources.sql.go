@@ -1821,6 +1821,53 @@ func (q *Queries) ListClusterManagedMachinePoolsByName(ctx context.Context, arg 
 	return items, nil
 }
 
+const listDeletedPoolMachinesForRecheck = `-- name: ListDeletedPoolMachinesForRecheck :many
+SELECT machine.org_id, machine.id AS machine_id
+FROM machines machine
+JOIN machine_pools pool ON pool.org_id = machine.org_id
+  AND pool.id = machine.machine_pool_id
+WHERE machine.source_kind = 'pool'
+  AND machine.deleted_at IS NOT NULL
+  AND machine.provider_provision_attempted_at > statement_timestamp()
+    - $1::bigint * interval '1 second'
+  AND (pool.management_kind = 'cluster' OR EXISTS (
+    SELECT 1 FROM secrets credential
+    WHERE credential.org_id = pool.org_id
+      AND credential.id = pool.provider_auth_secret_id
+      AND credential.deleted_at IS NULL
+  ))
+ORDER BY machine.provider_provision_attempted_at DESC, machine.id
+`
+
+type ListDeletedPoolMachinesForRecheckParams struct {
+	RecheckAgeSeconds int64
+}
+
+type ListDeletedPoolMachinesForRecheckRow struct {
+	OrgID     uuid.UUID
+	MachineID uuid.UUID
+}
+
+func (q *Queries) ListDeletedPoolMachinesForRecheck(ctx context.Context, arg ListDeletedPoolMachinesForRecheckParams) ([]ListDeletedPoolMachinesForRecheckRow, error) {
+	rows, err := q.db.Query(ctx, listDeletedPoolMachinesForRecheck, arg.RecheckAgeSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListDeletedPoolMachinesForRecheckRow{}
+	for rows.Next() {
+		var i ListDeletedPoolMachinesForRecheckRow
+		if err := rows.Scan(&i.OrgID, &i.MachineID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listExpiredIdlePoolMachines = `-- name: ListExpiredIdlePoolMachines :many
 SELECT org_id, machine_id
 FROM expired_idle_pool_machine_candidates
@@ -3049,35 +3096,6 @@ func (q *Queries) RecordPoolMachineProvisioningResource(ctx context.Context, arg
 	var i RecordPoolMachineProvisioningResourceRow
 	err := row.Scan(&i.ProviderResourceID, &i.UpdatedAt)
 	return i, err
-}
-
-const releaseMachinePoolCredentialIfIdle = `-- name: ReleaseMachinePoolCredentialIfIdle :exec
-UPDATE machine_pools pool
-SET provider_auth_secret_id = NULL,
-    updated_at = statement_timestamp()
-WHERE pool.org_id = $1
-  AND pool.id = $2
-  AND pool.deleted_at IS NOT NULL
-  AND pool.provider_auth_secret_id IS NOT NULL
-  AND NOT EXISTS (
-    SELECT 1 FROM machines machine
-    WHERE machine.org_id = pool.org_id
-      AND machine.machine_pool_id = pool.id
-      AND machine.deleted_at IS NULL
-  )
-`
-
-type ReleaseMachinePoolCredentialIfIdleParams struct {
-	OrgID         uuid.UUID
-	MachinePoolID uuid.UUID
-}
-
-// A deleted pool keeps its provider credential until every pooled machine has
-// finished provider teardown; once idle the credential is released so the
-// secret can be deleted.
-func (q *Queries) ReleaseMachinePoolCredentialIfIdle(ctx context.Context, arg ReleaseMachinePoolCredentialIfIdleParams) error {
-	_, err := q.db.Exec(ctx, releaseMachinePoolCredentialIfIdle, arg.OrgID, arg.MachinePoolID)
-	return err
 }
 
 const updateMachinePool = `-- name: UpdateMachinePool :one

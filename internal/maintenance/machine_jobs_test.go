@@ -62,6 +62,17 @@ func TestProviderRuntimeFailuresLeaveRetryToScopeCooldown(t *testing.T) {
 	}
 }
 
+func TestLateResourceFailuresWaitForNextRun(t *testing.T) {
+	failure := errors.New("provider failed")
+	run := func(candidateCount int) maintenanceResult {
+		return deleteLatePoolResources(slog.New(slog.DiscardHandler),
+			func(context.Context, *slog.Logger) (int, error) { return candidateCount, failure },
+		)(t.Context())
+	}
+	require.Equal(t, maintenanceResult{worked: true, err: failure, retryScheduled: true}, run(1))
+	require.Equal(t, maintenanceResult{err: failure}, run(0), "a failed listing retries early")
+}
+
 func TestArchiveIdleAgentsReturnsMachineDeletionFailure(t *testing.T) {
 	archiveFailure, deleteFailure := errors.New("store failed"), errors.New("provider failed")
 	var output bytes.Buffer

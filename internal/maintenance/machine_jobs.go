@@ -148,6 +148,20 @@ func deleteIdlePoolMachines(
 	}
 }
 
+func deleteLatePoolResources(
+	log *slog.Logger,
+	reconcile func(context.Context, *slog.Logger) (int, error),
+) func(context.Context) maintenanceResult {
+	return func(ctx context.Context) maintenanceResult {
+		candidateCount, err := reconcile(ctx, log)
+		outcome := completedMaintenanceOutcome(ctx, err)
+		if outcome.err != nil {
+			log.Error("reconcile late machine resources", "candidate_count", candidateCount, "error", outcome.err)
+		}
+		return maintenanceResult{worked: candidateCount > 0, err: outcome.err, retryScheduled: candidateCount > 0}
+	}
+}
+
 func deleteDeniedPoolMachines(
 	log *slog.Logger,
 	machinePoolManager *machinepool.Manager,
