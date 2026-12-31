@@ -29,7 +29,9 @@ func loadExecution(
 	if !base.HeadExists {
 		return ExecutionSnapshot{}, fmt.Errorf("load execution head: %w", pgx.ErrNoRows)
 	}
-	return loadExecutionFacts(ctx, db, route, executionHead(base))
+	snapshot, err := loadExecutionFacts(ctx, db, route, executionHead(base))
+	snapshot.orgID = base.OrgID
+	return snapshot, err
 }
 
 func loadExecutionFacts(ctx context.Context,
@@ -37,9 +39,9 @@ func loadExecutionFacts(ctx context.Context,
 	route AgentRoute,
 	head ExecutionHead) (ExecutionSnapshot,
 	error) {
-	batch := factsBatch{DBTX: db}
-	facts := batch.queue(ctx, route, head)
-	if err := batch.read(ctx); err != nil {
+	batch := newPipeline(db)
+	facts := batch.queueFacts(ctx, route, head)
+	if err := batch.send(ctx); err != nil {
 		return ExecutionSnapshot{}, err
 	}
 	return executionSnapshot(route, head, *facts)

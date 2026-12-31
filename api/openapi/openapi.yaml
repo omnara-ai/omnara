@@ -2631,9 +2631,8 @@ paths:
       tags: [Skills]
       summary: Create skill
       description: >-
-        Uploads a skill archive. If a skill with the archive's name already
-        exists for the requested owner, the upload becomes the skill's next
-        revision. The owner is immutable after creation.
+        Creates a skill or adds a revision if the owner already has a skill
+        with the `name` from `SKILL.md`. The owner cannot change.
       security:
         - bearerAuth: []
         - browserSessionCookie: []
@@ -2737,10 +2736,10 @@ paths:
       tags: [Skills]
       summary: Get skill through ownership authority
       description: >-
-        Returns one skill with its latest SKILL.md text and file listing.
+        Returns the latest `skill_md` and either `files` or `archive_error`.
       responses:
         '200':
-          description: Visible skill metadata, instructions, and archive file listing.
+          description: Current skill revision.
           content:
             application/json:
               schema:
@@ -2766,10 +2765,9 @@ paths:
       tags: [Skills]
       summary: Update skill by uploading a new revision
       description: >-
-        Creates the skill's next revision from either a replacement archive or
-        replacement SKILL.md content (which keeps every other file from the
-        current revision). The SKILL.md frontmatter `name` must match the
-        skill's existing name.
+        Provide exactly one of `archive` or `skill_md`. The `name` in `SKILL.md`
+        must match the skill name. The `createSkill` upload rules apply.
+        If `getSkill` returns `archive_error`, `skill_md` updates return 409.
       security:
         - bearerAuth: []
         - browserSessionCookie: []
@@ -9490,6 +9488,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '410':
           $ref: '#/components/responses/Gone'
         '503':
@@ -11780,11 +11780,12 @@ components:
       description: >-
         Wire protocol the model endpoint speaks.
       type: string
-      enum: [openai-responses, openai-chat-completions, anthropic-messages]
+      enum: [openai-responses, openai-chat-completions, anthropic-messages, gemini-interactions]
       x-enum-varnames:
         - ModelAPIFormatOpenaiResponses
         - ModelAPIFormatOpenaiChatCompletions
         - ModelAPIFormatAnthropicMessages
+        - ModelAPIFormatGeminiInteractions
     ModelProviderAuthKind:
       description: >-
         How the credential is sent: as a bearer token, in the header named by
@@ -11849,11 +11850,11 @@ components:
           $ref: '#/components/schemas/ResourceName'
         preset:
           description: >-
-            Built-in provider settings: openai, openrouter, anthropic, openlake, or trustedrouter. A preset fills in
+            Built-in provider settings: openai, openrouter, anthropic, gemini, openlake, or trustedrouter. A preset fills in
             api_format, api_variant, base_url, endpoint_path, auth_kind, and auth_options, so omit those when using
             one.
           type: string
-          enum: [openai, openrouter, anthropic, openlake, trustedrouter]
+          enum: [openai, openrouter, anthropic, gemini, openlake, trustedrouter]
         api_format:
           $ref: '#/components/schemas/ModelAPIFormat'
         api_variant:
@@ -12451,7 +12452,7 @@ components:
           description: Reasoning effort this project uses by default, such as low or high. Omit to inherit the configured model's.
         supported_reasoning_efforts:
           type: array
-          description: Reasoning efforts this project may use, limited to the configured model's. If this excludes the inherited default_reasoning_effort, set default_reasoning_effort too.
+          description: Reasoning efforts this project may use, limited to the configured model's. Requires a default_reasoning_effort from this list, set here or inherited from the configured model.
           items:
             type: string
         input_modalities:
@@ -12502,7 +12503,7 @@ components:
           description: Reasoning effort this project uses by default. Null inherits the configured model's.
         supported_reasoning_efforts:
           type: array
-          description: Reasoning efforts this project may use, limited to the configured model's. If this excludes the inherited default_reasoning_effort, set default_reasoning_effort too.
+          description: Reasoning efforts this project may use, limited to the configured model's. Requires a default_reasoning_effort from this list, set here or inherited from the configured model.
           items:
             type: string
         input_modalities:
@@ -12829,12 +12830,16 @@ components:
           type: string
         skill_md:
           type: string
+        archive_error:
+          type: string
+          description: >-
+            Returned only by `getSkill` when the owner must replace the archive.
+            `skill_md` remains available, but `files` is omitted.
         files:
           type: array
           description: >-
-            Files in the skill archive, including SKILL.md, with paths relative
-            to the skill's top-level directory. Returned when fetching a single
-            skill; omitted from list responses.
+            Archive files, including `SKILL.md`, with paths relative to the top-level directory.
+            Returned by `getSkill` for valid archives and by `updateSkill`.
           items:
             $ref: '#/components/schemas/SkillFile'
         created_at:
@@ -13141,6 +13146,9 @@ components:
         flow_id:
           $ref: '#/components/schemas/MCPOAuthFlowID'
         authorization_url:
+          description: >-
+            Anyone who approves this link grants the specified secret owner access to their provider account.
+            No Omnara sign-in is required to approve.
           type: string
           format: uri
         expires_at:
@@ -14753,13 +14761,12 @@ components:
     CronMessageTemplate:
       type: string
       description: >-
-        Go text/template rendered on each firing to produce the message sent to the target. The
-        template receives a `trigger` value with `name`, `fired_at`, `last_fired_at`, and `local_date` fields.
+        Message sent to the target on each firing. The placeholders `{{.trigger.name}}`, `{{.trigger.fired_at}}`,
+        `{{.trigger.last_fired_at}}`, and `{{.trigger.local_date}}` are filled in; other expressions are rejected.
         Timestamps remain UTC; local_date is the scheduled occurrence's ISO date in the schedule timezone.
         Required for agent and profile targets; omitted for integration targets, which use their own settings.
-        Rendering is capped at 64 KiB of output and one second of wall-clock time, and `printf`
-        width and precision specifiers are capped at 1024; a firing whose template fails to
-        render is recorded in `failure_report` without sending a message.
+        Rendering is capped at 64 KiB of output; a firing whose template fails to render is recorded in
+        `failure_report` without sending a message.
       maxLength: 65536
     CronTriggerDeliveryMode:
       type: string
@@ -16089,9 +16096,11 @@ components:
         provider_metadata:
           type: object
           description: >-
-            Facts the provider reported about this call, keyed by provider
-            (for example `openrouter.provider` names the upstream that served
-            an OpenRouter request). Present only when the provider reported
+            Facts the provider reported about this call. Facts shared across
+            providers, such as `service_tier`, are top-level fields.
+            Provider-specific facts are nested under the provider's name (for
+            example `openrouter.provider` names the upstream that served an
+            OpenRouter request). Present only when the provider reported
             something.
           x-go-type: json.RawMessage
           x-go-type-skip-optional-pointer: true
@@ -17011,8 +17020,8 @@ components:
           format: uri
           minLength: 1
           description: >-
-            OAuth token endpoint used to refresh the access token. Must be HTTPS, except for loopback hosts in
-            local development.
+            Absolute HTTPS URL for token refresh, without user information or
+            a fragment. HTTP is supported only for loopback hosts in local development.
         client_id:
           description: OAuth client ID.
           type: string
@@ -17053,7 +17062,8 @@ components:
           type: string
           minLength: 1
         mcp_url:
-          description: URL of the MCP server the tokens were issued for.
+          description: >-
+            URL of the MCP server the tokens were issued for. When set, the access token is only sent to this exact URL.
           type: string
           minLength: 1
         scopes:
@@ -17603,7 +17613,7 @@ components:
               properties:
                 provider:
                   type: string
-                  enum: [agent37, arker, docker, freestyle, modal, tenki, unikraft]
+                  enum: [agent37, arker, docker, freestyle, kubernetes, modal, tenki, unikraft]
                 default_machine_cpu:
                   type: integer
                   format: int32

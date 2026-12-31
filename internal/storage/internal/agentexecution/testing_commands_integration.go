@@ -13,7 +13,7 @@ func (h *Handle) AdmitInputs(ctx context.Context) (InputAdmission, error) {
 		if snapshot.Selection.Work != WorkInput {
 			return InputAdmission{}, nil
 		}
-		return h.admitInputs(ctx, m, snapshot.Selection.Admission)
+		return h.admitInputs(ctx, m, snapshot.Selection.Admission, nil)
 	})
 }
 

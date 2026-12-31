@@ -98,7 +98,7 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		releaseSHA, err := requiredEnvironment("RELEASE_SHA")
+		releaseSHA, err := requiredEnvironment("GITHUB_SHA")
 		if err != nil {
 			return err
 		}
@@ -123,24 +123,9 @@ func resolve() error {
 		return err
 	}
 
-	if err := runExternal(
-		"git",
-		"fetch",
-		"--no-tags",
-		"origin",
-		"+refs/heads/main:refs/remotes/origin/main",
-	); err != nil {
-		return err
-	}
-	releaseSHA, err := releasetool.ResolveSourceCommit(context.Background(), ".", "origin/main")
-	if err != nil {
-		return err
-	}
-
 	return releasetool.AppendGitHubOutputs(
 		os.Getenv("GITHUB_OUTPUT"),
 		releasetool.Output{Name: "version", Value: version},
-		releasetool.Output{Name: "release_sha", Value: releaseSHA},
 	)
 }
 
@@ -301,7 +286,7 @@ func promote(
 		return errors.New("GITHUB_REF_NAME does not match OMNARAD_VERSION")
 	}
 	if err := releasetool.ValidateCommit(releaseSHA); err != nil {
-		return fmt.Errorf("RELEASE_SHA: %w", err)
+		return fmt.Errorf("GITHUB_SHA: %w", err)
 	}
 	if err := verify(directory, version, releaseDownloads); err != nil {
 		return err

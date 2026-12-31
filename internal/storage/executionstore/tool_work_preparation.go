@@ -24,13 +24,7 @@ func prepareToolWorkTx(
 	if err != nil {
 		return nil, err
 	}
-	output, err := q.GetModelOutputByModelContext(ctx, dbsqlc.GetModelOutputByModelContextParams{
-		ProjectID: projectID, AgentID: agentID, ModelCallContextID: work.ModelCallContextID,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("load tool work output: %w", err)
-	}
-	if model.State != ModelCallContextSucceeded || output.ID != work.ModelOutputID {
+	if model.State != ModelCallContextSucceeded {
 		return nil, storeerr.ErrStateTransitionConflict
 	}
 	config, err := q.GetAgentConfig(ctx, dbsqlc.GetAgentConfigParams{ProjectID: projectID, ID: model.AgentConfigID})

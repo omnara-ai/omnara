@@ -282,10 +282,9 @@ function CronTriggerFormDialog({
                       }}
                     />
                     <FieldDescription>
-                      Sent on each firing. Go template syntax with {'{{.trigger.name}}'},{' '}
+                      Sent on each firing. You can use {'{{.trigger.name}}'},{' '}
                       {'{{.trigger.fired_at}}'}, {'{{.trigger.last_fired_at}}'}, and{' '}
-                      {'{{.trigger.local_date}}'} available. The local date uses the schedule’s
-                      timezone.
+                      {'{{.trigger.local_date}}'}. The local date uses the schedule’s timezone.
                     </FieldDescription>
                   </Field>
                 )}

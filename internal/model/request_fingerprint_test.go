@@ -49,3 +49,21 @@ func TestRequestInputFingerprintRejectsLegacyMeasurementWithoutIdentity(t *testi
 	require.NotEmpty(t, current)
 	require.NotEqual(t, hex.EncodeToString(legacy[:]), current)
 }
+
+func TestRequestInputFingerprintIgnoresNestedOutputLimit(t *testing.T) {
+	fingerprint := func(body string) string {
+		t.Helper()
+		got, err := RequestInputFingerprint(json.RawMessage(body), "https://example.org/v1/interactions")
+		require.NoError(t, err)
+		return got
+	}
+	bare := fingerprint(`{"input":"hello"}`)
+	require.Equal(t, bare, fingerprint(`{"generation_config":{"max_output_tokens":5},"input":"hello"}`))
+
+	high := fingerprint(`{"generation_config":{"thinking_level":"high"},"input":"hello"}`)
+	require.NotEqual(t, bare, high)
+	require.Equal(t, high,
+		fingerprint(`{"input":"hello","generation_config":{"thinking_level":"high","max_output_tokens":5}}`))
+	require.NotEqual(t, high,
+		fingerprint(`{"input":"hello","generation_config":{"thinking_level":"low","max_output_tokens":5}}`))
+}

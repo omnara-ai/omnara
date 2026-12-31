@@ -18,27 +18,27 @@ import (
 func parseResponsesBody(
 	t *testing.T,
 	fields string,
-) (modelenvelope.OpenAIMetadata, modelenvelope.ProviderReportedCostUSD) {
+) (modelenvelope.ProviderMetadata, modelenvelope.ProviderReportedCostUSD) {
 	t.Helper()
 	resp, err := (protocol{}).ParseResponse(t.Context(), route.Response{StatusCode: http.StatusOK, Body: []byte(
 		`{"id":"resp_1","model":"gpt-test","status":"completed",` +
 			`"output":[{"id":"msg_1","type":"message","content":[{"type":"output_text","text":"ok"}]}],` + fields + `}`,
 	)})
 	require.NoError(t, err)
-	return resp.ProviderMetadata.OpenAI, resp.ProviderReportedCostUSD
+	return resp.ProviderMetadata, resp.ProviderReportedCostUSD
 }
 
 func TestResponsesRecordRateClassAndXAICost(t *testing.T) {
 	tests := []struct {
 		name     string
 		fields   string
-		metadata modelenvelope.OpenAIMetadata
+		metadata modelenvelope.ProviderMetadata
 		cost     modelenvelope.ProviderReportedCostUSD
 	}{
 		{
 			name:     "tier is recorded as reported",
 			fields:   `"service_tier":"flex","usage":{"input_tokens":10,"output_tokens":2}`,
-			metadata: modelenvelope.OpenAIMetadata{ServiceTier: "flex"},
+			metadata: modelenvelope.ProviderMetadata{ServiceTier: "flex"},
 		},
 		{
 			name:   "xAI ticks",

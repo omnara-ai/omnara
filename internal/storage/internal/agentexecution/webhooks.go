@@ -3,11 +3,12 @@ package agentexecution
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/notifications"
-	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
+	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution/internal/executiondb"
 )
 
 type webhookDelivery struct {
@@ -19,7 +20,7 @@ type webhookDelivery struct {
 	InteractionUpdate *notifications.AgentInteractionUpdate `json:"interaction_update,omitempty"`
 }
 
-func (u *Unit) enqueueWebhooks(ctx context.Context) error {
+func (u *Unit) queueWebhooks(ctx context.Context, writes *pipeline) error {
 	pending := u.notifications
 	if pending == nil || (len(pending.AgentEvents()) == 0 && len(pending.ToolCallUpdates()) == 0) {
 		return nil
@@ -44,10 +45,19 @@ func (u *Unit) enqueueWebhooks(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("encode webhook deliveries: %w", err)
 	}
-	if err := dbsqlc.New(u.DB()).EnqueueMatchingEventWebhooks(ctx, dbsqlc.EnqueueMatchingEventWebhooksParams{
-		Deliveries: data,
-	}); err != nil {
-		return fmt.Errorf("enqueue event webhook delivery: %w", err)
-	}
+	results := executiondb.New().EnqueueMatchingEventWebhooks(ctx, writes,
+		[]executiondb.EnqueueMatchingEventWebhooksParams{{Deliveries: data}})
+	writes.readers = append(writes.readers, func() error {
+		var inserted int64
+		var err error
+		results.QueryRow(func(_ int, count int64, rowErr error) { inserted, err = count, rowErr })
+		if err = errors.Join(err, results.Close()); err != nil {
+			return fmt.Errorf("enqueue event webhook delivery: %w", err)
+		}
+		if inserted > 0 {
+			pending.AddEventWebhookDeliveries()
+		}
+		return nil
+	})
 	return nil
 }

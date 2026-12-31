@@ -116,7 +116,10 @@ func (s *Store) createConfiguredModelTx(
 			storeerr.ErrStateTransitionConflict,
 		)
 	}
-	if _, err := ValidateAPIVariantOptions(input.APIVariantOptions); err != nil {
+	if _, err := ValidateAPIVariantOptions(
+		modelprotocol.APIFormat(providerConfigRow.ApiFormat),
+		input.APIVariantOptions,
+	); err != nil {
 		return ConfiguredModelRecord{}, err
 	}
 	if err := validateTenantModelOnClusterProvider(
@@ -327,7 +330,10 @@ func updateConfiguredModelTx(
 	if err != nil {
 		return ConfiguredModelRecord{}, err
 	}
-	if _, err := ValidateAPIVariantOptions(input.APIVariantOptions); err != nil {
+	if _, err := ValidateAPIVariantOptions(
+		modelprotocol.APIFormat(providerConfig.ApiFormat),
+		input.APIVariantOptions,
+	); err != nil {
 		return ConfiguredModelRecord{}, err
 	}
 	if err := validateTenantModelOnClusterProvider(

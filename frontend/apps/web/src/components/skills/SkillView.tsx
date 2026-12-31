@@ -10,6 +10,7 @@ import { UploadSkillVersionDialog } from '@/components/skills/UploadSkillVersion
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader } from '@/components/ui/empty'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Textarea } from '@/components/ui/textarea'
 import { useUnsavedChangesWarning } from '@/hooks/use-unsaved-changes-warning'
 import { checkSkillMd } from '@/lib/skill-bundles'
 import { errorMessage } from '@/lib/submit-status'
@@ -140,14 +141,16 @@ function SkillPage({
                 </Button>
               )}
               <UploadVersionButton orgId={orgId} skill={skill} />
-              <Button
-                size="sm"
-                disabled={!draft.dirty || !draft.check.ok}
-                loading={draft.saving}
-                onClick={draft.save}
-              >
-                Save
-              </Button>
+              {!skill.archive_error && (
+                <Button
+                  size="sm"
+                  disabled={!draft.dirty || !draft.check.ok}
+                  loading={draft.saving}
+                  onClick={draft.save}
+                >
+                  Save
+                </Button>
+              )}
             </>
           )}
           <SkillRowActions
@@ -159,20 +162,36 @@ function SkillPage({
           />
         </div>
       </header>
-      {draft.error && (
-        <p role="alert" className="text-destructive text-sm whitespace-pre-wrap">
-          {draft.error}
-        </p>
+      {skill.archive_error ? (
+        <>
+          <p role="alert" className="text-destructive text-sm">
+            {skill.archive_error}
+          </p>
+          <Textarea
+            aria-label="SKILL.md"
+            className="type-code max-h-[60vh]"
+            readOnly
+            value={skill.skill_md ?? ''}
+          />
+        </>
+      ) : (
+        <>
+          {draft.error && (
+            <p role="alert" className="text-destructive text-sm whitespace-pre-wrap">
+              {draft.error}
+            </p>
+          )}
+          <LazySkillMdEditor
+            id={skill.revision_id}
+            className={editorClass}
+            value={draft.value}
+            readOnly={!canManage || draft.saving}
+            problem={draft.check.ok ? undefined : draft.check.problem}
+            onChange={draft.change}
+          />
+          <SkillFileList files={skill.files ?? []} />
+        </>
       )}
-      <LazySkillMdEditor
-        id={skill.revision_id}
-        className={editorClass}
-        value={draft.value}
-        readOnly={!canManage || draft.saving}
-        problem={draft.check.ok ? undefined : draft.check.problem}
-        onChange={draft.change}
-      />
-      <SkillFileList files={skill.files ?? []} />
     </div>
   )
 }

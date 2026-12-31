@@ -30,25 +30,32 @@ func TestAnthropicResponseRecordsRateClass(t *testing.T) {
 	tests := []struct {
 		name  string
 		usage string
-		want  modelenvelope.AnthropicMetadata
+		want  modelenvelope.ProviderMetadata
 	}{
 		{
 			name:  "rate class is recorded as reported",
 			usage: `{"input_tokens":5,"output_tokens":2,"service_tier":"priority","inference_geo":"us","speed":"fast"}`,
-			want:  modelenvelope.AnthropicMetadata{Speed: "fast", InferenceGeo: "us", ServiceTier: "priority"},
+			want: modelenvelope.ProviderMetadata{
+				ServiceTier: "priority",
+				Anthropic:   modelenvelope.AnthropicMetadata{Speed: "fast", InferenceGeo: "us"},
+			},
 		},
 		{name: "absent fields stay empty", usage: `{"input_tokens":5,"output_tokens":2}`},
 		{
 			name: "cache split with writes",
 			usage: `{"input_tokens":5,"output_tokens":2,"cache_creation_input_tokens":30,` +
 				`"cache_creation":{"ephemeral_5m_input_tokens":20,"ephemeral_1h_input_tokens":10}}`,
-			want: modelenvelope.AnthropicMetadata{CacheWrite1hInputTokens: oneHour(10)},
+			want: modelenvelope.ProviderMetadata{
+				Anthropic: modelenvelope.AnthropicMetadata{CacheWrite1hInputTokens: oneHour(10)},
+			},
 		},
 		{
 			name: "explicit zero 1-hour writes",
 			usage: `{"input_tokens":5,"output_tokens":2,"cache_creation_input_tokens":30,` +
 				`"cache_creation":{"ephemeral_5m_input_tokens":30,"ephemeral_1h_input_tokens":0}}`,
-			want: modelenvelope.AnthropicMetadata{CacheWrite1hInputTokens: oneHour(0)},
+			want: modelenvelope.ProviderMetadata{
+				Anthropic: modelenvelope.AnthropicMetadata{CacheWrite1hInputTokens: oneHour(0)},
+			},
 		},
 		{name: "missing split", usage: `{"input_tokens":5,"output_tokens":2,"cache_creation_input_tokens":30}`},
 		{name: "empty split", usage: `{"cache_creation_input_tokens":30,"cache_creation":{}}`},
@@ -60,7 +67,7 @@ func TestAnthropicResponseRecordsRateClass(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			require.Equal(t, test.want, parseAnthropicUsage(t, test.usage).ProviderMetadata.Anthropic)
+			require.Equal(t, test.want, parseAnthropicUsage(t, test.usage).ProviderMetadata)
 		})
 	}
 }
@@ -80,9 +87,12 @@ func TestAnthropicStreamKeepsRateClassFromMessageStart(t *testing.T) {
 	)
 	resp, err := consumeAnthropicStream(t, stream, &recordingSink{})
 	require.NoError(t, err)
-	require.Equal(t, modelenvelope.AnthropicMetadata{
-		Speed: "fast", InferenceGeo: "us", ServiceTier: "priority", CacheWrite1hInputTokens: oneHour(8582),
-	}, resp.ProviderMetadata.Anthropic)
+	require.Equal(t, modelenvelope.ProviderMetadata{
+		ServiceTier: "priority",
+		Anthropic: modelenvelope.AnthropicMetadata{
+			Speed: "fast", InferenceGeo: "us", CacheWrite1hInputTokens: oneHour(8582),
+		},
+	}, resp.ProviderMetadata)
 	require.Equal(t, modelenvelope.Reported(0), resp.Usage.UncachedInputTokens)
 	require.Equal(t, modelenvelope.Reported(15), resp.Usage.CacheReadTokens)
 	require.Equal(t, modelenvelope.Reported(8582), resp.Usage.CacheWriteTokens)

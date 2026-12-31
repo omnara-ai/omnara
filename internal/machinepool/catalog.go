@@ -14,6 +14,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/machinepool/providers/docker"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers/e2b"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers/freestyle"
+	"github.com/omnara-ai/omnara/internal/machinepool/providers/kubernetes"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers/modal"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers/novita"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers/superserve"
@@ -40,6 +41,7 @@ func DefaultCatalog() Catalog {
 			providers.Docker:     docker.Definition{},
 			providers.E2B:        e2b.Definition{},
 			providers.Freestyle:  freestyle.Definition{},
+			providers.Kubernetes: kubernetes.Definition{},
 			providers.Modal:      modal.Definition{},
 			providers.Novita:     novita.Definition{},
 			providers.Superserve: superserve.Definition{},

@@ -13,42 +13,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const createExecutionCheckpoint = `-- name: CreateExecutionCheckpoint :one
-INSERT INTO context_checkpoints(agent_id,summarized_through_event_sequence,producer_model_call_context_id,summary,
- opening_input_ids,opening_event_sequence,created_at)
-VALUES($1,$2,$3,$4,
- $5::uuid[],$6,statement_timestamp())
-RETURNING id,created_at
-`
-
-type CreateExecutionCheckpointParams struct {
-	AgentID         uuid.UUID
-	SourceEnd       int64
-	ContextID       uuid.UUID
-	Summary         string
-	OpeningIds      []uuid.UUID
-	OpeningSequence *int64
-}
-
-type CreateExecutionCheckpointRow struct {
-	ID        uuid.UUID
-	CreatedAt time.Time
-}
-
-func (q *Queries) CreateExecutionCheckpoint(ctx context.Context, db DBTX, arg CreateExecutionCheckpointParams) (CreateExecutionCheckpointRow, error) {
-	row := db.QueryRow(ctx, createExecutionCheckpoint,
-		arg.AgentID,
-		arg.SourceEnd,
-		arg.ContextID,
-		arg.Summary,
-		arg.OpeningIds,
-		arg.OpeningSequence,
-	)
-	var i CreateExecutionCheckpointRow
-	err := row.Scan(&i.ID, &i.CreatedAt)
-	return i, err
-}
-
 const createExecutionOutput = `-- name: CreateExecutionOutput :one
 INSERT INTO model_outputs(agent_id,model_call_context_id,served_provider_model_slug,stop_reason,provider_replay,created_at)
 VALUES($1,$2,$3,$4,$5::jsonb,statement_timestamp())
@@ -79,40 +43,6 @@ func (q *Queries) CreateExecutionOutput(ctx context.Context, db DBTX, arg Create
 	var i CreateExecutionOutputRow
 	err := row.Scan(&i.ID, &i.CreatedAt)
 	return i, err
-}
-
-const createExecutionToolProposal = `-- name: CreateExecutionToolProposal :exec
-INSERT INTO tool_calls(id,project_id,agent_id,model_output_id,provider_call_id,name,input,type,timeout_seconds,state,created_at)
-SELECT $1,$2,$3,o.id,$4,$5,$6::jsonb,
- $7,$8::integer,'awaiting_authorization',o.created_at FROM model_outputs o
- WHERE o.agent_id=$3 AND o.id=$9
-`
-
-type CreateExecutionToolProposalParams struct {
-	ID             uuid.UUID
-	ProjectID      uuid.UUID
-	AgentID        uuid.UUID
-	ProviderCallID string
-	Name           string
-	Input          json.RawMessage
-	Type           string
-	TimeoutSeconds *int32
-	OutputID       uuid.UUID
-}
-
-func (q *Queries) CreateExecutionToolProposal(ctx context.Context, db DBTX, arg CreateExecutionToolProposalParams) error {
-	_, err := db.Exec(ctx, createExecutionToolProposal,
-		arg.ID,
-		arg.ProjectID,
-		arg.AgentID,
-		arg.ProviderCallID,
-		arg.Name,
-		arg.Input,
-		arg.Type,
-		arg.TimeoutSeconds,
-		arg.OutputID,
-	)
-	return err
 }
 
 const findExecutionCheckpoint = `-- name: FindExecutionCheckpoint :one
@@ -233,32 +163,4 @@ func (q *Queries) ReadExecutionProposals(ctx context.Context, db DBTX, arg ReadE
 		return nil, err
 	}
 	return items, nil
-}
-
-const validateExecutionCheckpoint = `-- name: ValidateExecutionCheckpoint :one
-SELECT (SELECT count(*) FROM agent_events e WHERE e.agent_id=$1
- AND e.sequence BETWEEN $2 AND $3)::bigint AS events,
- EXISTS(SELECT 1 FROM agent_events e JOIN tool_calls c ON c.agent_id=e.agent_id AND c.model_output_id=e.model_output_id
- LEFT JOIN tool_call_results r ON r.agent_id=c.agent_id AND r.tool_call_id=c.id
- LEFT JOIN agent_events re ON re.agent_id=r.agent_id AND re.tool_call_result_id=r.id
- WHERE e.agent_id=$1 AND e.sequence BETWEEN $2 AND $3
- AND (re.id IS NULL OR re.sequence>$3)) AS open_authorities
-`
-
-type ValidateExecutionCheckpointParams struct {
-	AgentID       uuid.UUID
-	StartSequence int64
-	EndSequence   int64
-}
-
-type ValidateExecutionCheckpointRow struct {
-	Events          int64
-	OpenAuthorities bool
-}
-
-func (q *Queries) ValidateExecutionCheckpoint(ctx context.Context, db DBTX, arg ValidateExecutionCheckpointParams) (ValidateExecutionCheckpointRow, error) {
-	row := db.QueryRow(ctx, validateExecutionCheckpoint, arg.AgentID, arg.StartSequence, arg.EndSequence)
-	var i ValidateExecutionCheckpointRow
-	err := row.Scan(&i.Events, &i.OpenAuthorities)
-	return i, err
 }

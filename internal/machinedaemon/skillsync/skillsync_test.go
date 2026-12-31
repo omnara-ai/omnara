@@ -22,24 +22,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func buildSkillArchive(t *testing.T, body string) ([]byte, string) {
+func buildSkillArchive(t *testing.T, body string, extraPaths ...string) ([]byte, string) {
 	t.Helper()
-	skillMd := "---\nname: canary\ndescription: test skill\n---\n" + body
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
-	files := []struct {
-		name    string
-		content string
-	}{{"canary/SKILL.md", skillMd}, {"canary/payload.txt", body}}
-	for _, f := range files {
+	write := func(name, content string) {
+		t.Helper()
 		require.NoError(t, tw.WriteHeader(&tar.Header{
-			Name: f.name,
+			Name: name,
 			Mode: 0o644,
-			Size: int64(len(f.content)),
+			Size: int64(len(content)),
 		}), "write tar header")
-		_, err := tw.Write([]byte(f.content))
+		_, err := tw.Write([]byte(content))
 		require.NoError(t, err, "write tar body")
+	}
+	write("canary/SKILL.md", "---\nname: canary\ndescription: test skill\n---\n"+body)
+	write("canary/payload.txt", body)
+	for _, name := range extraPaths {
+		write(name, body)
 	}
 	require.NoError(t, tw.Close(), "close tar")
 	require.NoError(t, gz.Close(), "close gzip")
@@ -151,17 +152,28 @@ func TestManagerIsNotIdleUntilInstallReportIsSent(t *testing.T) {
 	require.True(t, m.Idle(), "manager did not become idle after sending the install report")
 }
 
-func TestDownloadStatusErrorIncludesResponseBody(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, "invalid token", http.StatusForbidden)
-	}))
-	defer server.Close()
-	store, err := localstore.Machine(t.TempDir(), "inst-1", "mach-1")
-	require.NoError(t, err, "create machine store")
-	m := NewManager(store, nil, server.Client().Transport, server.URL, testMachineToken, nil)
-	_, err = m.download(context.Background(), daemonprotocol.SkillOffer{SkillID: "skl_test", RevisionID: "skr_test"})
-	require.Error(t, err, "download error")
-	require.Contains(t, err.Error(), "invalid token", "download error")
+func TestInstallReportsDownloadErrors(t *testing.T) {
+	install := func(status int) daemonprotocol.SkillReport {
+		t.Helper()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "invalid token", status)
+		}))
+		defer server.Close()
+		store, err := localstore.Machine(t.TempDir(), "inst-1", "mach-1")
+		require.NoError(t, err)
+		manager := NewManager(store, nil, server.Client().Transport, server.URL, testMachineToken, nil)
+		return manager.install(t.Context(), daemonprotocol.SkillOffer{
+			RequestID: "r1", SkillID: "skl_test", RevisionID: "skr_test", Digest: "sha256:test",
+		})
+	}
+
+	forbidden := install(http.StatusForbidden)
+	require.Equal(t, "download_failed", forbidden.ErrorCode)
+	require.Contains(t, forbidden.Error, "invalid token")
+	conflict := install(http.StatusConflict)
+	require.Equal(t, daemonprotocol.SkillStateFailed, conflict.State)
+	require.Equal(t, daemonprotocol.SkillErrorInvalidArchive, conflict.ErrorCode)
+	require.NotContains(t, conflict.Error, "invalid token")
 }
 
 func TestDownloadUsesOfferCapabilityAndDaemonToken(t *testing.T) {
@@ -344,6 +356,18 @@ func TestInstallRevisionChangeRedownloadsEvenWhenDigestMatches(t *testing.T) {
 		require.Equal(t, daemonprotocol.SkillStateReady, report.State, "install %s failed: %+v", revisionID, report)
 	}
 	require.Equal(t, int64(2), downloads.Load(), "downloads")
+}
+
+func TestInstallPathCollisionRequiresReplacement(t *testing.T) {
+	for _, entry := range []string{"./canary/payload.txt", "canary/payload.txt/sub/run"} {
+		archive, digest := buildSkillArchive(t, "v1", entry)
+		m, dir := newTestManager(t, archive, &atomic.Int64{})
+		report := m.install(t.Context(), daemonprotocol.SkillOffer{
+			SkillID: "skl_test", RevisionID: "skr_test", Digest: digest,
+		})
+		require.Equal(t, daemonprotocol.SkillErrorPathConflict, report.ErrorCode, entry)
+		require.NoDirExists(t, dir)
+	}
 }
 
 func TestInstallDigestMismatchFailsAndLeavesNoMarker(t *testing.T) {

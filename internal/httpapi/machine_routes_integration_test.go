@@ -1743,7 +1743,7 @@ func createHTTPProcessToolCallBatch(
 	}
 	_, calls, err := store.Execution().RecordToolCallSourceAndCompleteContext(
 		ctx,
-		executionstore.RecordToolCallSourceAndCompleteContextInput{
+		executionstore.RecordModelOutputAndCompleteContextInput{
 			ProjectID:          projectID,
 			AgentID:            agent.ID,
 			RuntimeLockID:      lock.ID,

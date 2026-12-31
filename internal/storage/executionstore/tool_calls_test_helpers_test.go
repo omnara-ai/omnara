@@ -64,7 +64,7 @@ func createReadyToolCallsForTest(
 		claim.Context.ID)
 	event, records, err := store.Execution().RecordToolCallSourceAndCompleteContext(
 		ctx,
-		executionstore.RecordToolCallSourceAndCompleteContextInput{
+		executionstore.RecordModelOutputAndCompleteContextInput{
 			ProjectID:          testProjectID,
 			AgentID:            agentID,
 			RuntimeLockID:      lock.ID,

@@ -126,10 +126,11 @@ func main() {
 	httpRecorder := metrics.NewHTTPClientRecorder(metricSet, metrics.SubsystemHTTPClient)
 	publisher, err := notifications.NewRoutedPublisher(
 		notifications.RoutedPublisherPorts{
-			DaemonWakeups:     redisBus,
-			AgentEventWakeups: redisBus,
-			ToolCallUpdates:   redisBus,
-			WorkerControls:    redisBus,
+			DaemonWakeups:       redisBus,
+			AgentEventWakeups:   redisBus,
+			ToolCallUpdates:     redisBus,
+			WorkerControls:      redisBus,
+			EventWebhookWakeups: redisBus,
 		},
 		presenceStore,
 		log,
@@ -535,6 +536,9 @@ func apiOptions(
 	}
 	if cfg.DockerPoolsEnabled {
 		opts = append(opts, httpapi.WithDockerPoolsEnabled())
+	}
+	if cfg.KubernetesPoolsEnabled {
+		opts = append(opts, httpapi.WithKubernetesPoolsEnabled())
 	}
 	if cfg.AllowInsecureDev {
 		opts = append(opts,

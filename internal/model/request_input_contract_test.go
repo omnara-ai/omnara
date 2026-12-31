@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/model/anthropicmessages"
+	"github.com/omnara-ai/omnara/internal/model/geminiinteractions"
 	"github.com/omnara-ai/omnara/internal/model/openaichatcompletions"
 	"github.com/omnara-ai/omnara/internal/model/openairesponses"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
@@ -48,6 +49,11 @@ func TestTextOnlyReplayPricesVisibleInputInsteadOfBilledOutput(t *testing.T) {
 				case modelprotocol.APIFormatAnthropicMessages:
 					replay = []any{map[string]any{"type": "text", "text": text, "citations": []any{}}}
 					replayDetail = `"citations":[]`
+				case modelprotocol.APIFormatGeminiInteractions:
+					replay = []any{map[string]any{
+						"type": "model_output", "content": []any{map[string]any{"type": "text", "text": text, "annotations": []any{}}},
+					}}
+					replayDetail = `"annotations":[]`
 				}
 				source.ProviderReplay, err = json.Marshal(replay)
 				require.NoError(t, err)
@@ -161,6 +167,12 @@ func TestProjectedOptionsHaveOneOwnerPerField(t *testing.T) {
 					"metadata":{"user_id":"override"},"user":"user","tools":[],"tool_choice":"none","temperature":0.25
 				}`)
 				client = c
+			case geminiinteractions.Client:
+				c.APIVariantOptions = json.RawMessage(`{
+					"model":"override","system_instruction":"override","input":[],"stream":false,"store":true,"tools":[],
+					"generation_config":{"max_output_tokens":5,"thinking_level":"low","temperature":0.25}
+				}`)
+				client = c
 			default:
 				t.Fatalf("unsupported adapter %T", tc.client)
 			}
@@ -178,15 +190,20 @@ func TestProjectedOptionsHaveOneOwnerPerField(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, projected.Body.IsValid(), "duplicate field in %s", projected.Body)
 			require.NotEmpty(t, projected.InputFingerprint)
-			require.Contains(t, string(projected.Body), "test-user")
+			if tc.client.APIFormat() != modelprotocol.APIFormatGeminiInteractions {
+				require.Contains(t, string(projected.Body), "test-user")
+			}
 			require.Contains(t, string(projected.Body), "question")
 			require.NotContains(t, string(projected.Body), "override")
 			var fields map[string]json.RawMessage
 			require.NoError(t, json.Unmarshal(projected.Body, &fields))
 			require.Equal(t, `"test-model"`, string(fields["model"]))
 			require.Equal(t, "true", string(fields["stream"]))
-			require.Equal(t, "1000", string(fields[tc.field]))
-			require.Equal(t, "0.25", string(fields["temperature"]))
+			limit, found, err := wireMaxOutputTokens(projected.Body, tc.field)
+			require.NoError(t, err)
+			require.True(t, found)
+			require.Equal(t, 1000, limit)
+			require.Equal(t, 1, strings.Count(string(projected.Body), `"temperature":0.25`))
 			prepared, err := client.Prepare(t.Context(), in)
 			require.NoError(t, err)
 			require.Equal(t, projected.Body, prepared.Body)

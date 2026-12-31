@@ -429,16 +429,18 @@ func (s *Store) UpdateCronTrigger(
 	if err := cronschedule.Validate(record.CronExpression, record.Timezone); err != nil {
 		return CronTriggerRecord{}, fmt.Errorf("%s: %w", err.Error(), storeerr.ErrInvalidRequest)
 	}
-	if err := validateCronTriggerContent(record.Target, record.MessageTemplate); err != nil {
-		return CronTriggerRecord{}, err
-	}
-	if record.Target.Kind == CronTriggerTargetIntegration {
-		integration, err := s.integrations.GetIntegrationByIDTx(ctx, tx, record.Target.ID)
-		if err != nil {
+	if record.Enabled || input.MessageTemplate != nil || input.Target != nil {
+		if err := validateCronTriggerContent(record.Target, record.MessageTemplate); err != nil {
 			return CronTriggerRecord{}, err
 		}
-		if err := validateCronIntegrationTarget(&record.Target, integration); err != nil {
-			return CronTriggerRecord{}, err
+		if record.Target.Kind == CronTriggerTargetIntegration {
+			integration, err := s.integrations.GetIntegrationByIDTx(ctx, tx, record.Target.ID)
+			if err != nil {
+				return CronTriggerRecord{}, err
+			}
+			if err := validateCronIntegrationTarget(&record.Target, integration); err != nil {
+				return CronTriggerRecord{}, err
+			}
 		}
 	}
 	scheduleChanged := record.CronExpression != previous.CronExpression ||

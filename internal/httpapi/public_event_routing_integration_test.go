@@ -37,6 +37,7 @@ func TestPublicEventRoutingUsesEmittingAgentContextAcrossTransports(t *testing.T
 	require.NoError(t, err)
 	publisher, err := notifications.NewRoutedPublisher(notifications.RoutedPublisherPorts{
 		DaemonWakeups: bus, AgentEventWakeups: bus, ToolCallUpdates: bus, WorkerControls: bus,
+		EventWebhookWakeups: bus,
 	}, presence, nil, nil)
 	require.NoError(t, err)
 	t.Cleanup(publisher.Close)

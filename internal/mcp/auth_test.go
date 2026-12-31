@@ -274,29 +274,35 @@ func TestRefreshOAuthTokenSendsResourceAndPreservesRefreshToken(t *testing.T) {
 	}
 }
 
-func TestOAuthTokenExchangeRejectsPublicHTTP(t *testing.T) {
+func TestOAuthRejectsUnsafeTokenEndpointsBeforeSendingCredentials(t *testing.T) {
 	t.Parallel()
 	client := &http.Client{Transport: unexpectedRoundTripper{t: t}}
-	_, err := mcp.ExchangeOAuthCode(context.Background(), mcp.OAuthCodeExchangeInput{
-		TokenEndpoint: "http://auth.example.com/token",
-		ClientID:      "client-123",
-		RedirectURI:   "https://app.example.com/callback",
-		Code:          "code-123",
-		CodeVerifier:  "verifier-123",
-		Resource:      "https://mcp.example.com",
-		HTTPClient:    client,
-	})
-	require.Error(t, err, "ExchangeOAuthCode error")
-	require.Contains(t, err.Error(), "must use HTTPS", "ExchangeOAuthCode error")
-	_, err = mcp.RefreshOAuthToken(context.Background(), mcp.OAuthRefreshInput{
-		TokenEndpoint: "http://auth.example.com/token",
-		ClientID:      "client-123",
-		RefreshToken:  "refresh-old",
-		Resource:      "https://mcp.example.com",
-		HTTPClient:    client,
-	})
-	require.Error(t, err, "RefreshOAuthToken error")
-	require.Contains(t, err.Error(), "must use HTTPS", "RefreshOAuthToken error")
+	for _, tc := range []struct{ endpoint, reason string }{
+		{"http://auth.example.com/token", "must use HTTPS"},
+		{"https://169.254.169.254/token", ssrf.ErrBlockedAddress.Error()},
+		{"https://issuer.example/token%", "invalid OAuth endpoint"},
+	} {
+		_, err := mcp.ExchangeOAuthCode(t.Context(), mcp.OAuthCodeExchangeInput{
+			TokenEndpoint: tc.endpoint,
+			ClientID:      "client",
+			RedirectURI:   "https://app.example.com/callback",
+			Code:          "code",
+			CodeVerifier:  "verifier",
+			Resource:      "https://mcp.example.com",
+			HTTPClient:    client,
+		})
+		require.ErrorContains(t, err, tc.reason)
+		require.NotContains(t, err.Error(), tc.endpoint)
+		_, err = mcp.RefreshOAuthToken(t.Context(), mcp.OAuthRefreshInput{
+			TokenEndpoint: tc.endpoint,
+			ClientID:      "client",
+			RefreshToken:  "refresh",
+			Resource:      "https://mcp.example.com",
+			HTTPClient:    client,
+		})
+		require.ErrorContains(t, err, tc.reason)
+		require.NotContains(t, err.Error(), tc.endpoint)
+	}
 }
 
 func TestOAuthTokenExchangeNeedsDevModeForPlainHTTPToListedLoopback(t *testing.T) {
@@ -1125,4 +1131,20 @@ func TestDetectAuthTreatsForbiddenDiscoverAsFinal(t *testing.T) {
 	require.Error(t, err, "DetectAuth error")
 	require.Contains(t, err.Error(), "403", "DetectAuth error")
 	require.Equal(t, int32(1), requests.Load(), "probe requests")
+}
+
+func TestOAuthTokenExchangeDefaultsToProtectedTransport(t *testing.T) {
+	t.Parallel()
+	for _, transport := range []http.RoundTripper{nil, http.DefaultTransport} {
+		client := &http.Client{Transport: transport, Timeout: time.Second}
+		_, err := mcp.RefreshOAuthToken(t.Context(), mcp.OAuthRefreshInput{
+			TokenEndpoint: "https://127.0.0.1/token",
+			ClientID:      "client",
+			RefreshToken:  "refresh",
+			Resource:      "https://mcp.example.com",
+			HTTPClient:    client,
+		})
+		require.ErrorIs(t, err, ssrf.ErrBlockedAddress)
+		require.Equal(t, transport, client.Transport)
+	}
 }

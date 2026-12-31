@@ -117,6 +117,10 @@ func (b *daemonSocketRouteTestBus) PublishWorkerControl(
 	return nil
 }
 
+func (b *daemonSocketRouteTestBus) PublishEventWebhookWakeup(context.Context) error {
+	return nil
+}
+
 func (b *daemonSocketRouteTestBus) SubscribeDaemonReplicaWakeups(
 	_ context.Context,
 	replicaID uuid.UUID,
@@ -174,6 +178,10 @@ func (daemonSocketRouteFailingPublishBus) PublishWorkerControl(
 	uuid.UUID,
 	notifications.WorkerControl,
 ) error {
+	return nil
+}
+
+func (daemonSocketRouteFailingPublishBus) PublishEventWebhookWakeup(context.Context) error {
 	return nil
 }
 
@@ -370,10 +378,11 @@ func TestDaemonSocketRouteOfferAcceptReportJourney(t *testing.T) {
 	presence := newDaemonSocketRouteTestPresence()
 	publisher, err := notifications.NewRoutedPublisher(
 		notifications.RoutedPublisherPorts{
-			DaemonWakeups:     testBus,
-			AgentEventWakeups: testBus,
-			ToolCallUpdates:   testBus,
-			WorkerControls:    testBus,
+			DaemonWakeups:       testBus,
+			AgentEventWakeups:   testBus,
+			ToolCallUpdates:     testBus,
+			WorkerControls:      testBus,
+			EventWebhookWakeups: testBus,
 		},
 		presence,
 		nil,
@@ -812,10 +821,11 @@ func TestDaemonSocketRouteReceivesRealRoutedRedisWakes(t *testing.T) {
 	replicaID := uuid.New()
 	publisher, err := notifications.NewRoutedPublisher(
 		notifications.RoutedPublisherPorts{
-			DaemonWakeups:     bus,
-			AgentEventWakeups: bus,
-			ToolCallUpdates:   bus,
-			WorkerControls:    bus,
+			DaemonWakeups:       bus,
+			AgentEventWakeups:   bus,
+			ToolCallUpdates:     bus,
+			WorkerControls:      bus,
+			EventWebhookWakeups: bus,
 		},
 		presence,
 		nil,
@@ -929,10 +939,11 @@ func TestDaemonSocketRouteFallbackDrainDeliversAfterMissedRedisWakeup(
 	bus := daemonSocketRouteFailingPublishBus{}
 	publisher, err := notifications.NewRoutedPublisher(
 		notifications.RoutedPublisherPorts{
-			DaemonWakeups:     bus,
-			AgentEventWakeups: bus,
-			ToolCallUpdates:   bus,
-			WorkerControls:    bus,
+			DaemonWakeups:       bus,
+			AgentEventWakeups:   bus,
+			ToolCallUpdates:     bus,
+			WorkerControls:      bus,
+			EventWebhookWakeups: bus,
 		},
 		presence,
 		nil,

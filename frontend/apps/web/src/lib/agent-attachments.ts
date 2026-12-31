@@ -143,9 +143,6 @@ export async function selectAgentAttachment(
   if (!supportsAttachment(model, kind, mediaType)) {
     throw new Error(`${file.name} is not supported by this agent's model.`)
   }
-  if (kind === 'image' && model.api_format === 'anthropic-messages' && file.size > 7_500_000) {
-    throw new Error(`${file.name} exceeds Anthropic's image limit.`)
-  }
 
   return { id: crypto.randomUUID(), file, kind, mediaType, data: fileBase64(await readBytes()) }
 }

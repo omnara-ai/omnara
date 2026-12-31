@@ -1,0 +1,20 @@
+name: Setup Kubernetes cluster
+description: Start a kind cluster, apply the documented machine pool setup, and export its test credentials.
+
+runs:
+  using: composite
+  steps:
+    - name: Start cluster and export credentials
+      shell: bash
+      run: |
+        kind create cluster --wait 60s \
+          --image kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+        awk '/^    ```yaml$/ {on = 1; next} /^    ```$/ {on = 0} on {print substr($0, 5)}' \
+          docs/self-hosting/kubernetes-machines.mdx | kubectl apply -f -
+        kubectl -n omnara-machines wait secret/omnara-token --for=jsonpath='{.data.token}' --timeout=30s
+        credential="$(kubectl -n omnara-machines get secret omnara-token -o json |
+          jq -c '{ca: .data["ca.crt"] | @base64d, token: .data.token | @base64d}')"
+        echo "::add-mask::$(jq -r .token <<< "$credential")"
+        api_url="$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
+        printf '%s\n' "OMNARA_KUBERNETES_TEST_API_URL=$api_url" "OMNARA_KUBERNETES_TEST_CREDENTIAL=$credential" \
+          >> "$GITHUB_ENV"

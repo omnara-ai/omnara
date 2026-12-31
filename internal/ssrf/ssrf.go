@@ -24,6 +24,11 @@ func ClassifyURLHost(host string) URLHost {
 	}
 }
 
+func IsAlwaysBlockedIP(ip net.IP) bool {
+	addr, ok := canonicalAddr(ip)
+	return !ok || classifyAddr(addr) == classNever
+}
+
 func IsAllowedIP(ip net.IP, allowLoopback bool) bool {
 	addr, ok := canonicalAddr(ip)
 	if !ok {
