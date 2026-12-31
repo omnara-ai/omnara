@@ -3,7 +3,7 @@
 import { OmnaraClientProvider } from '@omnara/react'
 import { type AgentConfig, createOmnaraClient, type CurrentUserOrg } from '@omnara/sdk'
 import { zCreateAgentProfileRequest } from '@omnara/sdk/zod'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { focusManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   createMemoryHistory,
   createRootRoute,
@@ -11,16 +11,17 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { act } from 'react'
-import { expect, it } from 'vitest'
+import { act, type ReactNode } from 'react'
+import { expect, it, vi } from 'vitest'
 
 import { agentTemplates } from '@/components/agents/agentTemplates'
+import { CreateAgentForm } from '@/components/agents/CreateAgentForm'
 import { CreateAgentFormView } from '@/components/agents/CreateAgentFormView'
 import { savePendingMcpBuilderOAuth } from '@/components/agents/pendingMcpBuilderOAuth'
 import { emptyBasicConfig } from '@/components/agents/useAgentBuilderForm'
 import { ActiveOrgContext } from '@/lib/active-org-context'
 import { savePendingMcpSecretGrants } from '@/lib/pending-mcp-secret-grants'
-import { type FakeApi, fakeApi, jsonResponse } from '@/test/fake-api'
+import { type FakeApi, fakeApi, type FakeRoute, jsonResponse, neverResponds } from '@/test/fake-api'
 import { agentConfigModel, currentUserOrg, fakeId } from '@/test/fixtures'
 import { setupTestRoot } from '@/test/react-act'
 import { button, enter, field, waitForUI } from '@/test/secret-editor'
@@ -44,8 +45,9 @@ const config: AgentConfig = {
 
 const dom = setupTestRoot()
 
-function builderApi(profileReady: Promise<void> = Promise.resolve()) {
+function builderApi(profileReady: Promise<void> = Promise.resolve(), routes: FakeRoute[] = []) {
   return fakeApi([
+    ...routes,
     {
       method: 'GET',
       path: `/api/v1/orgs/${orgId}/projects`,
@@ -103,29 +105,30 @@ function builderApi(profileReady: Promise<void> = Promise.resolve()) {
   ])
 }
 
-async function render(api: FakeApi, activeOrg: CurrentUserOrg) {
+async function render(api: FakeApi, activeOrg: CurrentUserOrg, form?: ReactNode) {
   const rootRoute = createRootRoute()
   const router = createRouter({
     routeTree: rootRoute.addChildren([
       createRoute({
         getParentRoute: () => rootRoute,
         path: '/projects/$projectId/agents/new',
-        component: () => (
-          <CreateAgentFormView
-            templatesReady
-            initialTemplate={agentTemplates[0]}
-            defaultModel={{
-              id: fakeId('mdl'),
-              org_id: orgId,
-              model_provider_config_id: fakeId('mpc'),
-              name: 'gpt',
-              provider_config: 'openai',
-              provider_model_slug: 'gpt',
-              created_at: timestamp,
-              updated_at: timestamp,
-            }}
-          />
-        ),
+        component: () =>
+          form ?? (
+            <CreateAgentFormView
+              templatesReady
+              initialTemplate={agentTemplates[0]}
+              defaultModel={{
+                id: fakeId('mdl'),
+                org_id: orgId,
+                model_provider_config_id: fakeId('mpc'),
+                name: 'gpt',
+                provider_config: 'openai',
+                provider_model_slug: 'gpt',
+                created_at: timestamp,
+                updated_at: timestamp,
+              }}
+            />
+          ),
       }),
       createRoute({
         getParentRoute: () => rootRoute,
@@ -181,6 +184,50 @@ async function createProfile(api: FakeApi) {
   const [request] = api.requestsTo('POST', `${projectPath}/agent-profiles`)
   return zCreateAgentProfileRequest.parse(request?.body)
 }
+
+it('keeps the draft when project defaults retry and the tool catalog refresh fails', async () => {
+  const permissions = {
+    default_permission: { mode: 'always_ask', parameters: {} },
+    permission_modes: [],
+  }
+  const catalog = {
+    built_in_tools: [],
+    custom_tool_permissions: permissions,
+    mcp_tool_permissions: permissions,
+  }
+  const unavailable = () => jsonResponse({ code: 'internal_error' }, 500)
+  const refreshCatalog = vi.fn(unavailable)
+  const retryDefaults = vi.fn(neverResponds)
+  let refreshing = false
+  const api = builderApi(undefined, [
+    {
+      method: 'GET',
+      path: '/api/v1/tool-catalog',
+      respond: () => (refreshing ? refreshCatalog() : jsonResponse(catalog)),
+    },
+    ...['machine-pool-grants', 'model-grants'].map<FakeRoute>((endpoint) => ({
+      method: 'GET',
+      path: `${projectPath}/${endpoint}`,
+      respond: ({ url }) => {
+        if (url.searchParams.get('sort') !== 'created_at')
+          return jsonResponse({ data: [], next_cursor: null })
+        return refreshing ? retryDefaults() : unavailable()
+      },
+    })),
+  ])
+  await render(api, currentUserOrg({ id: orgId }), <CreateAgentForm />)
+  await enter('Name *', 'Unsaved draft')
+
+  refreshing = true
+  await act(async () => {
+    focusManager.onFocus()
+    await vi.waitFor(() => {
+      expect(retryDefaults).toHaveBeenCalledTimes(2)
+      expect(refreshCatalog).toHaveBeenCalled()
+    })
+  })
+  expect(field('Name *').value).toBe('Unsaved draft')
+})
 
 it('creates the profile with the budget an org admin enters', async () => {
   const api = builderApi()
