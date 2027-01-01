@@ -549,7 +549,7 @@ func (m Manager) refreshReadyCatalog(
 	mcpSessionID, protocolVersion := boundSession(catalog, conn.MCPSessionID, conn.ProtocolVersion)
 	if conn.UsesCatalog() && *conn.CatalogID == catalog.ID &&
 		conn.MCPSessionID == mcpSessionID && conn.ProtocolVersion == protocolVersion {
-		return ConnectionResult{Conn: conn, Ready: true}, nil
+		return ConnectionResult{Conn: conn.WithCatalog(catalog), Ready: true}, nil
 	}
 	return m.rebindCatalog(ctx, orgID, projectID, agentID, conn, server, catalog)
 }

@@ -605,6 +605,64 @@ func (q *Queries) ListProjectAvailableSkills(ctx context.Context, arg ListProjec
 	return items, nil
 }
 
+const listSkillCatalogEntries = `-- name: ListSkillCatalogEntries :many
+SELECT s.id, s.name, r.description
+FROM skills s
+JOIN projects p ON p.org_id = s.org_id
+JOIN LATERAL (
+    SELECT description
+    FROM skill_revisions
+    WHERE skill_id = s.id AND deleted_at IS NULL
+    ORDER BY revision DESC
+    LIMIT 1
+) r ON true
+WHERE p.id = $1
+  AND s.id = ANY($2::uuid[])
+  AND s.deleted_at IS NULL
+  AND (
+    (s.owner_kind = 'project' AND s.owner_project_id = p.id)
+    OR EXISTS (
+      SELECT 1
+      FROM skill_grants sg
+      WHERE sg.org_id = s.org_id
+        AND sg.skill_id = s.id
+        AND sg.target_project_id = p.id
+    )
+  )
+ORDER BY s.id
+`
+
+type ListSkillCatalogEntriesParams struct {
+	ProjectID uuid.UUID
+	Ids       []uuid.UUID
+}
+
+type ListSkillCatalogEntriesRow struct {
+	ID          uuid.UUID
+	Name        string
+	Description string
+}
+
+func (q *Queries) ListSkillCatalogEntries(ctx context.Context, arg ListSkillCatalogEntriesParams) ([]ListSkillCatalogEntriesRow, error) {
+	rows, err := q.db.Query(ctx, listSkillCatalogEntries, arg.ProjectID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSkillCatalogEntriesRow{}
+	for rows.Next() {
+		var i ListSkillCatalogEntriesRow
+		if err := rows.Scan(&i.ID, &i.Name, &i.Description); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSkillGrantTargetProjectIDs = `-- name: ListSkillGrantTargetProjectIDs :many
 SELECT sg.target_project_id
 FROM skill_grants sg

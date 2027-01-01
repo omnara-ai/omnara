@@ -134,6 +134,14 @@ mcp:
 		!jsoncanonical.Equal(ready.ToolsSnapshot, json.RawMessage(`[{"name":"search"}]`)) {
 		t.Fatalf("unexpected ready connection: %+v", ready)
 	}
+	reconciledReady, err := store.Execution().ReconcileAgentMCPConnections(ctx, testProjectID, launch.Agent.ID,
+		launch.MCPServers)
+	require.NoError(t, err, "reconcile unchanged ready server")
+	listedReady, err := store.Execution().ListAgentMCPConnections(ctx, testProjectID, launch.Agent.ID)
+	require.NoError(t, err, "list ready connections")
+	require.Equal(t, listedReady, reconciledReady, "unchanged reconciliation returns the catalog-attached connections")
+	require.True(t, jsoncanonical.Equal(reconciledReady[0].ToolsSnapshot, json.RawMessage(`[{"name":"search"}]`)),
+		"unchanged reconciliation tools snapshot = %s", reconciledReady[0].ToolsSnapshot)
 	seq, err := store.Execution().NextMCPRequestSequence(ctx, testProjectID, launch.Agent.ID, conn.ID)
 	require.NoError(t, err, "next request sequence")
 	require.Equal(t, int64(1), seq, "first request sequence")

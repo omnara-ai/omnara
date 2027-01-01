@@ -239,6 +239,10 @@ func (e AgentExecutor) clampRetainFromToModelBudget(
 	if err != nil {
 		return 0, false, err
 	}
+	verified, err := modelcontext.VerifySnapshot(snapshot)
+	if err != nil {
+		return 0, false, err
+	}
 	return firstFittingRetainFrom(
 		candidates,
 		boundaryInput.DesiredRetainFromSequence,
@@ -249,7 +253,7 @@ func (e AgentExecutor) clampRetainFromToModelBudget(
 				TurnID:                     input.TurnID,
 				OpeningInputIDs:            input.InputIDs,
 				Now:                        input.Now,
-				AgentConfigSnapshot:        &snapshot,
+				AgentConfigSnapshot:        verified,
 				MediaProjector:             model.MediaProjectorForClient(client),
 				TextAttachmentBudgetTokens: model.TextAttachmentBudgetTokens(client),
 				CheckpointOverride: &modelcontext.CheckpointRef{

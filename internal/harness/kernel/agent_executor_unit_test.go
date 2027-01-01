@@ -34,6 +34,14 @@ func (*kernelSkillStoreStub) GetSkillForDispatch(
 	return skillstore.SkillRecord{}, nil
 }
 
+func (*kernelSkillStoreStub) ListSkillCatalogEntries(
+	context.Context,
+	uuid.UUID,
+	[]uuid.UUID,
+) ([]skillstore.SkillCatalogEntry, error) {
+	return nil, nil
+}
+
 func TestAgentExecutorDependencyComposition(t *testing.T) {
 	aggregate := storage.NewStore(nil)
 	explicit := &kernelSkillStoreStub{}
