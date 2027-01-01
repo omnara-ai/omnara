@@ -112,12 +112,14 @@ func (e AgentExecutor) enterContextMaintenance(
 	trigger contextMaintenanceTrigger,
 	providerRequestStarted bool,
 	response model.Response,
+	scope *modelStepScope,
 ) (modelStep, error) {
-	plan, ok, err := e.planCompactionForContext(
+	plan, prefetched, ok, err := e.planCompactionForContext(
 		ctx,
 		claim.Context,
 		resolved.Client,
 		input,
+		scope,
 	)
 	if err != nil {
 		return modelStep{}, errors.Join(trigger.Cause, err)
@@ -181,7 +183,7 @@ func (e AgentExecutor) enterContextMaintenance(
 		return modelStep{}, errors.Join(trigger.Cause, err)
 	}
 	if !handoff.BoundaryPreempted {
-		err = e.executeCompaction(ctx, input, e.ModelResolver, plan, handoff.CompactionCall)
+		err = e.executeCompaction(ctx, input, e.ModelResolver, plan, prefetched, handoff.CompactionCall)
 		if err != nil {
 			return modelStep{}, err
 		}

@@ -26,7 +26,8 @@ func (r Runner) RunClaimed(
 	if !claim.Claimed {
 		return RunResult{State: RunTerminal, ModelCallContextID: claim.Context.ID}, nil
 	}
-	protectOpening, err := r.openingEventsRequireVerbatimRetention(ctx, input)
+	prefetched := input.Prefetched.forPlan(input.Plan)
+	protectOpening, err := r.openingEventsRequireVerbatimRetention(ctx, input, prefetched)
 	if err != nil {
 		return RunResult{}, err
 	}
@@ -34,14 +35,22 @@ func (r Runner) RunClaimed(
 		return RunResult{}, errors.New("compaction must retain unanswered opening events")
 	}
 
-	prior, hasPrior, err := r.Store.GetLatestApplicableContextCheckpoint(
-		ctx,
-		input.Plan.ProjectID,
-		input.Plan.AgentID,
-		input.Plan.InputEventSequence,
-	)
-	if err != nil {
-		return RunResult{}, err
+	var prior executionstore.ContextCheckpointRecord
+	var hasPrior bool
+	if prefetched != nil {
+		if prefetched.PriorCheckpoint != nil {
+			prior, hasPrior = *prefetched.PriorCheckpoint, true
+		}
+	} else {
+		prior, hasPrior, err = r.Store.GetLatestApplicableContextCheckpoint(
+			ctx,
+			input.Plan.ProjectID,
+			input.Plan.AgentID,
+			input.Plan.InputEventSequence,
+		)
+		if err != nil {
+			return RunResult{}, err
+		}
 	}
 	priorSummary := ""
 	wantStart := int64(1)
@@ -57,14 +66,20 @@ func (r Runner) RunClaimed(
 		)
 	}
 
-	snapshot, err := r.Store.CaptureAgentConfigForEventWatermark(
-		ctx,
-		input.Plan.ProjectID,
-		input.Plan.AgentID,
-		input.Plan.InputEventSequence,
-	)
-	if err != nil {
-		return RunResult{}, err
+	var snapshot executionstore.AgentConfigSnapshotRecord
+	if prefetched != nil && prefetched.ConfigSnapshot != nil &&
+		prefetched.ConfigSnapshot.InputEventSequence == input.Plan.InputEventSequence {
+		snapshot = *prefetched.ConfigSnapshot
+	} else {
+		snapshot, err = r.Store.CaptureAgentConfigForEventWatermark(
+			ctx,
+			input.Plan.ProjectID,
+			input.Plan.AgentID,
+			input.Plan.InputEventSequence,
+		)
+		if err != nil {
+			return RunResult{}, err
+		}
 	}
 	selection, err := compactionModelSelection(claim.Context, snapshot)
 	if err != nil {
@@ -125,7 +140,7 @@ func (r Runner) RunClaimed(
 			providerAttempt,
 		)
 	}
-	boundaryWindow, err := r.loadCompactionBoundaryWindow(ctx, input.Plan)
+	boundaryWindow, err := r.loadCompactionBoundaryWindow(ctx, input.Plan, prefetched)
 	if err != nil {
 		return r.recordPreSendFailure(
 			ctx, input, claim, err,
@@ -136,6 +151,7 @@ func (r Runner) RunClaimed(
 			providerAttempt,
 		)
 	}
+	providerAttempt.window = &boundaryWindow
 	preparedRequest, err := largestFittingCompactionRequest(
 		ctx,
 		input,
@@ -262,7 +278,7 @@ func (r Runner) RunClaimed(
 	)
 	if err != nil {
 		if errors.Is(err, storeerr.ErrCheckpointBoundaryUnsafe) {
-			nextEnd, adjustmentErr := r.nextSmallerSourceEnd(ctx, input.Plan)
+			nextEnd, adjustmentErr := nextSmallerSourceEndFromWindow(input.Plan, boundaryWindow)
 			if adjustmentErr != nil {
 				return RunResult{}, errors.Join(err, adjustmentErr)
 			}
