@@ -93,6 +93,7 @@ A secret used as `credential_secret_id` cannot be deleted while an exporter refe
 - **Langfuse (`langfuse`)**: endpoint `https://cloud.langfuse.com/api/public/otel/v1/traces` for the EU region, `https://us.cloud.langfuse.com/api/public/otel/v1/traces` for the US region, or your self-hosted URL, `auth_kind: "basic"`, `auth_options.username` set to your Langfuse Public Key (`pk-lf-...`), `credential_secret_id` storing your Langfuse Secret Key (`sk-lf-...`), and plain header `x-langfuse-ingestion-version: 4`.
 - **Braintrust (`braintrust`)**: endpoint `https://api.braintrust.dev/otel/v1/traces`, `encoding: "protobuf"`, `auth_kind: "bearer_token"`, `credential_secret_id` storing your Braintrust API key, and plain header `x-bt-parent: project_id:<your-project-id>` (or `project_name:<name>`).
 - **LangSmith (`langsmith`)**: endpoint `https://api.smith.langchain.com/otel/v1/traces`, `encoding: "protobuf"`, `auth_kind: "api_key_header"`, `auth_options.header_name: "x-api-key"`, and `credential_secret_id` storing your LangSmith API key.
+- **LangWatch (`otel`)**: endpoint `https://app.langwatch.ai/api/otel/v1/traces` or your self-hosted URL, `encoding: "protobuf"`, `auth_kind: "bearer_token"`, and `credential_secret_id` storing your LangWatch project API key.
 
 ## Delivery and retries
 
