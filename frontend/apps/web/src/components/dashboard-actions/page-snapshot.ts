@@ -65,7 +65,8 @@ const maxRef = ' [e18446744073709551615]'.length
 
 function clean(text: string | null | undefined, max = 200): string {
   const single = (text ?? '').replaceAll(/\s+/g, ' ').trim()
-  return single.length > max ? `${single.slice(0, max - 1)}…` : single
+  const characters = Array.from(single)
+  return characters.length > max ? `${characters.slice(0, max - 1).join('')}…` : single
 }
 
 function isRendered(element: Element): boolean {

@@ -33,6 +33,12 @@ it('omits the assistant itself from the dashboard outline', () => {
   expect(snapshot).toContain('Members')
   expect(snapshot).not.toContain('Prior reply')
 })
+it('keeps a heading whole when the preview lands inside an emoji', () => {
+  const outline = show(`<h1>${'a'.repeat(138)}🚀xyz</h1>`)
+  // SAFETY: Node 24 implements String.prototype.isWellFormed; this package types strings with ES2022.
+  expect((outline as string & { isWellFormed(): boolean }).isWellFormed()).toBe(true)
+  expect(outline).toContain('🚀')
+})
 it('names fields and editors but never sends what was typed into them', () => {
   const snapshot = show(`
     <main>
