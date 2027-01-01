@@ -15,10 +15,14 @@ type sseEvent struct {
 
 func scanSSEEvents(r io.Reader) iter.Seq2[sseEvent, error] {
 	return func(yield func(sseEvent, error) bool) {
+		const (
+			maxEventBytes = 4 * 1024 * 1024
+			// An event's data usually arrives on a single line.
+			maxLineBytes = maxEventBytes + len("data: \r\n")
+		)
 		scanner := bufio.NewScanner(r)
-		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+		scanner.Buffer(make([]byte, 0, 64*1024), maxLineBytes)
 
-		const maxEventBytes = 4 * 1024 * 1024
 		var (
 			dataBuf   bytes.Buffer
 			lastID    string
