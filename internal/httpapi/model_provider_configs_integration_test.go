@@ -81,6 +81,19 @@ func TestModelProviderConfigRoutesBackAgentConfigCompilation(t *testing.T) {
 		openLakeConfig["credential_secret_id"] != secretID {
 		t.Fatalf("preset did not materialize OpenLake provider config: %+v", openLakeConfig)
 	}
+	trustedRouterConfig := createdModelProviderConfig(t, requestJSONWithHeaders(t, handler, http.MethodPost,
+		"/api/v1/orgs/"+project.OrgID+"/model-provider-configs",
+		`{"name":"trustedrouter-secondary","preset":"trustedrouter","credential_secret_id":"`+secretID+`"}`, "",
+		http.StatusCreated, authHeaders(project.AdminToken)))
+	if trustedRouterConfig["api_format"] != "openai-chat-completions" ||
+		trustedRouterConfig["api_variant"] != "default" ||
+		trustedRouterConfig["base_url"] != "https://api.trustedrouter.com/v1" ||
+		trustedRouterConfig["endpoint_path"] != "/chat/completions" ||
+		trustedRouterConfig["auth_kind"] != "bearer_token" ||
+		len(testutil.RequireType[map[string]any](t, trustedRouterConfig["auth_options"])) != 0 ||
+		trustedRouterConfig["credential_secret_id"] != secretID {
+		t.Fatalf("preset did not materialize TrustedRouter provider config: %+v", trustedRouterConfig)
+	}
 	geminiConfig := createdModelProviderConfig(t, requestJSONWithHeaders(t, handler, http.MethodPost,
 		"/api/v1/orgs/"+project.OrgID+"/model-provider-configs",
 		`{"name":"gemini-secondary","preset":"gemini","credential_secret_id":"`+secretID+`"}`, "",

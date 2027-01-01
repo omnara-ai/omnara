@@ -116,6 +116,9 @@ describe('modelProviderKind', () => {
     expect(modelProviderKind({ ...config, base_url: 'https://api.theopenlake.com/v1' })).toBe(
       'openlake',
     )
+    expect(modelProviderKind({ ...config, base_url: 'https://api.trustedrouter.com/v1' })).toBe(
+      'trustedrouter',
+    )
     expect(
       modelProviderKind({ ...config, base_url: 'https://bedrock-mantle.us-east-1.api.aws/v1' }),
     ).toBe('bedrock')

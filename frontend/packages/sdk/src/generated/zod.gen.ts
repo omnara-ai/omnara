@@ -759,7 +759,8 @@ export const zCreateModelProviderConfigRequest = z.object({
         'openrouter',
         'anthropic',
         'gemini',
-        'openlake'
+        'openlake',
+        'trustedrouter'
     ]).optional(),
     api_format: zModelApiFormat.optional(),
     api_variant: zModelProviderApiVariant.optional(),
