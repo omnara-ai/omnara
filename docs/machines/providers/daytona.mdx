@@ -4,39 +4,51 @@ description: Lightning-fast, isolated sandboxes for running AI-generated code
 icon: "/logo/providers/daytona.svg"
 ---
 
-[Daytona](https://www.daytona.io) is secure and elastic infrastructure for running AI-generated code. Connect your Daytona organization with a custom pool.
+[Daytona](https://www.daytona.com) is secure and elastic infrastructure for running AI-generated code. Connect your Daytona organization with a custom pool.
+
+The dashboard creates pools on Daytona v2. Existing pools on [Daytona v0](#daytona-v0) keep working.
 
 ## Why Daytona
 
-- **Lightning-fast sandboxes.** Daytona creates a sandbox in under 90 ms, from code to execution.
-- **Isolated runtime protection.** Each machine is its own sandbox, separated from your infrastructure, so AI-generated code runs isolated from your systems.
+- **Lightning-fast sandboxes.** Daytona starts a sandbox in under 90 ms.
+- **Isolated virtual machines.** Each machine is a microVM with its own kernel, filesystem, and network, so AI-generated code runs isolated from your infrastructure and from other machines.
 - **Massive parallelization.** Run many sandboxes side by side for concurrent agent workflows.
-- **Your existing Docker images.** Build snapshots from any tagged registry image or Dockerfile, including private images on Docker Hub, GitHub, Google Artifact Registry, and Amazon ECR. Start from a Docker-in-Docker image, and agents can run `docker compose` stacks right inside their machine.
+- **Your existing Docker images.** Use an image from a public or private registry, or build one from a Dockerfile. Start from a Docker-in-Docker image, and agents can run `docker compose` stacks right inside their machine.
 - **Work alongside your agents.** Open a web terminal from the Daytona dashboard, or connect over SSH from your own editor, to look at an agent's files and processes or lend a hand.
 
 ## Set up a Daytona pool
 
 <Steps>
   <Step title="Create an API key">
-    In the [Daytona dashboard](https://app.daytona.io/dashboard/keys), click **Create Key** and give it the `write:sandboxes`, `delete:sandboxes`, and `manage:secrets` permissions. Store the key as an org-owned [secret](/organization/secrets) in Omnara.
+    In the [Daytona dashboard](https://app.daytona.com/dashboard/keys), select the project for your machines, click **Create API Key**, and give the key the `write:sandboxes`, `delete:sandboxes`, `write:secrets`, and `delete:secrets` permissions. Store the key as an org-owned [secret](/organization/secrets) in Omnara.
   </Step>
-  <Step title="Choose or build a snapshot">
-    Daytona's default `daytona-medium` snapshot (2 vCPU, 4 GiB) works as is.
+  <Step title="Choose an image">
+    Leave the image empty to use Daytona's default image, a Debian system with Git and Python.
 
-    To build your own, start from an image with a pinned tag that meets the [custom image requirements](/machines/providers/overview#custom-image-requirements), and set its size:
+    For your own tools, add an image that meets the [custom image requirements](/machines/providers/overview#custom-image-requirements) to the same Daytona project, from a registry or from a Dockerfile:
 
     ```bash
-    daytona snapshot create omnara-agent --dockerfile ./Dockerfile --cpu 2 --memory 4 --disk 10
+    # From a registry
+    daytona image create omnara-agent --ref ghcr.io/acme/agent:v1
+
+    # Or from the Dockerfile in this folder
+    daytona image build omnara-agent --context .
     ```
 
-    Wait until the snapshot is **Active** in the region you plan to use. For private registry images, add the registry in the Daytona dashboard first.
+    The pool then uses the image's name, here `omnara-agent`. For private registry images, add the [registry](https://www.daytona.com/docs/registries) in the Daytona dashboard first.
   </Step>
   <Step title="Create the pool">
-    On the **Machines** page, click **New pool** and choose **Daytona**. Enter the credential, snapshot name, target, CPU and memory maximums, and capacity limits. The maximums must be at least the snapshot's size.
+    On the **Machines** page, click **New pool** and choose **Daytona**. Enter the credential, image and region (or leave them empty), CPU and memory, and capacity limits.
 
     To use the API instead, call [Create a pool](/machines/pools#create-a-pool) with the fields under [API fields](#api-fields).
   </Step>
 </Steps>
+
+Know these limits before you start:
+
+- Each machine runs for up to 24 hours, the longest that every Daytona plan allows, and Daytona then deletes it. Put setup in the image or startup script rather than on the machine.
+- When Daytona has no free capacity, a new machine waits up to 90 seconds for it. Omnara then deletes the waiting sandbox, so that it can't start unused later, and retries a few times before it reports the failure.
+- Daytona keeps Omnara's machine token out of the machine, and [intercepts the machine's HTTPS traffic](https://www.daytona.com/docs/network-limits#https-interception) to do so. Clients that pin certificates or support only HTTP/2, such as gRPC clients, can't connect.
 
 ## API fields
 
@@ -45,6 +57,48 @@ When you create a pool through the API, send these fields in the [Create a pool]
 ```jsonc
 {
   "name": "daytona-pool",
+  "provider": "daytona-v2",
+  "provider_auth_secret_id": "sec_hcyd5n6a2bfgik7mv4qtrwz3je",
+  "default_machine_provider_options": {
+    "image": "omnara-agent", // optional
+    "region": "us" // optional
+  },
+  "default_machine_cpu": 2,
+  "default_machine_memory_mb": 4096,
+  "max_machine_cpu": 4,
+  "max_machine_memory_mb": 8192,
+  "max_total_cpu": 20,
+  "max_total_memory_mb": 40960,
+  "max_total_machines": 10
+}
+```
+
+- `image` is the name or ID of an image that you built or pulled in the key's Daytona project, not a registry reference or a v0 snapshot. Omit it to use Daytona's default image.
+- `region` is a [Daytona region](https://www.daytona.com/docs/regions), such as `us`, `eu`, or `us-east`. Omit it to use the default region of your Daytona project.
+- CPU is in vCPU. Omnara converts it to Daytona's cores at two vCPU per core. Memory must be at least 512 MB.
+- Optional: `startup_script` in `default_machine_provider_options` runs on each new machine before the daemon starts, and `allowed_images` and `allowed_regions` in `provider_config` are [allowlists](/machines/providers/overview#allowlists).
+- Optional: to reach a private Omnara API, set `outbound_proxy_url` in `provider_config` to an HTTP or HTTPS proxy that Daytona can reach, such as `https://proxy.example.com:3128`, without credentials in the URL. All web traffic of the machine goes through it, including the requests of agents' commands, so on the proxy allow your Omnara API, the hosts in `OMNARA_DAEMON_RELEASE_URL` and `OMNARA_DAEMON_EXTRA_DOWNLOAD_HOSTS`, and whatever your agents need. See [Daytona's outbound proxy](https://www.daytona.com/docs/network-limits#outbound-proxy).
+
+## Daytona v0
+
+Pools with `"provider": "daytona"` run on Daytona v0 and appear as **Daytona v0** in the dashboard. You can still edit them there, and create them through the API. [New Daytona accounts](https://www.daytona.com/docs/v0/limits#new-accounts) can create only GPU sandboxes on v0, so they need v2.
+
+Keep using this provider if you run your own Daytona or set `api_base_url`: Daytona v2 is available only on Daytona Cloud.
+
+### Move a pool to Daytona v2
+
+A pool's provider can't be changed, and v0 snapshots don't work on v2 yet, so you need a new pool and a new image:
+
+1. If your pool uses your own snapshot, build or pull that image again on v2, as described under [Set up a Daytona pool](#set-up-a-daytona-pool). Daytona lists your v0 snapshots as images on v2, but machines can't start from them yet. If your pool uses one of Daytona's own snapshots, such as `daytona-medium`, try the default image instead.
+2. Create a pool with the provider **Daytona**. Your v0 API key works on v2 too, in the default project of your Daytona organization.
+3. Share the new pool with the same projects, and set `machine_pool_name` in your agent configs to it. Agents get new machines from it, and Omnara deletes their old ones, so save any files you need first.
+4. Delete the old pool.
+
+### API fields for Daytona v0
+
+```jsonc
+{
+  "name": "daytona-v0-pool",
   "provider": "daytona",
   "provider_auth_secret_id": "sec_hcyd5n6a2bfgik7mv4qtrwz3je",
   "default_machine_provider_options": {
@@ -59,7 +113,8 @@ When you create a pool through the API, send these fields in the [Create a pool]
 }
 ```
 
-- `snapshot` is the snapshot's name, not its ID.
+- The API key comes from the [Daytona v0 dashboard](https://app.daytona.io/dashboard/keys) and needs the `write:sandboxes`, `delete:sandboxes`, and `manage:secrets` permissions.
+- `snapshot` is the snapshot's name, not its ID. To build your own, start from an image with a pinned tag and set its size, such as `daytona snapshot create omnara-agent --dockerfile ./Dockerfile --cpu 2 --memory 4 --disk 10`, and wait until it's **Active** in the region you plan to use.
 - `target` is `us` or `eu`. For a custom region, use its ID from the Daytona dashboard.
 - The snapshot sets each machine's size, so CPU and memory defaults are optional, and the maximums must be at least the snapshot's size.
 - Optional: `startup_script` in `default_machine_provider_options` runs on each new machine before the daemon starts. In `provider_config`, `api_base_url` defaults to `https://app.daytona.io/api`, and `allowed_snapshots` and `allowed_targets` are [allowlists](/machines/providers/overview#allowlists).

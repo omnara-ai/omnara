@@ -841,6 +841,7 @@ it('lists providers alphabetically', () => {
     'boxd',
     'CreateOS',
     'Daytona',
+    'Daytona v0',
     'Docker',
     'E2B',
     'Freestyle',

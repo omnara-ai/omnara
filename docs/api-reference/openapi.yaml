@@ -17614,7 +17614,7 @@ components:
               properties:
                 provider:
                   type: string
-                  enum: [agent37, arker, docker, freestyle, kubernetes, modal, tenki, unikraft]
+                  enum: [agent37, arker, daytona-v2, docker, freestyle, kubernetes, modal, tenki, unikraft]
                 default_machine_cpu:
                   type: integer
                   format: int32

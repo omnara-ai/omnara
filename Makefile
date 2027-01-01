@@ -571,6 +571,7 @@ test-live-sandbox-providers:
 		./internal/machinepool/providers/boxd \
 		./internal/machinepool/providers/createos \
 		./internal/machinepool/providers/daytona \
+		./internal/machinepool/providers/daytonav2 \
 		./internal/machinepool/providers/docker \
 		./internal/machinepool/providers/e2b \
 		./internal/machinepool/providers/freestyle \
@@ -580,7 +581,7 @@ test-live-sandbox-providers:
 		./internal/machinepool/providers/superserve \
 		./internal/machinepool/providers/tenki \
 		./internal/machinepool/providers/unikraft \
-		-run '^Test(Agent37|Arker|Blaxel|Boxd|CreateOS|Daytona|Docker|E2B|Freestyle|Kubernetes|Modal|Novita|Superserve|Tenki|Unikraft)ProviderLiveSmoke$$'
+		-run '^Test(Agent37|Arker|Blaxel|Boxd|CreateOS|Daytona|DaytonaV2|Docker|E2B|Freestyle|Kubernetes|Modal|Novita|Superserve|Tenki|Unikraft)ProviderLiveSmoke$$'
 
 test-live-machine-providers:
 	@$(LOAD_DOTENV); \

@@ -13,6 +13,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/machinepool/providers/boxd"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers/createos"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers/daytona"
+	"github.com/omnara-ai/omnara/internal/machinepool/providers/daytonav2"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers/docker"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers/e2b"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers/freestyle"
@@ -28,7 +29,7 @@ import (
 
 func TestDefaultCatalogProviders(t *testing.T) {
 	catalog := DefaultCatalog()
-	require.Equal(t, 15, len(catalog.definitions), "default catalog providers")
+	require.Equal(t, 16, len(catalog.definitions), "default catalog providers")
 	for _, test := range []struct {
 		name       string
 		definition any
@@ -39,6 +40,7 @@ func TestDefaultCatalogProviders(t *testing.T) {
 		{name: "boxd", definition: boxd.Definition{}},
 		{name: "createos", definition: createos.Definition{}},
 		{name: "daytona", definition: daytona.Definition{}},
+		{name: "daytona-v2", definition: daytonav2.Definition{}},
 		{name: "docker", definition: docker.Definition{}},
 		{name: "e2b", definition: e2b.Definition{}},
 		{name: "freestyle", definition: freestyle.Definition{}},
@@ -115,7 +117,7 @@ func TestCatalogConfigurableMachineResources(t *testing.T) {
 	}{
 		{"agent37", true, true}, {"arker", true, true}, {"blaxel", false, true}, {"boxd", false, false},
 		{"createos", false, false}, {"daytona", false, false}, {"docker", true, true}, {"e2b", false, false},
-		{"freestyle", true, true},
+		{"daytona-v2", true, true}, {"freestyle", true, true},
 		{"modal", true, true}, {"novita", false, false}, {"superserve", false, false}, {"tenki", true, true},
 		{"unikraft", true, true},
 	} {

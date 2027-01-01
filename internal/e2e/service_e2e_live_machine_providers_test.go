@@ -132,6 +132,17 @@ func liveMachineProviders() []liveMachineProvider {
 				"max_total_memory_mb":              8192,
 			}
 		}},
+		{name: "daytona-v2", env: []string{"DAYTONA_API_KEY"}, pool: func(keys []string) (string, map[string]any) {
+			return keys[0], map[string]any{
+				"default_machine_provider_options": map[string]any{},
+				"default_machine_cpu":              2,
+				"default_machine_memory_mb":        2048,
+				"max_machine_cpu":                  2,
+				"max_machine_memory_mb":            2048,
+				"max_total_cpu":                    2,
+				"max_total_memory_mb":              2048,
+			}
+		}},
 		{
 			name:         "docker",
 			env:          []string{"OMNARA_DOCKER_TEST_HOST", "OMNARA_DOCKER_TEST_CREDENTIAL"},
