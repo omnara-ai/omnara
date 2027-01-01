@@ -1,6 +1,7 @@
 /** @vitest-environment happy-dom */
 import { OmnaraClientProvider } from '@omnara/react'
 import {
+  type CompiledAgentConfig,
   createOmnaraClient,
   schemas,
   type ToolCatalog,
@@ -159,7 +160,7 @@ function testProviders(routes: FakeRoute[] = []) {
         }),
     },
   ])
-  const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1' })
+  const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', maxRetries: 0 })
   client.setConfig({ fetch: api.fetch })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return function Providers({ children }: { children: ReactNode }) {
@@ -201,14 +202,18 @@ tools:
 function BasicFormHarness({
   source = includedSource,
   projectId = 'project-test',
+  saved,
 }: {
   source?: string
   projectId?: string
+  saved?: CompiledAgentConfig
 }) {
-  const form = useAgentBuilderForm(createBasicConfigSession(source, 'yaml'), undefined, {
-    orgId: 'org-test',
-    projectId,
-  })
+  const form = useAgentBuilderForm(
+    createBasicConfigSession(source, 'yaml'),
+    undefined,
+    { orgId: 'org-test', projectId },
+    saved,
+  )
   return (
     <>
       <button
@@ -302,16 +307,25 @@ async function selectIncludedPermission(name: string, label: string) {
   })
 }
 
+function delayedResponse(response: () => Response) {
+  let release!: () => void
+  const ready = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  return { respond: () => ready.then(response), release }
+}
+
+const loadingIndicator = () => container.querySelector('.state-loading')
+
 it.each([
   { name: 'web_search', label: 'Always allow' },
   { name: 'run_command', label: 'Always ask' },
   { name: 'storage_read', label: 'Disabled' },
 ])('keeps the builder stable while refreshing $name permissions', async ({ name, label }) => {
   let requests = 0
-  let release: (response: Response) => void = () => undefined
-  const pending = new Promise<Response>((resolve) => {
-    release = resolve
-  })
+  const refresh = delayedResponse(() =>
+    toolResponse(['run_command', 'storage_read', 'storage_search']),
+  )
   Providers = testProviders([
     {
       method: 'GET',
@@ -323,7 +337,7 @@ it.each([
       path: '/api/v1/orgs/org-test/projects/project-test/agent-configs/tools',
       respond: () => {
         requests += 1
-        return requests === 1 ? toolResponse(['run_command', 'storage_read']) : pending
+        return requests === 1 ? toolResponse(['run_command', 'storage_read']) : refresh.respond()
       },
     },
   ])
@@ -355,12 +369,9 @@ it.each([
   expect(container.querySelector('[aria-label="storage_read permission"]')).toBe(readFile)
   expect(container.querySelector('textarea')).toBe(instruction)
   expect(toolOrder()).toEqual(originalOrder)
-  expect(container.textContent).not.toContain('Loading built-in tools')
+  expect(loadingIndicator()).toBeNull()
   expect(container.querySelector(`[aria-label="${name} permission"]`)?.textContent).toBe(label)
-  await act(async () => {
-    release(toolResponse(['run_command', 'storage_read', 'storage_search']))
-    await pending
-  })
+  act(refresh.release)
   await vi.waitFor(() => {
     expect(container.querySelector('[aria-label="storage_search permission"]')).not.toBeNull()
   })
@@ -370,32 +381,38 @@ it.each([
   expect(submit).not.toHaveBeenCalled()
 })
 
-it('clears the retained tool preview when switching projects', async () => {
-  let release: (response: Response) => void = () => undefined
-  const pending = new Promise<Response>((resolve) => {
-    release = resolve
-  })
+it('waits for the catalog and clears stale built-in tools while loading a new project', async () => {
+  const catalogRequest = delayedResponse(() => Response.json(includedCatalog))
+  const nextPreview = delayedResponse(() => toolResponse([]))
   Providers = testProviders([
+    { method: 'GET', path: '/api/v1/tool-catalog', respond: catalogRequest.respond },
     previewToolsRoute(() => ['storage_read']),
     {
       method: 'POST',
       path: '/api/v1/orgs/org-test/projects/project-other/agent-configs/tools',
-      respond: () => pending,
+      respond: nextPreview.respond,
     },
   ])
   await renderAndFlush(<BasicFormHarness />)
   await vi.waitFor(() => {
-    expect(builtInToolsTrigger()).not.toBeNull()
+    expect(container.querySelector('output')?.getAttribute('data-pending')).toBe('false')
   })
+  expect(builtInToolsTrigger()).toBeNull()
+  expect(loadingIndicator()).not.toBeNull()
+
+  act(catalogRequest.release)
+  await vi.waitFor(() => {
+    expect(builtInToolsTrigger()).not.toBeNull()
+    expect(loadingIndicator()).toBeNull()
+  })
+
   await renderAndFlush(<BasicFormHarness projectId="project-other" />)
   expect(builtInToolsTrigger()).toBeNull()
-  expect(container.querySelector('output')?.getAttribute('data-pending')).toBe('true')
-  await act(async () => {
-    release(toolResponse([]))
-    await pending
-  })
+  expect(loadingIndicator()).not.toBeNull()
+
+  act(nextPreview.release)
   await vi.waitFor(() => {
-    expect(container.querySelector('output')?.getAttribute('data-pending')).toBe('false')
+    expect(loadingIndicator()).toBeNull()
   })
   expect(builtInToolsTrigger()).toBeNull()
 })
@@ -477,30 +494,51 @@ it('includes configured MCP servers in previews and removes them after deletion'
   })
 })
 
-it('shows a preview failure and lets the user retry without editing the draft', async () => {
-  let attempts = 0
+const savedConfig: CompiledAgentConfig = {
+  instruction: 'Test included tools.',
+  model: { configured_model_id: 'model-test' },
+  tools: { storage_read: { enabled: true, permission: alwaysAllowProfile.default_permission } },
+}
+
+it.each([
+  { scenario: 'preview', failCatalog: false, failPreview: true },
+  { scenario: 'catalog', failCatalog: true, failPreview: false },
+  { scenario: 'both', failCatalog: true, failPreview: true },
+  {
+    scenario: 'catalog in a saved configuration',
+    failCatalog: true,
+    failPreview: false,
+    saved: savedConfig,
+  },
+])('retries only failed tool requests ($scenario)', async ({ failCatalog, failPreview, saved }) => {
+  const unavailable = () => jsonResponse({ code: 'internal_error', message: 'Unavailable' }, 500)
+  const loadCatalog = vi.fn(() => Response.json(includedCatalog))
+  const loadPreview = vi.fn(() => toolResponse(['storage_read']))
+  if (failCatalog) loadCatalog.mockImplementationOnce(unavailable)
+  if (failPreview) loadPreview.mockImplementationOnce(unavailable)
   Providers = testProviders([
+    { method: 'GET', path: '/api/v1/tool-catalog', respond: loadCatalog },
     {
       method: 'POST',
       path: '/api/v1/orgs/org-test/projects/project-test/agent-configs/tools',
-      respond: () => {
-        attempts += 1
-        return attempts === 1
-          ? jsonResponse({ code: 'internal_error', message: 'Unavailable' }, 500)
-          : jsonResponse({ tools: [] })
-      },
+      respond: loadPreview,
     },
   ])
-  await renderAndFlush(<BasicFormHarness />)
+  await renderAndFlush(<BasicFormHarness saved={saved} />)
   await vi.waitFor(() => {
+    expect(loadingIndicator()).toBeNull()
     expect(container.querySelector('[role="alert"]')?.textContent).toContain('Couldn’t load tools')
   })
+  expect(container.querySelector('[role="alert"] button')?.closest('fieldset[disabled]')).toBeNull()
+  const draft = container.querySelector('output')?.textContent
   click('[role="alert"] button')
   await vi.waitFor(() => {
-    expect(attempts).toBe(2)
+    expect(builtInToolsTrigger()).not.toBeNull()
     expect(container.querySelector('[role="alert"]')).toBeNull()
   })
-  expect(builtInToolsTrigger()).toBeNull()
+  expect(loadCatalog).toHaveBeenCalledTimes(failCatalog ? 2 : 1)
+  expect(loadPreview).toHaveBeenCalledTimes(saved ? 0 : failPreview ? 2 : 1)
+  expect(container.querySelector('output')?.textContent).toBe(draft)
 })
 
 function clickLabel(label: string) {
@@ -705,15 +743,12 @@ it.each([
 ])(
   'handles explicit $tool when its source is removed before its first lookup completes',
   async (test) => {
-    let release: (response: Response) => void = () => undefined
-    const pending = new Promise<Response>((resolve) => {
-      release = resolve
-    })
+    const preview = delayedResponse(() => toolResponse([test.tool]))
     let removed = false
     Providers = testProviders([
       {
         ...previewToolsRoute(() => []),
-        respond: () => (removed ? toolResponse([]) : pending.then((response) => response.clone())),
+        respond: () => (removed ? toolResponse([]) : preview.respond()),
       },
     ])
     await renderAndFlush(
@@ -726,9 +761,7 @@ ${test.source}
     expect(container.querySelector('output')?.getAttribute('data-pending')).toBe('true')
     removed = true
     clickLabel(test.remove)
-    act(() => {
-      release(toolResponse([test.tool]))
-    })
+    act(preview.release)
     await vi.waitFor(() => {
       expect(container.querySelector('output')?.getAttribute('data-pending')).toBe('false')
       expect(container.querySelector('output')?.getAttribute('data-error')).toBe('false')

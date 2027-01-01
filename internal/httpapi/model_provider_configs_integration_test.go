@@ -81,6 +81,17 @@ func TestModelProviderConfigRoutesBackAgentConfigCompilation(t *testing.T) {
 		openLakeConfig["credential_secret_id"] != secretID {
 		t.Fatalf("preset did not materialize OpenLake provider config: %+v", openLakeConfig)
 	}
+	geminiConfig := createdModelProviderConfig(t, requestJSONWithHeaders(t, handler, http.MethodPost,
+		"/api/v1/orgs/"+project.OrgID+"/model-provider-configs",
+		`{"name":"gemini-secondary","preset":"gemini","credential_secret_id":"`+secretID+`"}`, "",
+		http.StatusCreated, authHeaders(project.AdminToken)))
+	if geminiConfig["api_format"] != "gemini-interactions" ||
+		geminiConfig["api_variant"] != "default" ||
+		geminiConfig["base_url"] != "https://generativelanguage.googleapis.com/v1" ||
+		geminiConfig["endpoint_path"] != "/interactions" ||
+		geminiConfig["auth_kind"] != "api_key_header" {
+		t.Fatalf("preset did not materialize Gemini provider config: %+v", geminiConfig)
+	}
 	gatewaySecretID := testutil.RequireType[string](t, requestJSONWithHeaders(t, handler, http.MethodPost,
 		"/api/v1/orgs/"+project.OrgID+"/secrets",
 		`{"owner":{"kind":"org"},"name":"gateway-key","material":{"kind":"generic","value":"gw-secret"}}`, "",
@@ -1006,6 +1017,19 @@ func TestGetModelCatalog(t *testing.T) {
 		http.StatusBadRequest,
 		authHeaders(project.AdminToken),
 	)
+	for _, apiVariant := range []string{"bedrock", "openrouter"} {
+		rejected := requestJSONWithHeaders(
+			t,
+			devHandler,
+			http.MethodPost,
+			"/api/v1/orgs/"+project.OrgID+"/model-provider-configs",
+			`{"name":"catalog-gemini-`+apiVariant+`","api_format":"gemini-interactions","api_variant":"`+apiVariant+`","base_url":"https://example.test","credential_secret_id":"`+testutil.RequireType[string](t, genericSecret["id"])+`"}`,
+			"",
+			http.StatusBadRequest,
+			authHeaders(project.AdminToken),
+		)
+		require.Contains(t, fmt.Sprint(rejected), "api_variant")
+	}
 	requestJSONWithHeaders(
 		t,
 		devHandler,
@@ -1039,6 +1063,31 @@ func TestGetModelCatalog(t *testing.T) {
 		"/api/v1/orgs/"+project.OrgID+"/model-provider-configs/"+sigV4ConfigID,
 		`{"credential_secret_id":"`+testutil.RequireType[string](t, genericSecret["id"])+`"}`, "",
 		http.StatusBadRequest, authHeaders(project.AdminToken))
+	const runtimeURL = "https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1"
+	configPath := "/api/v1/orgs/" + project.OrgID + "/model-provider-configs/"
+	requestJSONWithHeaders(t, devHandler, http.MethodPut, configPath+sigV4ConfigID,
+		`{"base_url":"`+runtimeURL+`"}`, "", http.StatusBadRequest, authHeaders(project.AdminToken))
+	requestJSONWithHeaders(t, devHandler, http.MethodPut, configPath+sigV4ConfigID,
+		`{"base_url":"`+runtimeURL+`","auth_options":{"service":"bedrock","region":"us-west-2"}}`,
+		"", http.StatusOK, authHeaders(project.AdminToken))
+	requestJSONWithHeaders(t, devHandler, http.MethodPut, configPath+sigV4ConfigID,
+		`{"endpoint_path":"/openai/v1"}`, "", http.StatusBadRequest, authHeaders(project.AdminToken))
+
+	noProbe := mustNewServer(t, project.Store, WithSecretKeyWrapper(integrationKeyWrapper()),
+		WithModelDiscoverer(func(context.Context, modelstore.ModelProviderConfigRecord, string, map[string]string) (
+			[]modelprovider.DiscoveredModel, error) {
+			t.Error("unexpected Bedrock Runtime catalog request")
+			return nil, errors.New("unexpected catalog request")
+		})).Handler()
+	createdRuntime := requestJSONWithHeaders(t, noProbe, http.MethodPost, strings.TrimSuffix(configPath, "/"),
+		`{"name":"catalog-runtime","api_format":"openai-responses","api_variant":"bedrock","base_url":"`+
+			runtimeURL+`","credential_secret_id":"`+testutil.RequireType[string](t, genericSecret["id"])+`"}`,
+		"", http.StatusCreated, authHeaders(project.AdminToken))
+	id := testutil.RequireType[string](t, createdModelProviderConfig(t, createdRuntime)["id"])
+	refreshed := requestJSONWithHeaders(t, noProbe, http.MethodGet, configPath+id+"/model-catalog",
+		"", "", http.StatusOK, authHeaders(project.AdminToken))
+	require.Equal(t, createdRuntime["model_catalog"], refreshed)
+	require.Equal(t, sigV4Catalog, refreshed)
 	updatedSigV4 := requestJSONWithHeaders(
 		t,
 		devHandler,

@@ -29,7 +29,7 @@ type fakeProtocol struct {
 	buildBody      json.RawMessage
 	seen           Response
 	consumedStream bool
-	streamBuilds   int
+	requestBuilds  int
 	streamAccept   string
 	streamResponse string
 	parseErr       error
@@ -73,27 +73,18 @@ func (p *fakeProtocol) ModelAPIVariant() modelprotocol.APIVariant {
 	return "default"
 }
 
-func (p *fakeProtocol) BuildRequest(context.Context, model.PrepareInput) (json.RawMessage, error) {
+func (p *fakeProtocol) BuildPayload(model.PrepareInput) (any, error) {
+	p.requestBuilds++
 	return p.buildBody, nil
 }
 
-func (p *fakeProtocol) ProjectRenderedMedia(modelcontext.Bundle) []modelcontext.RenderedMedia {
-	return nil
+func (p *fakeProtocol) ProjectMedia(modelcontext.Bundle) ([]modelcontext.RenderedMedia, model.ImageModels) {
+	return nil, model.ImageModels{}
 }
 
 func (p *fakeProtocol) ParseResponse(_ context.Context, response Response) (model.Response, error) {
 	p.seen = response
 	return model.Response{ID: "parsed"}, p.parseErr
-}
-
-func (p *fakeProtocol) BuildStreamRequest(body json.RawMessage) (json.RawMessage, error) {
-	p.streamBuilds++
-	var decoded map[string]json.RawMessage
-	if err := json.Unmarshal(body, &decoded); err != nil {
-		return nil, err
-	}
-	decoded["stream"] = json.RawMessage(`true`)
-	return json.Marshal(decoded)
 }
 
 func (p *fakeProtocol) StreamAccept() string {
@@ -124,7 +115,7 @@ func (p *fakeProtocol) ConsumeStream(
 }
 
 func TestClientPrepareDelegatesToProtocol(t *testing.T) {
-	protocol := &fakeProtocol{buildBody: json.RawMessage(`{"model":"fake","input":"prepared"}`)}
+	protocol := &fakeProtocol{buildBody: json.RawMessage(`{"model":"fake","input":"prepared","stream":true}`)}
 	client := Client{
 		ProviderModelSlug: "m",
 		Endpoint:          StaticEndpoint{BaseURL: "https://example.test", Path: "/respond"},
@@ -137,13 +128,13 @@ func TestClientPrepareDelegatesToProtocol(t *testing.T) {
 	if body["model"] != "fake" || body["input"] != "prepared" || body["stream"] != true {
 		t.Fatalf("prepared wire body = %+v, want protocol fields plus stream=true", body)
 	}
-	require.Equal(t, 1, protocol.streamBuilds, "stream request builds")
+	require.Equal(t, 1, protocol.requestBuilds, "protocol request builds")
 	require.Greater(t, prepared.InputTokenEstimate, 0, "prepared input token estimate")
 	require.NotContains(t, string(prepared.Body), "secret-token",
 		"prepared provider body must not include auth material: %s", prepared.Body)
 }
 
-func TestClientPrepareValidatesRouteWithoutProviderIO(t *testing.T) {
+func TestClientValidatesRequestsBeforeProviderIO(t *testing.T) {
 	roundTrips := 0
 	client := Client{
 		ProviderModelSlug: "m",
@@ -155,9 +146,14 @@ func TestClientPrepareValidatesRouteWithoutProviderIO(t *testing.T) {
 		})}},
 		Protocol: &fakeProtocol{buildBody: json.RawMessage(`{"input":"prepared"}`)},
 	}
-	_, err := client.Prepare(context.Background(), model.PrepareInput{})
+	_, err := client.Prepare(t.Context(), model.PrepareInput{})
 	require.NoError(t, err, "prepare")
-	require.Equal(t, 0, roundTrips, "prepare performed")
+	require.Zero(t, roundTrips, "preparation reached the provider")
+
+	_, err = client.RespondStream(t.Context(), model.Request{ProviderRequest: json.RawMessage(`{"input":`)})
+	require.ErrorAs(t, err, &SetupError{})
+	require.ErrorContains(t, err, "not valid JSON")
+	require.Zero(t, roundTrips, "malformed request reached the provider")
 }
 
 func TestClientPrepareRejectsDeterministicRouteErrors(t *testing.T) {
@@ -172,7 +168,7 @@ func TestClientPrepareRejectsDeterministicRouteErrors(t *testing.T) {
 		{
 			name:     "endpoint",
 			endpoint: StaticEndpoint{BaseURL: "api.example.test"},
-			want:     "endpoint URL",
+			want:     "model endpoint URL must use http or https: api.example.test",
 			wantKind: model.ErrorKindInvalidRequest,
 		},
 		{
@@ -186,14 +182,21 @@ func TestClientPrepareRejectsDeterministicRouteErrors(t *testing.T) {
 			name:     "header value",
 			endpoint: StaticEndpoint{BaseURL: "https://example.test"},
 			auth:     Headers{"X-Test": "bad\nvalue"},
-			want:     "invalid value",
+			want:     `invalid value for model route header "X-Test"`,
 			wantKind: model.ErrorKindInvalidRequest,
 		},
 		{
 			name:     "request body",
 			endpoint: StaticEndpoint{BaseURL: "https://example.test"},
 			body:     json.RawMessage(`{"input":`),
-			want:     "invalid JSON request",
+			want:     "model protocol built an invalid JSON request",
+			wantKind: model.ErrorKindInvalidRequest,
+		},
+		{
+			name:     "duplicate request field",
+			endpoint: StaticEndpoint{BaseURL: "https://example.test"},
+			body:     json.RawMessage(`{"input":{"text":"first","text":"second"}}`),
+			want:     "model protocol built an invalid JSON request",
 			wantKind: model.ErrorKindInvalidRequest,
 		},
 	}
@@ -204,14 +207,13 @@ func TestClientPrepareRejectsDeterministicRouteErrors(t *testing.T) {
 				body = json.RawMessage(`{"input":"x"}`)
 			}
 			client := Client{Endpoint: tt.endpoint, Auth: tt.auth, Protocol: &fakeProtocol{buildBody: body}}
-			_, err := client.Prepare(context.Background(), model.PrepareInput{})
-			require.Error(t, err, "prepare error")
-			require.Contains(t, err.Error(), tt.want, "prepare error")
-			var setupErr SetupError
-			require.ErrorAs(t, err, &setupErr, "prepare error = %T, want SetupError", err)
+			_, err := client.Prepare(t.Context(), model.PrepareInput{})
+			require.ErrorAs(t, err, &SetupError{})
 			providerErr, ok := model.ClassifyError(err)
-			require.True(t, ok, "setup error classification = %+v", providerErr)
-			require.Equal(t, tt.wantKind, providerErr.Kind, "setup error classification = %+v", providerErr)
+			require.True(t, ok)
+			require.Equal(t, tt.wantKind, providerErr.Kind)
+			require.Equal(t, tt.want, providerErr.Message)
+			require.NotNil(t, providerErr.Cause)
 			require.False(t, model.IsAmbiguousProviderOutcome(err), "preflight error is ambiguous: %v", err)
 		})
 	}
@@ -313,7 +315,7 @@ func TestClientRespondStreamSendsStoredRequestWithRouteHeaders(t *testing.T) {
 		t.Fatalf("sent stream body = %+v, want exact prepared fields", sentBody)
 	}
 	require.Equal(t, string(stored), string(sentBytes), "sent bytes = %s, want exact prepared bytes %s", sentBytes, stored)
-	require.Equal(t, 0, protocol.streamBuilds, "respond rebuilt the provider request")
+	require.Equal(t, 0, protocol.requestBuilds, "respond rebuilt the provider request")
 	if resp.ID != "parsed" || resp.ProviderRequestID != "req_route" ||
 		protocol.seen.Header.Get("X-Request-ID") != "req_route" ||
 		string(protocol.seen.Body) != `{"ok":true}` {

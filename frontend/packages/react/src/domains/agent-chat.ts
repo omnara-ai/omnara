@@ -3,6 +3,7 @@ import {
   type AgentEventStreamConnectionState,
   type AgentInput,
   type OmnaraClient,
+  type ToolCallUpdate,
 } from '@omnara/sdk'
 import { type QueryClient, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
@@ -46,6 +47,7 @@ import {
   useAgentInputBacklog,
 } from './agent-input-backlog'
 import { invalidateSubagentList, openAgentInteractionsQueryKey } from './agent-interactions'
+import { invalidateSubagentQueries } from './agents'
 import { invalidateBudgetQueries } from './budgets'
 import { ToolCallQueryRefresher } from './program-tool-calls'
 import { agentUsageQueryPredicate } from './usage'
@@ -360,6 +362,19 @@ export class AgentChatSession {
     this.notify()
   }
 
+  private refreshSubagentInteraction(update: ToolCallUpdate): void {
+    const parentAgentID = update.parent_agent_id
+    if (!update.interaction_update || update.agent_id === this.scope.agentID || !parentAgentID) {
+      return
+    }
+    void invalidateSubagentQueries(
+      this.queryClient,
+      this.scope.orgID,
+      this.scope.projectID,
+      parentAgentID,
+    )
+  }
+
   private handleStreamError(message: string): void {
     this.error = new Error(message)
     this.errorSource = 'stream'
@@ -423,6 +438,7 @@ export class AgentChatSession {
         else {
           this.toolCallQueries.refresh(parsed.update)
           this.toolCallUpdates.emit(parsed.update)
+          this.refreshSubagentInteraction(parsed.update)
         }
       }
     } catch (error) {

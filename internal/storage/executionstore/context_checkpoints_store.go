@@ -7,7 +7,6 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution"
-	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 )
 
@@ -55,17 +54,19 @@ func (s *Store) PublishContextCheckpoint(
 			if !result.Created {
 				return ContextCheckpointRecord{}, storeerr.ErrStateTransitionConflict
 			}
-			row, err := dbsqlc.New(unit.DB()).
-				GetContextCheckpoint(ctx,
-					dbsqlc.GetContextCheckpointParams{ProjectID: input.ProjectID,
-						AgentID: input.AgentID,
-						ID:      result.ID})
-			if err != nil {
-				return ContextCheckpointRecord{}, err
-			}
 			if err = unit.Commit(ctx, "publish context checkpoint"); err != nil {
 				return ContextCheckpointRecord{}, err
 			}
-			return contextCheckpointRecordFromGetSQLC(row), nil
+			return ContextCheckpointRecord{
+				ID:                             result.ID,
+				ProjectID:                      input.ProjectID,
+				AgentID:                        input.AgentID,
+				SummarizedThroughEventSequence: result.SourceEnd,
+				ProducerModelCallContextID:     input.ModelCallContextID,
+				CheckpointEventID:              result.Event.ID,
+				CheckpointEventSequence:        result.Event.Sequence,
+				Summary:                        input.Summary,
+				CreatedAt:                      result.CreatedAt,
+			}, nil
 		})
 }

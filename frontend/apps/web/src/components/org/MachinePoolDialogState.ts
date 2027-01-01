@@ -4,6 +4,7 @@ import type {
   MachinePool,
   UpdateMachinePoolRequest,
 } from '@omnara/sdk'
+import type { WebConfig } from '@omnara/sdk/browser'
 
 import {
   recordFromSecretRows,
@@ -44,8 +45,12 @@ export const machinePoolProviders = Object.entries(machinePoolProviderDefinition
   .map(([value, definition]) => ({ value, label: definition.label }))
   .sort((a, b) => a.label.localeCompare(b.label))
 
-export function machinePoolCreatableProviders(dockerPoolsEnabled: boolean) {
-  return machinePoolProviders.filter((option) => dockerPoolsEnabled || option.value !== 'docker')
+export function machinePoolCreatableProviders(webConfig?: WebConfig) {
+  return machinePoolProviders.filter(
+    ({ value }) =>
+      (value !== 'docker' || webConfig?.dockerPoolsEnabled) &&
+      (value !== 'kubernetes' || webConfig?.kubernetesPoolsEnabled),
+  )
 }
 
 function scopedProviderConfig(
@@ -198,6 +203,7 @@ export function machinePoolCreateRequest(values: MachinePoolFormValues): CreateM
     case 'arker':
     case 'docker':
     case 'freestyle':
+    case 'kubernetes':
     case 'modal':
     case 'tenki':
     case 'unikraft':
@@ -363,6 +369,7 @@ export function machinePoolUpdateRequest(
     case 'arker':
     case 'docker':
     case 'freestyle':
+    case 'kubernetes':
     case 'modal':
     case 'tenki':
     case 'unikraft':
@@ -459,6 +466,7 @@ function clusterMachinePoolUpdateRequest(
     case 'arker':
     case 'docker':
     case 'freestyle':
+    case 'kubernetes':
     case 'modal':
     case 'tenki':
     case 'unikraft':

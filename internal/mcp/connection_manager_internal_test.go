@@ -12,7 +12,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/omnara-ai/omnara/internal/agentconfig"
+	"github.com/omnara-ai/omnara/internal/secrets"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/storage/secretstore"
 )
 
 func TestSanitizeInitializationError(t *testing.T) {
@@ -171,5 +173,14 @@ func TestManagerConnectionRefusesRowOfAnotherConfig(t *testing.T) {
 		context.Background(), uuid.New(), uuid.New(), rowB, unauthenticated, "", "")
 	if err != nil || conn.EndpointURL != configB.URL {
 		t.Fatalf("connection for its own config = %+v, %v", conn, err)
+	}
+}
+
+func TestOAuthAccessTokenChecksPreviouslySavedURL(t *testing.T) {
+	for savedURL, wantErr := range map[string]error{"https://mcp.example.com/mcp ": nil, "#": ErrCredential} {
+		_, _, err := Manager{}.oauthAccessToken("docs", "https://mcp.example.com/mcp", secretstore.SecretPayloadRecord{
+			Payload: secrets.Payload{secrets.KeyAccessToken: "access", secrets.KeyMCPURL: savedURL},
+		})
+		require.ErrorIs(t, err, wantErr, "saved URL %q", savedURL)
 	}
 }

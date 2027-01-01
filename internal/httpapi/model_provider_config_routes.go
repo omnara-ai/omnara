@@ -417,8 +417,7 @@ func (s strictOpenAPIServer) providerModelCatalog(
 	orgID uuid.UUID,
 	record modelstore.ModelProviderConfigRecord,
 ) openapigen.ModelCatalog {
-	if record.APIVariant == modelprotocol.APIVariantBedrock &&
-		record.AuthKind == modelstore.ModelProviderAuthKindSigV4 {
+	if record.SkipCatalogProbe() {
 		models := []openapigen.DiscoveredProviderModel{}
 		return openapigen.ModelCatalog{
 			Status: openapigen.ModelCatalogStatusOk,
@@ -1400,6 +1399,13 @@ func applyModelProviderPreset(
 		*apiFormat = modelprotocol.APIFormatAnthropicMessages
 		*apiVariant = modelprotocol.APIVariantDefault
 		*baseURL = "https://api.anthropic.com/v1"
+		*endpointPath = modelstore.DefaultModelProviderEndpointPath(*apiFormat)
+		*authKind = modelstore.DefaultModelProviderAuthKind(*apiFormat)
+		*authOptions = modelstore.DefaultModelProviderAuthOptions(*apiFormat, *authKind)
+	case "gemini":
+		*apiFormat = modelprotocol.APIFormatGeminiInteractions
+		*apiVariant = modelprotocol.APIVariantDefault
+		*baseURL = "https://generativelanguage.googleapis.com/v1"
 		*endpointPath = modelstore.DefaultModelProviderEndpointPath(*apiFormat)
 		*authKind = modelstore.DefaultModelProviderAuthKind(*apiFormat)
 		*authOptions = modelstore.DefaultModelProviderAuthOptions(*apiFormat, *authKind)

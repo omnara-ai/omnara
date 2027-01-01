@@ -35,12 +35,14 @@ export function ProfileReferenceLink({
   )
 }
 
+export type AgentReference = Pick<Agent, 'id' | 'project_id' | 'agent_profile_id' | 'activity'>
+
 export function AgentReferenceLink({
   agent,
   name,
   view,
 }: {
-  agent: Agent
+  agent: AgentReference
   name: string
   view: AgentViewMode
 }) {

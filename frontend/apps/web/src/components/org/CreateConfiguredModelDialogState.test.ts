@@ -37,7 +37,7 @@ describe('configured model drafts', () => {
       name: discovered.slug,
       contextWindowTokens: '262144',
       maxOutputTokens: '16384',
-      supportsReasoning: false,
+      supportsReasoning: true,
       supportedReasoningEfforts: [],
     })
     expect(configuredModelDraftError(draft)).toBe('')
@@ -47,8 +47,10 @@ describe('configured model drafts', () => {
       context_window_tokens: 262_144,
       max_output_tokens: 16_384,
       supports_tools: true,
-      supports_reasoning: false,
+      supports_reasoning: true,
     })
+    const responses = configuredModelDraft(discovered, undefined, 'openai-responses')
+    expect(responses.supportsReasoning).toBe(false)
   })
 
   it('keeps the reasoning support a discovered model reports', () => {

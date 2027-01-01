@@ -29,7 +29,7 @@ func (s *Store) RotateProjectAvailableOAuthSecret(
 	}
 	material, err := secrets.CanonicalizeMaterial(input.Material)
 	if err != nil {
-		return SecretRecord{}, invalidSecretRequest("%v", err)
+		return SecretRecord{}, storeerr.Tag(storeerr.ErrInvalidSecretRequest, err)
 	}
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {

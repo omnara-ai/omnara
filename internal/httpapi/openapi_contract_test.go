@@ -387,6 +387,7 @@ func TestOpenAPINamePropertiesUseExplicitContracts(t *testing.T) {
 		"Integration.name":                                        "#/components/schemas/IntegrationName",
 		"CreateIntegrationRequest.name":                           "#/components/schemas/IntegrationName",
 		"Agent.name":                                              "#/components/schemas/AgentName",
+		"AgentSubagentTreeNode.name":                              "#/components/schemas/AgentName",
 		"AgentInteraction.agent_name":                             "#/components/schemas/AgentName",
 		"IntegrationSubscription.agent_name":                      "#/components/schemas/AgentName",
 		"CreateAgentRequest.name":                                 "#/components/schemas/AgentName",
@@ -1059,6 +1060,20 @@ func TestOpenAPIRequestValidatorEnforcesMachinePoolProviderShape(t *testing.T) {
 		{
 			name: "docker missing cpu",
 			body: `{"provider":"docker",` + common +
+				`,"default_machine_memory_mb":4096,"max_total_cpu":8,"max_total_memory_mb":16384,` +
+				`"max_machine_cpu":4,"max_machine_memory_mb":8192}`,
+			want: http.StatusBadRequest,
+		},
+		{
+			name: "kubernetes",
+			body: `{"provider":"kubernetes",` + common +
+				`,"default_machine_cpu":2,"default_machine_memory_mb":4096,` +
+				`"max_total_cpu":8,"max_total_memory_mb":16384,"max_machine_cpu":4,"max_machine_memory_mb":8192}`,
+			want: http.StatusNoContent,
+		},
+		{
+			name: "kubernetes missing cpu",
+			body: `{"provider":"kubernetes",` + common +
 				`,"default_machine_memory_mb":4096,"max_total_cpu":8,"max_total_memory_mb":16384,` +
 				`"max_machine_cpu":4,"max_machine_memory_mb":8192}`,
 			want: http.StatusBadRequest,

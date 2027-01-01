@@ -201,7 +201,7 @@ func TestCronTriggerRoutes(t *testing.T) {
 		`{"target":{"type":"profile","agent_profile_id":"` + profileID + `"}}`,
 		`{"target":{"type":"agent","agent_id":"` + otherAgentID + `","delivery_mode":"queued"}}`,
 		`{"message_template":"before\u0000after"}`,
-		`{"message_template":"before{{printf \"%c\" 0}}"}`,
+		`{"message_template":"{{if .trigger.last_fired_at}}{{range 1000000000000000}}{{end}}{{end}}"}`,
 	} {
 		requestJSONWithHeaders(t, handler, http.MethodPatch, triggersPath+"/"+agentTriggerID,
 			body, "", http.StatusBadRequest, authHeaders(project.AdminToken))

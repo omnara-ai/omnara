@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,15 +28,14 @@ import (
 type Protocol interface {
 	APIFormat() modelprotocol.APIFormat
 	ModelAPIVariant() modelprotocol.APIVariant
-	BuildRequest(context.Context, model.PrepareInput) (json.RawMessage, error)
-	ProjectRenderedMedia(modelcontext.Bundle) []modelcontext.RenderedMedia
+	BuildPayload(model.PrepareInput) (any, error)
+	ProjectMedia(modelcontext.Bundle) ([]modelcontext.RenderedMedia, model.ImageModels)
 	ParseResponse(context.Context, Response) (model.Response, error)
 }
 
 type StreamProtocol interface {
 	StreamAccept() string
 	IsStreamingResponse(contentType string) bool
-	BuildStreamRequest(body json.RawMessage) (json.RawMessage, error)
 	ConsumeStream(
 		ctx context.Context,
 		body io.Reader,
@@ -265,11 +265,15 @@ func (t HTTPTransport) errorResponseByteLimit() int64 {
 }
 
 type SetupError struct {
-	Kind model.ErrorKind
-	Err  error
+	Kind    model.ErrorKind
+	Message string
+	Err     error
 }
 
 func (e SetupError) Error() string {
+	if e.Message != "" {
+		return e.Message
+	}
 	if e.Err == nil {
 		return "model route setup failed"
 	}
@@ -292,17 +296,6 @@ func (e SetupError) ProviderErrorClassification() model.ProviderError {
 	}
 }
 
-func (t HTTPTransport) validateRequest(
-	ctx context.Context,
-	endpoint string,
-	body json.RawMessage,
-	auth Auth,
-	streamMediaType string,
-) error {
-	_, err := t.newRequest(ctx, endpoint, body, auth, streamMediaType)
-	return err
-}
-
 func (t HTTPTransport) newRequest(
 	ctx context.Context,
 	endpoint string,
@@ -310,9 +303,6 @@ func (t HTTPTransport) newRequest(
 	auth Auth,
 	streamMediaType string,
 ) (*http.Request, error) {
-	if !json.Valid(body) {
-		return nil, SetupError{Err: errors.New("model provider request body is not valid JSON")}
-	}
 	method := t.Method
 	if method == "" {
 		method = http.MethodPost
@@ -391,14 +381,29 @@ func (c Client) Capabilities() model.Capabilities {
 	return c.ModelCapabilities
 }
 
-func (c Client) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontext.RenderedMedia {
-	if c.Protocol == nil {
-		return nil
+func (c Client) Prepare(ctx context.Context, input model.PrepareInput) (model.PreparedRequest, error) {
+	prepared, err := c.Project(ctx, input)
+	if err != nil {
+		return model.PreparedRequest{}, err
 	}
-	return c.Protocol.ProjectRenderedMedia(bundle)
+	endpoint, err := c.Endpoint.URL()
+	if err != nil {
+		return model.PreparedRequest{}, SetupError{Err: err}
+	}
+	streamMediaType := ""
+	if streamProtocol, ok := c.Protocol.(StreamProtocol); ok {
+		streamMediaType = streamProtocol.StreamAccept()
+	}
+	if err := c.validateWithCredentials(ctx, endpoint, prepared.Body, streamMediaType); err != nil {
+		return model.PreparedRequest{}, err
+	}
+	return prepared, nil
 }
 
-func (c Client) Prepare(ctx context.Context, input model.PrepareInput) (model.PreparedRequest, error) {
+func (c Client) Project(ctx context.Context, input model.PrepareInput) (model.PreparedRequest, error) {
+	if err := ctx.Err(); err != nil {
+		return model.PreparedRequest{}, err
+	}
 	if c.Protocol == nil {
 		return model.PreparedRequest{}, SetupError{Err: errors.New("model route protocol is required")}
 	}
@@ -409,36 +414,34 @@ func (c Client) Prepare(ctx context.Context, input model.PrepareInput) (model.Pr
 	if err != nil {
 		return model.PreparedRequest{}, SetupError{Err: err}
 	}
-	body, err := c.Protocol.BuildRequest(ctx, input)
+	media, models := c.Protocol.ProjectMedia(input.Context)
+	omissions, err := models.RenderImages(ctx, media, input.Context)
+	if err != nil {
+		return model.PreparedRequest{}, err
+	}
+	input.Context.RenderedMedia = media
+	payload, err := c.Protocol.BuildPayload(input)
 	if err != nil {
 		return model.PreparedRequest{}, SetupError{Err: err}
 	}
-	if !json.Valid(body) {
-		return model.PreparedRequest{}, SetupError{Err: errors.New("model protocol built an invalid JSON request")}
+	body, estimate, err := modelcontext.MarshalRequest(payload)
+	var fingerprint string
+	if err == nil {
+		fingerprint, err = model.RequestInputFingerprint(body, endpoint)
 	}
-	streamMediaType := ""
+	if err != nil {
+		return model.PreparedRequest{}, SetupError{Message: "model protocol built an invalid JSON request", Err: err}
+	}
 	if streamProtocol, ok := c.Protocol.(StreamProtocol); ok {
-		streamBody, streamErr := streamProtocol.BuildStreamRequest(body)
-		if streamErr != nil {
-			return model.PreparedRequest{}, SetupError{Err: streamErr}
-		}
-		if !json.Valid(streamBody) {
-			return model.PreparedRequest{}, SetupError{Err: errors.New("model protocol built an invalid JSON stream request")}
-		}
-		body = streamBody
-		streamMediaType = streamProtocol.StreamAccept()
+		streamMediaType := streamProtocol.StreamAccept()
 		if strings.TrimSpace(streamMediaType) == "" {
 			return model.PreparedRequest{}, SetupError{Err: errors.New("model stream media type is required")}
 		}
 	}
-	if err := c.validateWithCredentials(ctx, endpoint, body, streamMediaType); err != nil {
-		return model.PreparedRequest{}, err
-	}
-	renderedMedia := c.Protocol.ProjectRenderedMedia(input.Context)
-	inputTokenEstimate := modelcontext.EstimatePreparedRequest(body, renderedMedia)
+	sent := slices.DeleteFunc(media, func(part modelcontext.RenderedMedia) bool { return part.OmissionReason != "" })
 	return model.PreparedRequest{
-		Body: body, InputTokenEstimate: inputTokenEstimate, RenderedMedia: renderedMedia,
-		InputFingerprint: model.RequestInputFingerprint(body, endpoint),
+		Body: body, InputTokenEstimate: estimate, RenderedMedia: sent,
+		InputFingerprint: fingerprint, MediaOmissions: omissions,
 	}, nil
 }
 
@@ -449,7 +452,7 @@ func (c Client) validateWithCredentials(
 	streamMediaType string,
 ) error {
 	auths := CredentialAuths(c.Auth, c.Credentials)
-	err := c.Transport.validateRequest(ctx, endpoint, body, auths[0], streamMediaType)
+	_, err := c.Transport.newRequest(ctx, endpoint, body, auths[0], streamMediaType)
 	if !credentialUnavailable(err) {
 		return err
 	}
@@ -457,7 +460,7 @@ func (c Client) validateWithCredentials(
 		if ctx.Err() != nil {
 			break
 		}
-		if c.Transport.validateRequest(ctx, endpoint, body, auth, streamMediaType) == nil {
+		if _, authErr := c.Transport.newRequest(ctx, endpoint, body, auth, streamMediaType); authErr == nil {
 			return nil
 		}
 	}

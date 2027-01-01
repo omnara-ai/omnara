@@ -166,6 +166,13 @@ jobs:
           export OMNARA_DOCKER_TEST_CREDENTIAL OMNARA_DOCKER_TEST_HOST=https://localhost:2376
           go test -count=1 -v -run '^TestDockerProviderLiveSmoke$' ./internal/machinepool/providers/docker
 
+      - uses: ./.github/actions/setup-kubernetes
+        if: ${{ !cancelled() }}
+
+      - name: Kubernetes provider smoke test
+        if: ${{ !cancelled() }}
+        run: go test -count=1 -v -run '^TestKubernetesProviderLiveSmoke$' ./internal/machinepool/providers/kubernetes
+
       - name: Memory NFS test
         if: ${{ !cancelled() }}
         run: |

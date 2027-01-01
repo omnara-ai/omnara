@@ -64,6 +64,7 @@ export const commandGroups: CommandGroup[] = [
         fn: sdk.getAgent,
         format: formatRecord(),
         path: schemas.zGetAgentPath,
+        query: schemas.zGetAgentQuery,
       }),
       agentWaitOp,
       op({

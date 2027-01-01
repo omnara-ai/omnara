@@ -166,8 +166,9 @@ repeats what they say.
 ## 6. Finish the agent config
 
 1. `npx omnara grant models list --json`: each item has `model.provider_config` and
-   `model.name`. Use `anthropic/claude-sonnet-5.5` on `omnara-openrouter` if it's
-   granted (the guide was tested with it), otherwise the strongest model on the list
+   `model.name`. Use `anthropic/claude-sonnet-5.6` on `omnara-openrouter` if it's
+   granted (the guide was tested with `anthropic/claude-sonnet-5.5`), otherwise
+   the strongest model on the list
    that is good at tool use. These are `{{MODEL_PROVIDER_CONFIG}}` and `{{MODEL_NAME}}`.
 2. Replace `{{PRODUCT}}` everywhere.
 3. Show only: leave the config as it is. In step 8 you pass `doMode: false` to the

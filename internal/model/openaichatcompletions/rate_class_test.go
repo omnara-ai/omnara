@@ -30,11 +30,11 @@ func parseChatBody(t *testing.T, fields string) model.Response {
 func TestChatResponseRecordsTierAndXAICost(t *testing.T) {
 	resp := parseChatBody(t, `"service_tier":"priority","usage":{"prompt_tokens":187,"completion_tokens":2,`+
 		`"total_tokens":189,"cost_in_usd_ticks":1043500}`)
-	require.Equal(t, modelenvelope.OpenAIMetadata{ServiceTier: "priority"}, resp.ProviderMetadata.OpenAI)
+	require.Equal(t, modelenvelope.ProviderMetadata{ServiceTier: "priority"}, resp.ProviderMetadata)
 	require.Equal(t, modelenvelope.ProviderReportedCostUSD("0.00010435"), resp.ProviderReportedCostUSD)
 
 	zero := parseChatBody(t, `"usage":{"prompt_tokens":1,"completion_tokens":1,"cost_in_usd_ticks":0}`)
-	require.Equal(t, modelenvelope.OpenAIMetadata{}, zero.ProviderMetadata.OpenAI)
+	require.Equal(t, modelenvelope.ProviderMetadata{}, zero.ProviderMetadata)
 	require.Equal(t, modelenvelope.ProviderReportedCostUSD("0"), zero.ProviderReportedCostUSD)
 }
 
@@ -84,11 +84,12 @@ func TestOpenRouterCostIgnoresTopLevelCost(t *testing.T) {
 func TestChatResponseRecordsInputAudioTokens(t *testing.T) {
 	resp := parseChatBody(t,
 		`"usage":{"prompt_tokens":500,"completion_tokens":2,"prompt_tokens_details":{"audio_tokens":400}}`)
-	require.Equal(t, 400, resp.ProviderMetadata.OpenAI.InputAudioTokens)
+	require.Equal(t, 400, resp.ProviderMetadata.InputAudioTokens)
+	require.Nil(t, resp.ProviderMetadata.CachedAudioTokens)
 
 	unreadable := parseChatBody(t,
 		`"usage":{"prompt_tokens":500,"completion_tokens":2,"prompt_tokens_details":{"audio_tokens":"400"}}`)
-	require.Zero(t, unreadable.ProviderMetadata.OpenAI.InputAudioTokens)
+	require.Zero(t, unreadable.ProviderMetadata.InputAudioTokens)
 }
 
 func TestChatUsageCountsThinkingFromTotalTokens(t *testing.T) {
@@ -150,7 +151,7 @@ func TestChatStreamReadsTierAndXAICostFromFinalChunk(t *testing.T) {
 	)
 	resp, err := consumeChatCompletionsStream(t, stream, &chatRecordingSink{}, modelprotocol.APIVariantDefault)
 	require.NoError(t, err)
-	require.Equal(t, modelenvelope.OpenAIMetadata{ServiceTier: "flex"}, resp.ProviderMetadata.OpenAI)
+	require.Equal(t, modelenvelope.ProviderMetadata{ServiceTier: "flex"}, resp.ProviderMetadata)
 	require.Equal(t, modelenvelope.ProviderReportedCostUSD("0.00010435"), resp.ProviderReportedCostUSD)
 	require.Equal(t, 2, resp.Usage.OutputTokens.Count)
 }

@@ -30,9 +30,11 @@ type Client struct {
 	ModelCapabilities     model.Capabilities
 	APIVariant            modelprotocol.APIVariant
 	APIVariantOptions     json.RawMessage
+	BedrockGateway        bool
 }
 
 var _ modelcontext.MediaProjector = Client{}
+var _ model.Client = Client{}
 
 func (c Client) RequestedProviderModelSlug() string {
 	return c.ProviderModelSlug
@@ -52,7 +54,7 @@ func (c Client) supportsThinkingBindingControls() bool {
 
 // Bedrock InvokeModel takes betas in the body rather than a header.
 func (c Client) supportsPerMessageEffort() bool {
-	if c.ModelAPIVariant() != modelprotocol.APIVariantDefault {
+	if c.BedrockGateway || c.ModelAPIVariant() != modelprotocol.APIVariantDefault {
 		return false
 	}
 	if model.IsOpenRouterHost(c.endpoint().ResolvedBaseURL()) {
@@ -61,12 +63,17 @@ func (c Client) supportsPerMessageEffort() bool {
 	return model.ClaudeSupportsPerMessageEffort(c.ProviderModelSlug)
 }
 
+func (c Client) providerRoute() model.ProviderRoute {
+	return model.ProviderRouteForClient(c, c.endpoint().ResolvedBaseURL())
+}
+
 func (c Client) Capabilities() model.Capabilities {
 	return c.ModelCapabilities
 }
 
 func (c Client) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontext.RenderedMedia {
-	return (protocol{client: c}).ProjectRenderedMedia(bundle)
+	media, _ := (protocol{client: c}).ProjectMedia(bundle)
+	return media
 }
 
 type protocol struct {

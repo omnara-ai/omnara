@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/omnara-ai/omnara/internal/agentconfig"
@@ -46,6 +47,7 @@ type Client interface {
 	APIFormat() modelprotocol.APIFormat
 	ModelAPIVariant() modelprotocol.APIVariant
 	Capabilities() Capabilities
+	Project(ctx context.Context, input PrepareInput) (PreparedRequest, error)
 	Prepare(ctx context.Context, input PrepareInput) (PreparedRequest, error)
 	Respond(ctx context.Context, input Request) (Response, error)
 }
@@ -81,29 +83,23 @@ func MediaProjectorForClient(client Client) modelcontext.MediaProjector {
 	if !ok {
 		return nil
 	}
-	if CapabilitiesForClient(client).AllowsInputModality(modelcontext.InputModalityImage) {
-		return projector
-	}
-	return imagelessMediaProjector{projector: projector}
+	return modalityMediaProjector{projector: projector, capabilities: CapabilitiesForClient(client)}
 }
 
-type imagelessMediaProjector struct {
-	projector modelcontext.MediaProjector
+// modalityMediaProjector omits historical media whose input modality the model
+// does not allow, so a conversation survives a switch to a model with fewer
+// modalities. Opening media is kept so that sending it reports the unsupported
+// modality instead of silently dropping what the user just attached.
+type modalityMediaProjector struct {
+	projector    modelcontext.MediaProjector
+	capabilities Capabilities
 }
 
-func (p imagelessMediaProjector) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontext.RenderedMedia {
-	opening := make(map[modelcontext.MediaOccurrenceRef]bool)
-	for _, occurrence := range modelcontext.ResolvedMediaOccurrences(bundle) {
-		opening[occurrence.Ref] = occurrence.Opening
-	}
-	var rendered []modelcontext.RenderedMedia
-	for _, media := range p.projector.ProjectRenderedMedia(bundle) {
-		if media.Media.Kind == modelcontext.AttachmentKindImage && !opening[media.Occurrence] {
-			continue
-		}
-		rendered = append(rendered, media)
-	}
-	return rendered
+func (p modalityMediaProjector) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontext.RenderedMedia {
+	return slices.DeleteFunc(p.projector.ProjectRenderedMedia(bundle), func(media modelcontext.RenderedMedia) bool {
+		modality := media.InputModality()
+		return modality != "" && !p.capabilities.AllowsInputModality(modality) && !media.Opening
+	})
 }
 
 func APIVariantForClient(client Client) modelprotocol.APIVariant {
@@ -140,13 +136,30 @@ func ProviderReplayIdentityForClient(
 	}
 }
 
+// GeminiSkipThoughtSignature is the documented placeholder signature that lets
+// Gemini accept a function call whose original thought signature is unavailable.
+const GeminiSkipThoughtSignature = "skip_thought_signature_validator"
+
 // ProviderReplaySlugsCompatible reports whether replay produced under one model
 // slug can be sent to another on the same provider route. Claude models accept
-// each other's signed thinking, so a conversation's replay outlives a switch.
+// each other's signed thinking, and Gemini models accept each other's signed
+// thought steps, so a conversation's replay outlives a switch.
 func ProviderReplaySlugsCompatible(apiFormat modelprotocol.APIFormat, source, target string) bool {
-	return source == target ||
-		apiFormat == modelprotocol.APIFormatAnthropicMessages &&
-			IsClaudeFamilyModelSlug(source) && IsClaudeFamilyModelSlug(target)
+	if source == target {
+		return true
+	}
+	switch apiFormat {
+	case modelprotocol.APIFormatAnthropicMessages:
+		return IsClaudeFamilyModelSlug(source) && IsClaudeFamilyModelSlug(target)
+	case modelprotocol.APIFormatGeminiInteractions:
+		return isGeminiFamilyModelSlug(source) && isGeminiFamilyModelSlug(target)
+	default:
+		return false
+	}
+}
+
+func isGeminiFamilyModelSlug(providerModelSlug string) bool {
+	return strings.HasPrefix(normalizedProviderModelName(providerModelSlug), "gemini-")
 }
 
 func CapabilitiesForClient(client Client) Capabilities {
@@ -167,19 +180,23 @@ type ResolvedClient struct {
 }
 
 type PrepareInput struct {
+	history *modelcontext.HistoryBuilder
 	Context modelcontext.Bundle
 	Policy  RequestPolicy
 }
 
+func (in PrepareInput) History() ([]modelcontext.HistoryEntry, error) {
+	return in.history.Build(in.Context)
+}
+
 type PreparedRequest struct {
-	// Body is the exact JSON byte sequence authorized by Prepare and passed to
-	// the provider transport. Respond must not rebuild or mutate it.
 	Body                   json.RawMessage
 	InputFingerprint       string
 	InputTokenEstimate     int
 	InputBudget            InputBudgetAssessment
 	MaxOutputTokens        int
 	RenderedMedia          []modelcontext.RenderedMedia
+	MediaOmissions         MediaOmissions
 	UsesProviderInputUsage bool
 }
 
@@ -220,14 +237,10 @@ func PrepareForSend(
 	if err := limits.Validate(input.Policy.MaxOutputTokens, input.ErrorSource); err != nil {
 		return PreparedRequest{}, err
 	}
-	if err := validateRequestModalities(
-		input.Context,
-		client,
-		input.ErrorSource,
-	); err != nil {
+	capabilities := CapabilitiesForClient(client)
+	if err := capabilities.validateRequestModalities(input.Context.RenderedMedia, input.ErrorSource); err != nil {
 		return PreparedRequest{}, err
 	}
-	capabilities := CapabilitiesForClient(client)
 	window := workingInputWindow(capabilities, input.Policy, limits)
 	if input.ReserveFullOutputAllowance {
 		window.OutputReserveTokens = input.Policy.MaxOutputTokens
@@ -239,54 +252,66 @@ func PrepareForSend(
 				"Increase the context window or reduce the configured thinking budget.",
 		}
 	}
-	prepared, err := prepareRequest(ctx, client, input)
+	render := PrepareInput{Context: input.Context, Policy: input.Policy, history: &modelcontext.HistoryBuilder{}}
+	prepared, err := prepareRequest(ctx, client, render, input.ErrorSource)
 	if err != nil {
 		return PreparedRequest{}, err
 	}
-	applyRequestInputMeasurement(ctx, &prepared, client, input)
+	applyRequestInputMeasurement(ctx, &prepared, client, render)
 	usable := window.UsableInputTokens()
 	if !input.ReserveFullOutputAllowance && input.Policy.MaxOutputTokens > 0 && prepared.InputTokenEstimate <= usable {
 		remaining := capabilities.ContextWindowTokens - window.SafetyMarginTokens - prepared.InputTokenEstimate
 		if remaining < input.Policy.MaxOutputTokens {
 			usable = prepared.InputTokenEstimate
-			input.Policy.MaxOutputTokens = remaining
+			render.Policy.MaxOutputTokens = remaining
 			measured := prepared
-			prepared, err = prepareRequest(ctx, client, input)
+			prepared, err = prepareRequest(ctx, client, render, input.ErrorSource)
 			if err != nil {
 				return PreparedRequest{}, err
 			}
-			if measured.UsesProviderInputUsage && measured.InputFingerprint != "" &&
-				measured.InputFingerprint == prepared.InputFingerprint {
+			if measured.UsesProviderInputUsage && measured.InputFingerprint == prepared.InputFingerprint {
 				prepared.InputTokenEstimate = measured.InputTokenEstimate
 				prepared.UsesProviderInputUsage = true
 			} else {
-				applyRequestInputMeasurement(ctx, &prepared, client, input)
+				applyRequestInputMeasurement(ctx, &prepared, client, render)
 			}
 		}
 	}
-	prepared.MaxOutputTokens = input.Policy.MaxOutputTokens
+	if err := ctx.Err(); err != nil {
+		return PreparedRequest{}, err
+	}
+	if err := capabilities.validateMedia(prepared.RenderedMedia, input.ErrorSource); err != nil {
+		return PreparedRequest{}, err
+	}
+	prepared.MaxOutputTokens = render.Policy.MaxOutputTokens
 	prepared.InputBudget = InputBudgetAssessment{
 		EstimatedInputTokens: prepared.InputTokenEstimate, UsableInputTokens: usable,
 	}
 	return prepared, nil
 }
 
-func prepareRequest(ctx context.Context, client Client, input PrepareForSendInput) (PreparedRequest, error) {
-	prepared, err := client.Prepare(ctx, PrepareInput{Context: input.Context, Policy: input.Policy})
+func prepareRequest(ctx context.Context, client Client, input PrepareInput, source string) (PreparedRequest, error) {
+	prepared, err := client.Prepare(ctx, input)
 	if err != nil {
 		return PreparedRequest{}, err
 	}
 	if len(prepared.Body) == 0 {
 		return PreparedRequest{}, ProviderError{
-			Kind: ErrorKindInvalidRequest, Source: input.ErrorSource, Code: "empty_prepared_request",
+			Kind: ErrorKindInvalidRequest, Source: source, Code: "empty_prepared_request",
 			Message: "The configured model produced an empty provider request.",
 		}
 	}
 	if prepared.InputFingerprint == "" {
-		prepared.InputFingerprint = RequestInputFingerprint(prepared.Body, "")
+		prepared.InputFingerprint, err = RequestInputFingerprint(prepared.Body, "")
+		if err != nil {
+			return PreparedRequest{}, ProviderError{
+				Kind: ErrorKindInvalidRequest, Source: source, Code: "invalid_prepared_request",
+				Message: "The configured model produced an invalid provider request.", Cause: err,
+			}
+		}
 	}
 	if prepared.InputTokenEstimate <= 0 {
-		prepared.InputTokenEstimate = modelcontext.EstimatePreparedRequest(prepared.Body, input.Context.RenderedMedia)
+		prepared.InputTokenEstimate = modelcontext.EstimateSerializedTextTokens(prepared.Body)
 	}
 	return prepared, nil
 }
@@ -344,35 +369,34 @@ func OutputTokenLimitsForClient(
 	}
 }
 
-func validateRequestModalities(bundle modelcontext.Bundle, client Client, errorSource string) error {
-	capabilities := CapabilitiesForClient(client)
-	if len(capabilities.InputModalities) > 0 {
-		if !containsModality(capabilities.InputModalities, modelcontext.InputModalityText) {
+func (c Capabilities) validateMedia(media []modelcontext.RenderedMedia, source string) error {
+	for _, item := range media {
+		if modality := item.InputModality(); modality != "" && !c.AllowsInputModality(modality) {
 			return ProviderError{
-				Kind:    ErrorKindInvalidRequest,
-				Source:  errorSource,
-				Code:    "unsupported_input_modality",
-				Message: "The live model grant does not allow the text input required by this agent request.",
-			}
-		}
-		for _, media := range bundle.RenderedMedia {
-			modality := media.InputModality()
-			if modality != "" && !containsModality(capabilities.InputModalities, modality) {
-				return ProviderError{
-					Kind:   ErrorKindInvalidRequest,
-					Source: errorSource,
-					Code:   "unsupported_input_modality",
-					Message: "The live model grant does not allow " + modality +
-						" input required by this agent request.",
-				}
+				Kind: ErrorKindInvalidRequest, Source: source, Code: "unsupported_input_modality",
+				Message: "The live model grant does not allow " + modality + " input required by this agent request.",
 			}
 		}
 	}
-	if len(capabilities.OutputModalities) > 0 &&
-		!containsModality(capabilities.OutputModalities, modelcontext.InputModalityText) {
+	return nil
+}
+
+func (c Capabilities) validateRequestModalities(media []modelcontext.RenderedMedia, source string) error {
+	if !c.AllowsInputModality(modelcontext.InputModalityText) {
 		return ProviderError{
 			Kind:    ErrorKindInvalidRequest,
-			Source:  errorSource,
+			Source:  source,
+			Code:    "unsupported_input_modality",
+			Message: "The live model grant does not allow the text input required by this agent request.",
+		}
+	}
+	if err := c.validateMedia(media, source); err != nil {
+		return err
+	}
+	if len(c.OutputModalities) > 0 && !containsModality(c.OutputModalities, modelcontext.InputModalityText) {
+		return ProviderError{
+			Kind:    ErrorKindInvalidRequest,
+			Source:  source,
 			Code:    "unsupported_output_modality",
 			Message: "The live model grant does not allow the text output required by this agent runtime.",
 		}

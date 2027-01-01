@@ -54,6 +54,7 @@ const (
 func discoverModels(
 	ctx context.Context,
 	client *http.Client,
+	modelsDev *modelsDevCatalog,
 	providerConfig modelstore.ModelProviderConfigRecord,
 	apiKey string,
 	headers map[string]string,
@@ -62,7 +63,15 @@ func discoverModels(
 	if err != nil {
 		return nil, err
 	}
-	if providerConfig.APIVariant == modelprotocol.APIVariantBedrock {
+	endpoint := providerConfig.BedrockEndpoint()
+	defaultVariant := providerConfig.APIVariant == modelprotocol.APIVariantDefault
+	mantle := defaultVariant && endpoint.Service == "bedrock-mantle"
+	bedrock := providerConfig.APIVariant == modelprotocol.APIVariantBedrock
+	gateway := endpoint.GatewayPrefix != "" && (defaultVariant || bedrock)
+	manualBedrock := bedrock && !gateway
+	headerAuth, ok := auth.(route.HeaderAuth)
+	if manualBedrock ||
+		(mantle && ok && strings.EqualFold(headerAuth.Header, "x-api-key")) {
 		auth = route.BearerToken{Token: apiKey}
 	} else if providerConfig.APIFormat == modelprotocol.APIFormatAnthropicMessages {
 		auth = route.Chain{auth, route.Headers{"Anthropic-Version": anthropicmessages.APIVersion}}
@@ -72,6 +81,9 @@ func discoverModels(
 	}
 	ctx, cancel := context.WithTimeout(ctx, discoveryRequestTimeout)
 	defer cancel()
+	if providerConfig.APIFormat == modelprotocol.APIFormatGeminiInteractions {
+		return discoverGeminiModels(ctx, client, modelsDev, providerConfig.BaseURL, auth)
+	}
 	if providerConfig.APIVariant == modelprotocol.APIVariantOpenRouter {
 		body, err := getDiscoveryEndpoint(
 			ctx, client, providerConfig.BaseURL, "/key", "OpenRouter key endpoint",
@@ -89,14 +101,20 @@ func discoverModels(
 	}
 	modelsBaseURL := providerConfig.BaseURL
 	modelsPath := "/models"
-	if providerConfig.APIVariant == modelprotocol.APIVariantBedrock {
+	switch {
+	case manualBedrock || mantle:
 		parsed, err := url.Parse(modelsBaseURL)
 		if err != nil {
 			return nil, err
 		}
 		parsed.Path = "/v1"
 		modelsBaseURL = parsed.String()
-	} else if providerConfig.APIFormat == modelprotocol.APIFormatAnthropicMessages {
+	case gateway:
+		operation := modelstore.DefaultModelProviderEndpointPath(providerConfig.APIFormat)
+		if base, ok := strings.CutSuffix(modelsBaseURL+providerConfig.EndpointPath, operation); ok {
+			modelsBaseURL = base
+		}
+	case providerConfig.APIFormat == modelprotocol.APIFormatAnthropicMessages:
 		modelsPath += "?limit=" + discoveryPageLimit
 	}
 	entries, err := fetchModelEntries(
@@ -106,7 +124,7 @@ func discoverModels(
 	if err != nil {
 		return nil, err
 	}
-	if providerConfig.APIVariant == modelprotocol.APIVariantBedrock {
+	if manualBedrock {
 		return nil, nil
 	}
 	type rankedModel struct {
@@ -116,8 +134,14 @@ func discoverModels(
 	ranked := make([]rankedModel, 0, len(entries))
 	for _, entry := range entries {
 		entry.ID = strings.TrimSpace(entry.ID)
-		if entry.ID == "" || !entry.supportsTextAndTools() {
+		if entry.ID == "" || !entry.supportsTextAndTools(mantle || gateway) {
 			continue
+		}
+		if mantle {
+			var status string
+			if len(entry.Status) > 0 && json.Unmarshal(entry.Status, &status) == nil && status == "unavailable" {
+				continue
+			}
 		}
 		contextWindowTokens := entry.contextWindowTokens()
 		maxOutputTokens := clampedMaxOutput(contextWindowTokens, entry.maxOutputTokens())
@@ -127,8 +151,7 @@ func discoverModels(
 		}
 		supportsReasoning, reasoningEfforts := entry.reasoning()
 		if providerConfig.APIFormat == modelprotocol.APIFormatAnthropicMessages {
-			reasoningEfforts = entry.anthropicReasoningEfforts()
-			supportsReasoning = new(len(reasoningEfforts) > 0)
+			supportsReasoning, reasoningEfforts = entry.anthropicReasoning(supportsReasoning)
 		}
 		ranked = append(ranked, rankedModel{
 			model: DiscoveredModel{
@@ -156,6 +179,134 @@ func discoverModels(
 		models = append(models, entry.model)
 	}
 	return models, nil
+}
+
+func discoverGeminiModels(
+	ctx context.Context,
+	client *http.Client,
+	modelsDev *modelsDevCatalog,
+	baseURL string,
+	auth route.Auth,
+) ([]DiscoveredModel, error) {
+	entries, err := fetchGeminiModelEntries(ctx, client, baseURL, auth)
+	if err != nil || len(entries) == 0 {
+		return nil, err
+	}
+	catalog := modelsDev.googleModels(ctx)
+	var models []DiscoveredModel
+	seenSlugs := make(map[string]struct{}, len(entries))
+	for _, entry := range entries {
+		slug := strings.TrimPrefix(strings.TrimSpace(entry.Name), "models/")
+		if slug == "" {
+			slug = strings.TrimSpace(entry.BaseModelID)
+		}
+		if slug == "" {
+			continue
+		}
+		model, supported := discoveredGeminiModel(entry, slug, catalog)
+		if !supported {
+			continue
+		}
+		if _, seen := seenSlugs[slug]; seen {
+			continue
+		}
+		seenSlugs[slug] = struct{}{}
+		models = append(models, model)
+	}
+	return models, nil
+}
+
+func fetchGeminiModelEntries(
+	ctx context.Context,
+	client *http.Client,
+	baseURL string,
+	auth route.Auth,
+) ([]geminiDiscoveredModel, error) {
+	const maxGeminiDiscoveryPages = 20
+	var (
+		entries    []geminiDiscoveredModel
+		seenTokens = make(map[string]struct{})
+		pageToken  string
+	)
+	for range maxGeminiDiscoveryPages {
+		path := "/models?pageSize=" + discoveryPageLimit
+		if pageToken != "" {
+			path += "&pageToken=" + url.QueryEscape(pageToken)
+		}
+		body, err := getDiscoveryEndpoint(
+			ctx, client, baseURL, path, "models endpoint",
+			auth, discoveryMaxResponseSize,
+		)
+		if err != nil {
+			return nil, err
+		}
+		var decoded struct {
+			Models        []geminiDiscoveredModel `json:"models"`
+			NextPageToken string                  `json:"nextPageToken"`
+		}
+		if err := json.Unmarshal(body, &decoded); err != nil || decoded.Models == nil {
+			return nil, errors.New("models endpoint returned an unrecognized response")
+		}
+		entries = append(entries, decoded.Models...)
+		nextPageToken := strings.TrimSpace(decoded.NextPageToken)
+		if nextPageToken == "" {
+			return entries, nil
+		}
+		if _, repeated := seenTokens[nextPageToken]; repeated {
+			return nil, errors.New("models endpoint returned a repeated pagination token")
+		}
+		seenTokens[nextPageToken] = struct{}{}
+		pageToken = nextPageToken
+	}
+	return nil, errors.New("models endpoint exceeded the maximum number of discovery pages")
+}
+
+type geminiDiscoveredModel struct {
+	Name                       string   `json:"name"`
+	BaseModelID                string   `json:"baseModelId"`
+	DisplayName                string   `json:"displayName"`
+	InputTokenLimit            int      `json:"inputTokenLimit"`
+	OutputTokenLimit           int      `json:"outputTokenLimit"`
+	SupportedGenerationMethods []string `json:"supportedGenerationMethods"`
+	Thinking                   *bool    `json:"thinking"`
+}
+
+// geminiModelSupportsChat guesses from the slug alone, for models missing from
+// models.dev.
+func geminiModelSupportsChat(slug string) bool {
+	lower := strings.ToLower(slug)
+	for _, marker := range nonChatModelMarkers {
+		if strings.Contains(lower, marker) {
+			return false
+		}
+	}
+	name := lower[strings.LastIndexByte(lower, '/')+1:]
+	if strings.HasPrefix(name, "gemini-1.") || strings.HasPrefix(name, "gemini-2.0") {
+		return false
+	}
+	if strings.HasPrefix(lower, "gemma") || strings.Contains(lower, "/gemma") {
+		return (strings.HasPrefix(lower, "gemma-4") || strings.Contains(lower, "/gemma-4")) &&
+			strings.HasSuffix(lower, "-it")
+	}
+	for _, marker := range []string{
+		"imagen",
+		"veo",
+		"lyria",
+		"aqa",
+		"deep-research",
+		"nano-banana",
+		"image",
+		"robotics",
+		"computer-use",
+		"native-audio",
+		"tts",
+		"live",
+	} {
+		if strings.Contains(lower, marker) {
+			return false
+		}
+	}
+	return true
 }
 
 func fetchModelEntries(
@@ -232,16 +383,13 @@ type discoveredModelEntry struct {
 	Created     int64  `json:"created"`      // OpenAI, OpenRouter (unix seconds)
 	CreatedAt   string `json:"created_at"`   // Anthropic (RFC 3339)
 
-	// Context window, one concept: OpenRouter reports context_length,
-	// Anthropic reports max_input_tokens.
-	ContextLength  json.RawMessage `json:"context_length"`
-	MaxInputTokens json.RawMessage `json:"max_input_tokens"`
+	ContextLength  json.RawMessage `json:"context_length"`   // OpenRouter
+	MaxInputTokens json.RawMessage `json:"max_input_tokens"` // Anthropic
+	ContextWindow  json.RawMessage `json:"context_window"`   // Vercel AI Gateway
 
-	// Max output tokens, one concept: OpenAI-compatible endpoints report
-	// max_output_tokens or max_completion_tokens, Anthropic reports max_tokens.
 	MaxOutputTokens     json.RawMessage `json:"max_output_tokens"`
 	MaxCompletionTokens json.RawMessage `json:"max_completion_tokens"`
-	MaxTokens           json.RawMessage `json:"max_tokens"`
+	MaxTokens           json.RawMessage `json:"max_tokens"` // Anthropic, Vercel AI Gateway
 
 	Architecture *struct {
 		OutputModalities []string `json:"output_modalities"`
@@ -259,18 +407,23 @@ type discoveredModelEntry struct {
 	} `json:"top_provider"`
 	Capabilities json.RawMessage `json:"capabilities"`
 	Reasoning    json.RawMessage `json:"reasoning"`
+	Status       json.RawMessage `json:"status"`
 }
 
-func (e discoveredModelEntry) anthropicReasoningEfforts() []string {
+func (e discoveredModelEntry) anthropicReasoning(supported *bool) (*bool, []string) {
 	var capabilities struct {
 		Effort   map[string]json.RawMessage `json:"effort"`
 		Thinking struct {
-			Types map[string]json.RawMessage `json:"types"`
+			Supported json.RawMessage            `json:"supported"`
+			Types     map[string]json.RawMessage `json:"types"`
 		} `json:"thinking"`
 	}
-	if json.Unmarshal(e.Capabilities, &capabilities) != nil ||
-		!capabilitySupported(capabilities.Thinking.Types["adaptive"]) {
-		return nil
+	_ = json.Unmarshal(e.Capabilities, &capabilities)
+	adaptive, reported := capabilities.Thinking.Types["adaptive"]
+	if string(capabilities.Thinking.Supported) == "false" ||
+		string(capabilities.Effort["supported"]) == "false" ||
+		reported && !capabilitySupported(adaptive) {
+		return new(false), nil
 	}
 	var efforts []string
 	for _, effort := range modelstore.AnthropicMessagesReasoningEfforts {
@@ -278,7 +431,10 @@ func (e discoveredModelEntry) anthropicReasoningEfforts() []string {
 			efforts = append(efforts, effort)
 		}
 	}
-	return efforts
+	if efforts == nil && !reported {
+		return supported, nil
+	}
+	return new(true), efforts
 }
 
 func capabilitySupported(raw json.RawMessage) bool {
@@ -347,7 +503,7 @@ func usdPerMillionFromPerToken(raw json.RawMessage) (string, bool) {
 }
 
 func (e discoveredModelEntry) contextWindowTokens() *int {
-	for _, raw := range []json.RawMessage{e.ContextLength, e.MaxInputTokens} {
+	for _, raw := range []json.RawMessage{e.ContextLength, e.MaxInputTokens, e.ContextWindow} {
 		if value := modelTokenCount(raw); value != nil && *value >= 2 {
 			return value
 		}
@@ -399,7 +555,13 @@ func (e discoveredModelEntry) createdAtUnix() int64 {
 	return 0
 }
 
-func (e discoveredModelEntry) supportsTextAndTools() bool {
+func (e discoveredModelEntry) supportsTextAndTools(bedrock bool) bool {
+	if bedrock {
+		return (e.Architecture == nil || e.Architecture.OutputModalities == nil ||
+			slices.Contains(e.Architecture.OutputModalities, "text")) &&
+			(e.SupportedParameters == nil || slices.Contains(e.SupportedParameters, "tools"))
+	}
+
 	if e.Architecture != nil {
 		if !slices.Contains(e.Architecture.OutputModalities, "text") {
 			return false

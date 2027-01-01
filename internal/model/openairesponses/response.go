@@ -228,7 +228,7 @@ func responseEvidence(response responsesResponse) model.Response {
 		ServedProviderModelSlug: response.Model,
 		Usage:                   usageFromResponse(response.Usage),
 	}
-	out.ProviderMetadata.OpenAI.ServiceTier = response.ServiceTier
+	out.ProviderMetadata.ServiceTier = response.ServiceTier
 	out.ProviderReportedCostUSD, _ = modelenvelope.ProviderReportedCostFromTicks(response.Usage.CostInUSDTicks)
 	return out
 }
@@ -283,6 +283,7 @@ type responsesOutputItem struct {
 	Status           string                   `json:"status"`
 	CallID           string                   `json:"call_id"`
 	Name             string                   `json:"name"`
+	Namespace        string                   `json:"namespace"`
 	Arguments        model.ToolArgumentString `json:"arguments"`
 	Content          []responsesContentPart   `json:"content"`
 	Summary          []responsesSummaryPart   `json:"summary"`

@@ -561,7 +561,7 @@ describe('AgentChatSession streaming', () => {
     session.disconnect()
   })
 
-  it('invalidates the agent list once a spawn completes or a subagent sends input', async () => {
+  it('invalidates agent lists once a spawn, message, or stop completes or a subagent sends input', async () => {
     const queryClient = new QueryClient()
     const sessionClient = client()
     const invalidate = vi.spyOn(queryClient, 'invalidateQueries').mockResolvedValue()
@@ -633,6 +633,30 @@ describe('AgentChatSession streaming', () => {
     })
     await vi.waitFor(() => {
       expect(agentListCalls()).toHaveLength(3)
+    })
+
+    stream.push({
+      event: 'model_output',
+      data: event({
+        id: 'manage-subagents',
+        sequence: 17,
+        content_blocks: [
+          { ...toolCallBlock('message'), name: 'send_agent_message' },
+          { ...toolCallBlock('stop'), name: 'stop_agent' },
+        ],
+      }),
+    })
+    for (const [sequence, toolCallID] of [
+      [18, 'message'],
+      [19, 'stop'],
+    ] as const) {
+      stream.push({
+        event: 'tool_result',
+        data: toolResultEvent({ sequence, tool_call_id: toolCallID, content_blocks: [] }),
+      })
+    }
+    await vi.waitFor(() => {
+      expect(agentListCalls()).toHaveLength(5)
     })
     session.disconnect()
   })

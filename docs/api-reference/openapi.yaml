@@ -2632,9 +2632,8 @@ paths:
       tags: [Skills]
       summary: Create skill
       description: >-
-        Uploads a skill archive. If a skill with the archive's name already
-        exists for the requested owner, the upload becomes the skill's next
-        revision. The owner is immutable after creation.
+        Creates a skill or adds a revision if the owner already has a skill
+        with the `name` from `SKILL.md`. The owner cannot change.
       security:
         - bearerAuth: []
         - browserSessionCookie: []
@@ -2738,10 +2737,10 @@ paths:
       tags: [Skills]
       summary: Get skill through ownership authority
       description: >-
-        Returns one skill with its latest SKILL.md text and file listing.
+        Returns the latest `skill_md` and either `files` or `archive_error`.
       responses:
         '200':
-          description: Visible skill metadata, instructions, and archive file listing.
+          description: Current skill revision.
           content:
             application/json:
               schema:
@@ -2767,10 +2766,9 @@ paths:
       tags: [Skills]
       summary: Update skill by uploading a new revision
       description: >-
-        Creates the skill's next revision from either a replacement archive or
-        replacement SKILL.md content (which keeps every other file from the
-        current revision). The SKILL.md frontmatter `name` must match the
-        skill's existing name.
+        Provide exactly one of `archive` or `skill_md`. The `name` in `SKILL.md`
+        must match the skill name. The `createSkill` upload rules apply.
+        If `getSkill` returns `archive_error`, `skill_md` updates return 409.
       security:
         - bearerAuth: []
         - browserSessionCookie: []
@@ -5453,6 +5451,16 @@ paths:
         Returns one agent's state, model, profile, current config ID, activity (running,
         waiting_on_interaction, idle, or archived), attached machines, and MCP connection states.
         The conversation isn't included.
+      parameters:
+        - name: include_ancestors
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+          description: >-
+            Include `ancestors`, the path from the top-level root down to this
+            agent's immediate parent.
       responses:
         '200':
           description: Agent.
@@ -5460,6 +5468,63 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GetAgentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '4XX':
+          $ref: '#/components/responses/ClientError'
+        '5XX':
+          $ref: '#/components/responses/ServerError'
+  /orgs/{orgID}/projects/{projectID}/agents/{agentID}/subagents:
+    parameters:
+      - name: orgID
+        in: path
+        description: Organization ID (org_...).
+        required: true
+        schema:
+          type: string
+          pattern: '^org_[a-z2-7]{26}$'
+      - name: projectID
+        in: path
+        description: Project ID (proj_...).
+        required: true
+        schema:
+          type: string
+          pattern: '^proj_[a-z2-7]{26}$'
+      - name: agentID
+        in: path
+        description: Agent ID (agt_...). May be either a top-level agent or a nested subagent.
+        required: true
+        schema:
+          type: string
+          pattern: '^agt_[a-z2-7]{26}$'
+    get:
+      operationId: listAgentSubagents
+      tags: [Agents]
+      summary: List agent subagents
+      description: >-
+        Lists direct subagents spawned by this agent (including archived ones), ordered by most
+        recent activity first: active subagents by their latest event, archived subagents by when
+        they were archived.
+      parameters:
+        - $ref: '#/components/parameters/PageLimit'
+        - $ref: '#/components/parameters/PageCursor'
+      responses:
+        '200':
+          description: Direct subagents.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListAgentSubagentsResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -7844,7 +7909,10 @@ paths:
       operationId: createModelProviderConfig
       tags: [Models]
       summary: Create model provider config
-      description: Create a model provider config, validate the configured credential where the provider exposes a validation endpoint, then probe the provider's /models endpoint. The result is returned as model_catalog; a failed probe does not fail creation.
+      description: >-
+        Creates the provider and returns discovery results in model_catalog. Discovery failures do
+        not prevent creation. For SigV4 providers and direct Bedrock Runtime endpoints, Omnara skips
+        the credential probe and returns status ok with an empty list.
       security:
         - bearerAuth: []
         - browserSessionCookie: []
@@ -8051,9 +8119,9 @@ paths:
       tags: [Models]
       summary: Get model catalog
       description: >-
-        Fetches the provider's live model catalog by validating the configured credential and
-        probing the provider's /models endpoint. The call waits on the upstream provider, so it
-        is slower than the other model provider config routes and can report failure as data.
+        Requests the provider's model catalog and reports discovery failures in the response.
+        SigV4 providers and direct Bedrock Runtime endpoints return status ok with an empty list
+        without contacting the provider. Bedrock Gateways using API keys support discovery.
       responses:
         '200':
           description: Route response.
@@ -9421,6 +9489,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '410':
           $ref: '#/components/responses/Gone'
         '503':
@@ -11711,11 +11781,12 @@ components:
       description: >-
         Wire protocol the model endpoint speaks.
       type: string
-      enum: [openai-responses, openai-chat-completions, anthropic-messages]
+      enum: [openai-responses, openai-chat-completions, anthropic-messages, gemini-interactions]
       x-enum-varnames:
         - ModelAPIFormatOpenaiResponses
         - ModelAPIFormatOpenaiChatCompletions
         - ModelAPIFormatAnthropicMessages
+        - ModelAPIFormatGeminiInteractions
     ModelProviderAuthKind:
       description: >-
         How the credential is sent: as a bearer token, in the header named by
@@ -11780,11 +11851,11 @@ components:
           $ref: '#/components/schemas/ResourceName'
         preset:
           description: >-
-            Built-in provider settings: openai, openrouter, anthropic, or openlake. A preset fills in api_format,
+            Built-in provider settings: openai, openrouter, anthropic, gemini, or openlake. A preset fills in api_format,
             api_variant, base_url, endpoint_path, auth_kind, and auth_options, so omit those when using
             one.
           type: string
-          enum: [openai, openrouter, anthropic, openlake]
+          enum: [openai, openrouter, anthropic, gemini, openlake]
         api_format:
           $ref: '#/components/schemas/ModelAPIFormat'
         api_variant:
@@ -12026,7 +12097,10 @@ components:
           $ref: '#/components/schemas/ModelCatalog'
     ModelCatalog:
       type: object
-      description: The provider's model catalog, obtained by validating the configured credential and probing the provider's /models endpoint. A failed probe does not affect the stored config; treat it as a warning that the base URL or API key may be invalid.
+      description: >-
+        An empty list with status ok can mean discovery was skipped, no models matched, or the
+        provider requires manual model entry. Status ok does not guarantee that credentials were
+        checked or that a model can be invoked. A failed probe leaves the stored configuration intact.
       additionalProperties: false
       required: [status]
       properties:
@@ -12379,7 +12453,7 @@ components:
           description: Reasoning effort this project uses by default, such as low or high. Omit to inherit the configured model's.
         supported_reasoning_efforts:
           type: array
-          description: Reasoning efforts this project may use, limited to the configured model's. If this excludes the inherited default_reasoning_effort, set default_reasoning_effort too.
+          description: Reasoning efforts this project may use, limited to the configured model's. Requires a default_reasoning_effort from this list, set here or inherited from the configured model.
           items:
             type: string
         input_modalities:
@@ -12430,7 +12504,7 @@ components:
           description: Reasoning effort this project uses by default. Null inherits the configured model's.
         supported_reasoning_efforts:
           type: array
-          description: Reasoning efforts this project may use, limited to the configured model's. If this excludes the inherited default_reasoning_effort, set default_reasoning_effort too.
+          description: Reasoning efforts this project may use, limited to the configured model's. Requires a default_reasoning_effort from this list, set here or inherited from the configured model.
           items:
             type: string
         input_modalities:
@@ -12757,12 +12831,16 @@ components:
           type: string
         skill_md:
           type: string
+        archive_error:
+          type: string
+          description: >-
+            Returned only by `getSkill` when the owner must replace the archive.
+            `skill_md` remains available, but `files` is omitted.
         files:
           type: array
           description: >-
-            Files in the skill archive, including SKILL.md, with paths relative
-            to the skill's top-level directory. Returned when fetching a single
-            skill; omitted from list responses.
+            Archive files, including `SKILL.md`, with paths relative to the top-level directory.
+            Returned by `getSkill` for valid archives and by `updateSkill`.
           items:
             $ref: '#/components/schemas/SkillFile'
         created_at:
@@ -13069,6 +13147,9 @@ components:
         flow_id:
           $ref: '#/components/schemas/MCPOAuthFlowID'
         authorization_url:
+          description: >-
+            Anyone who approves this link grants the specified secret owner access to their provider account.
+            No Omnara sign-in is required to approve.
           type: string
           format: uri
         expires_at:
@@ -14681,13 +14762,12 @@ components:
     CronMessageTemplate:
       type: string
       description: >-
-        Go text/template rendered on each firing to produce the message sent to the target. The
-        template receives a `trigger` value with `name`, `fired_at`, `last_fired_at`, and `local_date` fields.
+        Message sent to the target on each firing. The placeholders `{{.trigger.name}}`, `{{.trigger.fired_at}}`,
+        `{{.trigger.last_fired_at}}`, and `{{.trigger.local_date}}` are filled in; other expressions are rejected.
         Timestamps remain UTC; local_date is the scheduled occurrence's ISO date in the schedule timezone.
         Required for agent and profile targets; omitted for integration targets, which use their own settings.
-        Rendering is capped at 64 KiB of output and one second of wall-clock time, and `printf`
-        width and precision specifiers are capped at 1024; a firing whose template fails to
-        render is recorded in `failure_report` without sending a message.
+        Rendering is capped at 64 KiB of output; a firing whose template fails to render is recorded in
+        `failure_report` without sending a message.
       maxLength: 65536
     CronTriggerDeliveryMode:
       type: string
@@ -15126,6 +15206,59 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/AgentMCPConnection'
+        ancestors:
+          description: >-
+            Ancestors of this agent ordered from the top-level root down to its immediate parent.
+            Empty for top-level agents. Returned only when requested with `include_ancestors`.
+          type: array
+          items:
+            $ref: '#/components/schemas/AgentSubagentTreeNode'
+    AgentSubagentTreeNode:
+      type: object
+      additionalProperties: false
+      required: [id, project_id, name, state, activity, has_subagents, created_at, updated_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/AgentID'
+        project_id:
+          $ref: '#/components/schemas/ProjectID'
+        agent_profile_id:
+          $ref: '#/components/schemas/AgentProfileID'
+        parent_agent_id:
+          description: Set when this node is a subagent spawned by another agent in the tree.
+          $ref: '#/components/schemas/AgentID'
+        subagent_key:
+          description: The `subagents` key this subagent was spawned from.
+          type: string
+        name:
+          $ref: '#/components/schemas/AgentName'
+        state:
+          type: string
+          enum: [active, archived]
+        activity:
+          $ref: '#/components/schemas/AgentActivity'
+        has_subagents:
+          description: Whether this agent has spawned any subagents, including archived ones.
+          type: boolean
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        updated_at:
+          $ref: '#/components/schemas/Timestamp'
+        archived_at:
+          $ref: '#/components/schemas/Timestamp'
+    ListAgentSubagentsResponse:
+      type: object
+      additionalProperties: false
+      required: [data, next_cursor]
+      properties:
+        data:
+          description: Direct subagents of this agent, ordered by most recent activity descending.
+          type: array
+          items:
+            $ref: '#/components/schemas/AgentSubagentTreeNode'
+        next_cursor:
+          type: [string, "null"]
+          description: Opaque cursor for the next page of subagents, or null when this is the last page.
     ListAgentsResponse:
       type: object
       additionalProperties: false
@@ -15964,9 +16097,11 @@ components:
         provider_metadata:
           type: object
           description: >-
-            Facts the provider reported about this call, keyed by provider
-            (for example `openrouter.provider` names the upstream that served
-            an OpenRouter request). Present only when the provider reported
+            Facts the provider reported about this call. Facts shared across
+            providers, such as `service_tier`, are top-level fields.
+            Provider-specific facts are nested under the provider's name (for
+            example `openrouter.provider` names the upstream that served an
+            OpenRouter request). Present only when the provider reported
             something.
           x-go-type: json.RawMessage
           x-go-type-skip-optional-pointer: true
@@ -16886,8 +17021,8 @@ components:
           format: uri
           minLength: 1
           description: >-
-            OAuth token endpoint used to refresh the access token. Must be HTTPS, except for loopback hosts in
-            local development.
+            Absolute HTTPS URL for token refresh, without user information or
+            a fragment. HTTP is supported only for loopback hosts in local development.
         client_id:
           description: OAuth client ID.
           type: string
@@ -16928,7 +17063,8 @@ components:
           type: string
           minLength: 1
         mcp_url:
-          description: URL of the MCP server the tokens were issued for.
+          description: >-
+            URL of the MCP server the tokens were issued for. When set, the access token is only sent to this exact URL.
           type: string
           minLength: 1
         scopes:
@@ -17478,7 +17614,7 @@ components:
               properties:
                 provider:
                   type: string
-                  enum: [agent37, arker, docker, freestyle, modal, tenki, unikraft]
+                  enum: [agent37, arker, docker, freestyle, kubernetes, modal, tenki, unikraft]
                 default_machine_cpu:
                   type: integer
                   format: int32

@@ -367,10 +367,11 @@ func TestPublicEventStreamReconcilesDroppedRedisWakeup(t *testing.T) {
 	droppedWakeups := &droppingAgentEventWakeupPublisher{attempts: make(chan uuid.UUID, 8)}
 	publisher, err := notifications.NewRoutedPublisher(
 		notifications.RoutedPublisherPorts{
-			DaemonWakeups:     bus,
-			AgentEventWakeups: droppedWakeups,
-			ToolCallUpdates:   bus,
-			WorkerControls:    bus,
+			DaemonWakeups:       bus,
+			AgentEventWakeups:   droppedWakeups,
+			ToolCallUpdates:     bus,
+			WorkerControls:      bus,
+			EventWebhookWakeups: bus,
 		},
 		presence,
 		nil,
@@ -845,7 +846,7 @@ func TestPublicTurnsEventsAndSSEUseCanonicalEvents(t *testing.T) {
 	responseToolCall := responseToolCalls[0]
 	_, toolCalls, err := store.Execution().RecordToolCallSourceAndCompleteContext(
 		ctx,
-		executionstore.RecordToolCallSourceAndCompleteContextInput{
+		executionstore.RecordModelOutputAndCompleteContextInput{
 			ProjectID:          project.ProjectUUID,
 			AgentID:            agentID,
 			RuntimeLockID:      runtime.ID,
@@ -1195,10 +1196,11 @@ func TestPublicEventStreamDeliversLiveWakeupAndToolCallUpdateViaRedis(t *testing
 	require.NoError(t, err, "create presence store")
 	publisher, err := notifications.NewRoutedPublisher(
 		notifications.RoutedPublisherPorts{
-			DaemonWakeups:     bus,
-			AgentEventWakeups: bus,
-			ToolCallUpdates:   bus,
-			WorkerControls:    bus,
+			DaemonWakeups:       bus,
+			AgentEventWakeups:   bus,
+			ToolCallUpdates:     bus,
+			WorkerControls:      bus,
+			EventWebhookWakeups: bus,
 		},
 		presence,
 		nil,
@@ -1346,10 +1348,11 @@ func TestPublicEventStreamDeliversStreamDeltasViaRedis(t *testing.T) {
 	require.NoError(t, err, "create presence store")
 	publisher, err := notifications.NewRoutedPublisher(
 		notifications.RoutedPublisherPorts{
-			DaemonWakeups:     bus,
-			AgentEventWakeups: bus,
-			ToolCallUpdates:   bus,
-			WorkerControls:    bus,
+			DaemonWakeups:       bus,
+			AgentEventWakeups:   bus,
+			ToolCallUpdates:     bus,
+			WorkerControls:      bus,
+			EventWebhookWakeups: bus,
 		},
 		presence,
 		nil,
@@ -1539,10 +1542,11 @@ func TestPublicEventStreamDeliversSubagentToolCallUpdates(t *testing.T) {
 	require.NoError(t, err, "create presence store")
 	publisher, err := notifications.NewRoutedPublisher(
 		notifications.RoutedPublisherPorts{
-			DaemonWakeups:     bus,
-			AgentEventWakeups: bus,
-			ToolCallUpdates:   bus,
-			WorkerControls:    bus,
+			DaemonWakeups:       bus,
+			AgentEventWakeups:   bus,
+			ToolCallUpdates:     bus,
+			WorkerControls:      bus,
+			EventWebhookWakeups: bus,
 		},
 		presence,
 		nil,

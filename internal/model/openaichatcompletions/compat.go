@@ -34,7 +34,6 @@ type compat struct {
 	reportsNativeFinishReason    bool
 	looksUpGenerationUsage       bool
 	parsesPDFDocuments           bool
-	routesFallbackModels         bool
 	acceptsM4AAndFLACAudio       bool
 }
 
@@ -51,7 +50,6 @@ func compatFor(route model.ProviderRoute) compat {
 			reportsNativeFinishReason:    true,
 			looksUpGenerationUsage:       true,
 			parsesPDFDocuments:           true,
-			routesFallbackModels:         true,
 			acceptsM4AAndFLACAudio:       true,
 		}
 	case modelprotocol.APIVariantBedrock:
@@ -74,12 +72,7 @@ func compatFor(route model.ProviderRoute) compat {
 }
 
 func (c Client) providerRoute() model.ProviderRoute {
-	return model.ProviderRoute{
-		APIFormat:         modelprotocol.APIFormatOpenAIChatCompletions,
-		APIVariant:        c.ModelAPIVariant(),
-		BaseURL:           c.endpoint().ResolvedBaseURL(),
-		ProviderModelSlug: c.RequestedProviderModelSlug(),
-	}
+	return model.ProviderRouteForClient(c, c.endpoint().ResolvedBaseURL())
 }
 
 func (c Client) compat() compat {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -20,6 +21,30 @@ func RequireHTTPSOrPrivateEndpoint(rawURL string, endpointAllowlist *ssrf.Allowl
 	if err != nil {
 		return fmt.Errorf("parse URL: %w", err)
 	}
+	return validateEndpoint(parsed, endpointAllowlist)
+}
+
+var unsafeOAuthEndpointChars = regexp.MustCompile(`[\\#\p{Z}\p{Cc}]`)
+
+func ParseOAuthEndpoint(raw string) (*url.URL, error) {
+	if unsafeOAuthEndpointChars.MatchString(raw) {
+		return nil, errors.New("OAuth endpoint must not contain whitespace, controls, backslashes or a fragment")
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return nil, errors.New("invalid OAuth endpoint URL")
+	}
+	if err := validateEndpoint(parsed, nil); err != nil {
+		return nil, err
+	}
+	host := ssrf.ClassifyURLHost(parsed.Hostname())
+	if strings.Contains(parsed.Hostname(), "%") || (host.IP != nil && ssrf.IsAlwaysBlockedIP(host.IP)) {
+		return nil, ssrf.ErrBlockedAddress
+	}
+	return parsed, nil
+}
+
+func validateEndpoint(parsed *url.URL, endpointAllowlist *ssrf.Allowlist) error {
 	if parsed.Hostname() == "" || parsed.Opaque != "" {
 		return errors.New("URL must be absolute and include a host")
 	}

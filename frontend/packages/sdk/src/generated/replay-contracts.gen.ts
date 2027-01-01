@@ -77,6 +77,7 @@ export const knownOperations: ReadonlySet<string> = new Set([
   "GET /orgs/{orgID}/projects/{projectID}/agents/{agentID}/events/stream",
   "GET /orgs/{orgID}/projects/{projectID}/agents/{agentID}/inputs/backlog",
   "GET /orgs/{orgID}/projects/{projectID}/agents/{agentID}/interactions",
+  "GET /orgs/{orgID}/projects/{projectID}/agents/{agentID}/subagents",
   "GET /orgs/{orgID}/projects/{projectID}/agents/{agentID}/tool-calls",
   "GET /orgs/{orgID}/projects/{projectID}/agents/{agentID}/tool-calls/{toolCallID}",
   "GET /orgs/{orgID}/projects/{projectID}/agents/{agentID}/turns",

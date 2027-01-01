@@ -479,7 +479,8 @@ export const zProjectModelGrantId = z.string().regex(/^pmog_[a-z2-7]{26}$/);
 export const zModelApiFormat = z.enum([
     'openai-responses',
     'openai-chat-completions',
-    'anthropic-messages'
+    'anthropic-messages',
+    'gemini-interactions'
 ]);
 
 /**
@@ -539,7 +540,7 @@ export const zDiscoveredProviderModel = z.object({
 });
 
 /**
- * The provider's model catalog, obtained by validating the configured credential and probing the provider's /models endpoint. A failed probe does not affect the stored config; treat it as a warning that the base URL or API key may be invalid.
+ * An empty list with status ok can mean discovery was skipped, no models matched, or the provider requires manual model entry. Status ok does not guarantee that credentials were checked or that a model can be invoked. A failed probe leaves the stored configuration intact.
  */
 export const zModelCatalog = z.object({
     status: z.enum(['ok', 'failed']),
@@ -757,6 +758,7 @@ export const zCreateModelProviderConfigRequest = z.object({
         'openai',
         'openrouter',
         'anthropic',
+        'gemini',
         'openlake'
     ]).optional(),
     api_format: zModelApiFormat.optional(),
@@ -992,6 +994,7 @@ export const zSkill = z.object({
     revision: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
     description: z.string(),
     skill_md: z.string().optional(),
+    archive_error: z.string().optional(),
     files: z.array(zSkillFile).optional(),
     created_at: zTimestamp,
     updated_at: zTimestamp
@@ -1654,7 +1657,7 @@ export const zCronExpression = z.string().min(9).max(256);
 export const zCronTimezone = z.string().max(64).default('UTC');
 
 /**
- * Go text/template rendered on each firing to produce the message sent to the target. The template receives a `trigger` value with `name`, `fired_at`, `last_fired_at`, and `local_date` fields. Timestamps remain UTC; local_date is the scheduled occurrence's ISO date in the schedule timezone. Required for agent and profile targets; omitted for integration targets, which use their own settings. Rendering is capped at 64 KiB of output and one second of wall-clock time, and `printf` width and precision specifiers are capped at 1024; a firing whose template fails to render is recorded in `failure_report` without sending a message.
+ * Message sent to the target on each firing. The placeholders `{{.trigger.name}}`, `{{.trigger.fired_at}}`, `{{.trigger.last_fired_at}}`, and `{{.trigger.local_date}}` are filled in; other expressions are rejected. Timestamps remain UTC; local_date is the scheduled occurrence's ISO date in the schedule timezone. Required for agent and profile targets; omitted for integration targets, which use their own settings. Rendering is capped at 64 KiB of output; a firing whose template fails to render is recorded in `failure_report` without sending a message.
  */
 export const zCronMessageTemplate = z.string().max(65536);
 
@@ -1757,6 +1760,26 @@ export const zAgentMcpConnection = z.object({
     initialize_error: z.string(),
     created_at: zTimestamp,
     updated_at: zTimestamp
+});
+
+export const zAgentSubagentTreeNode = z.object({
+    id: zAgentId,
+    project_id: zProjectId,
+    agent_profile_id: zAgentProfileId.optional(),
+    parent_agent_id: zAgentId.optional(),
+    subagent_key: z.string().optional(),
+    name: zAgentName,
+    state: z.enum(['active', 'archived']),
+    activity: zAgentActivity,
+    has_subagents: z.boolean(),
+    created_at: zTimestamp,
+    updated_at: zTimestamp,
+    archived_at: zTimestamp.optional()
+});
+
+export const zListAgentSubagentsResponse = z.object({
+    data: z.array(zAgentSubagentTreeNode),
+    next_cursor: z.string().nullable()
 });
 
 export const zAgentInputKind = z.enum([
@@ -2861,6 +2884,7 @@ export const zCreateMachinePoolRequest = zCreateMachinePoolRequestBase.and(z.uni
             'arker',
             'docker',
             'freestyle',
+            'kubernetes',
             'modal',
             'tenki',
             'unikraft'
@@ -4013,7 +4037,8 @@ export const zGetAgentResponse = z.object({
     agent: zAgent,
     managed: z.boolean(),
     machine_ids: z.array(zMachineId),
-    mcp_connections: z.array(zAgentMcpConnection)
+    mcp_connections: z.array(zAgentMcpConnection),
+    ancestors: z.array(zAgentSubagentTreeNode).optional()
 });
 
 export const zListAgentsResponse = z.object({
@@ -5051,7 +5076,7 @@ export const zGetSkillPath = z.object({
 });
 
 /**
- * Visible skill metadata, instructions, and archive file listing.
+ * Current skill revision.
  */
 export const zGetSkillResponse = zSkill;
 
@@ -5810,10 +5835,30 @@ export const zGetAgentPath = z.object({
     agentID: z.string().regex(/^agt_[a-z2-7]{26}$/)
 });
 
+export const zGetAgentQuery = z.object({
+    include_ancestors: z.boolean().optional().default(false)
+});
+
 /**
  * Agent.
  */
 export const zGetAgentResponse2 = zGetAgentResponse;
+
+export const zListAgentSubagentsPath = z.object({
+    orgID: z.string().regex(/^org_[a-z2-7]{26}$/),
+    projectID: z.string().regex(/^proj_[a-z2-7]{26}$/),
+    agentID: z.string().regex(/^agt_[a-z2-7]{26}$/)
+});
+
+export const zListAgentSubagentsQuery = z.object({
+    limit: z.int().gte(1).lte(100).optional().default(50),
+    cursor: z.string().max(1024).optional()
+});
+
+/**
+ * Direct subagents.
+ */
+export const zListAgentSubagentsResponse2 = zListAgentSubagentsResponse;
 
 export const zGetAgentUsagePath = z.object({
     orgID: zOrganizationId,

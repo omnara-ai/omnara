@@ -75,10 +75,6 @@ function modelCatalogStaleTime(query: { state: { data?: ModelCatalog } }) {
   return query.state.data?.status === 'failed' ? 15 * 1000 : 5 * 60 * 1000
 }
 
-/**
- * The provider's live model catalog. Every fetch probes the provider's /models
- * endpoint, so keep it disabled until the catalog is actually needed.
- */
 export function useModelCatalog(
   orgID: string,
   modelProviderConfigID: string,
@@ -247,7 +243,6 @@ export function useCreateModelProvider(orgID: string) {
       return data
     },
     onSuccess: async (data) => {
-      // Creation already probes the catalog; seed it so the model picker doesn't probe again.
       queryClient.setQueryData(
         getModelCatalogQueryKey({
           path: { orgID, modelProviderConfigID: data.config.id },
@@ -313,7 +308,7 @@ export function useUpdateModelProvider(orgID: string) {
             client,
           }),
         }),
-        queryClient.invalidateQueries({
+        queryClient.resetQueries({
           queryKey: getModelCatalogQueryKey({
             path: { orgID, modelProviderConfigID },
             client,

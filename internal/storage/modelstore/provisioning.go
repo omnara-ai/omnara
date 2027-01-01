@@ -155,6 +155,10 @@ func validatePreparedDefaultModelProviderTemplate(template DefaultModelProviderT
 	); err != nil {
 		return err
 	}
+	if err := validateBedrockEndpoint(template.BaseURL, template.EndpointPath, apiFormat,
+		template.AuthKind, template.AuthOptions); err != nil {
+		return err
+	}
 	if err := validateModelProviderTimeoutMS("request_timeout_ms", template.RequestTimeoutMS); err != nil {
 		return err
 	}
@@ -180,7 +184,7 @@ func validatePreparedDefaultModelProviderTemplate(template DefaultModelProviderT
 		); err != nil {
 			return err
 		}
-		if _, err := ValidateAPIVariantOptions(input.APIVariantOptions); err != nil {
+		if _, err := ValidateAPIVariantOptions(apiFormat, input.APIVariantOptions); err != nil {
 			return err
 		}
 	}

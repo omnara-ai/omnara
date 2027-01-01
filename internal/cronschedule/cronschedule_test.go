@@ -115,13 +115,48 @@ func TestNextFiresFixedTimesOncePerLocalDayAcrossDSTChanges(t *testing.T) {
 	}
 }
 
+func TestRenderMessageFillsPlaceholders(t *testing.T) {
+	firedAt := time.Date(2026, time.August, 17, 9, 0, 0, 0, time.UTC)
+	lastFiredAt := firedAt.AddDate(0, 0, -1)
+	data := MessageData("{{.trigger.fired_at}} 🚀", firedAt, &lastFiredAt)
+	for _, test := range []struct{ template, want string }{
+		{template: "no placeholders { } }}", want: "no placeholders { } }}"},
+		{template: "{{.trigger.name}}", want: "{{.trigger.fired_at}} 🚀"},
+		{template: "{{ .trigger.fired_at }}", want: "2026-08-17T09:00:00Z"},
+		{template: "[{{\t.trigger.last_fired_at\n}}]", want: "[2026-08-16T09:00:00Z]"},
+		{template: "{{.trigger.local_date}}{{.trigger.local_date}}", want: "2026-08-172026-08-17"},
+		{template: `{{"{{"}}.trigger.name}}`, want: "{{.trigger.name}}"},
+	} {
+		got, err := RenderMessage(test.template, data)
+		require.NoError(t, err, "template %q", test.template)
+		require.Equal(t, test.want, got, "template %q", test.template)
+	}
+}
+
+func TestValidateMessageTemplateRejectsUnsupportedPlaceholders(t *testing.T) {
+	for _, messageTemplate := range []string{
+		"{{", "{{.trigger.name", "{{}}", "{{.}}", "{{.trigger}}", "{{.trigger.}}", "{{.trigger.missing}}", "{{.missing}}",
+		`{{printf "%s" .trigger.name}}`,
+		`{{.trigger.name | html}}`,
+		`{{range 1000000000000000}}{{end}}`,
+		`{{if .trigger.last_fired_at}}{{range 1000000000000000}}{{end}}{{end}}`,
+		`{{define "loop"}}{{template "loop"}}{{end}}{{template "loop"}}`,
+	} {
+		require.ErrorContains(t, ValidateMessageTemplate(messageTemplate), "unsupported placeholder",
+			"template %q", messageTemplate)
+	}
+	require.Error(t, ValidateMessageTemplate("\xc3{{.trigger.last_fired_at}}\xa9"),
+		"text must be valid before empty placeholders join it")
+	err := ValidateMessageTemplate("{{.trigger.name}}\n{{printf \"Prepare the report for %s\" .trigger.name}}")
+	require.EqualError(t, err, "invalid message template: unsupported placeholder on line 2",
+		"message text must stay out of the error")
+}
+
 func TestRenderMessageRejectsDatabaseUnsafeOutput(t *testing.T) {
 	for _, test := range []struct{ name, template, trigger string }{
 		{name: "literal NUL", template: "before\x00after", trigger: "sample"},
-		{name: "escaped NUL", template: `{{ "\x00" }}`, trigger: "sample"},
-		{name: "printf NUL", template: `{{ printf "%c" 0 }}`, trigger: "sample"},
-		{name: "escaped non-UTF-8", template: `{{ "\xff" }}`, trigger: "sample"},
 		{name: "NUL from data", template: `Run {{ .trigger.name }}`, trigger: "before\x00after"},
+		{name: "non-UTF-8 from data", template: `Run {{ .trigger.name }}`, trigger: "\xff"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			data := MessageData(test.trigger, time.Time{}, nil)
@@ -131,11 +166,6 @@ func TestRenderMessageRejectsDatabaseUnsafeOutput(t *testing.T) {
 	}
 }
 
-func TestValidateMessageTemplateRejectsUnrenderedNUL(t *testing.T) {
-	require.Error(t, ValidateMessageTemplate("{{/* before\x00after */}}ok"),
-		"expected NUL in the persisted template source to be rejected")
-}
-
 func TestRenderMessageRejectsOversizedSource(t *testing.T) {
 	data := MessageData("sample", time.Time{}, nil)
 	_, err := RenderMessage(strings.Repeat("a", MaxMessageTemplateBytes+1), data)
@@ -143,102 +173,9 @@ func TestRenderMessageRejectsOversizedSource(t *testing.T) {
 }
 
 func TestRenderMessageRejectsOversizedOutput(t *testing.T) {
-	data := MessageData("sample", time.Time{}, nil)
-	_, err := RenderMessage(`{{ printf "%70000s" "" }}`, data)
+	data := MessageData(strings.Repeat("a", maxRenderedMessageBytes/2), time.Time{}, nil)
+	_, err := RenderMessage("{{.trigger.name}}{{.trigger.name}}", data)
+	require.NoError(t, err, "output at the limit")
+	_, err = RenderMessage("{{.trigger.name}}{{.trigger.name}}a", data)
 	require.Error(t, err, "expected oversized rendered output to be rejected")
-	_, err = RenderMessage(strings.Repeat(`{{ printf "%1000s" "" }}`, 70), data)
-	require.Error(t, err, "expected cumulative rendered output limit to be enforced")
-}
-
-func TestRenderMessageBoundsPrintf(t *testing.T) {
-	data := MessageData("sample", time.Time{}, nil)
-	rendered, err := RenderMessage(`{{ printf "%6s!" .trigger.name }}`, data)
-	require.NoError(t, err, "render bounded printf")
-	require.Equal(t, "sample!", rendered, "rendered")
-	rejected := []string{
-		`{{ printf "%1000000000s" "" }}`,
-		`{{ printf "%.1000000000f" 1.0 }}`,
-		`{{ printf "%01000000000d" 1 }}`,
-		`{{ printf "%*s" 1000000000 "" }}`,
-		`{{ printf "%[2]*[1]s" "" 1000 }}`,
-		`{{ printf "%.[2]*[1]f" 1.0 1000 }}`,
-		`{{ printf "%[1]999999d" 1 }}`,
-		`{{ printf "%999999[1]d" 1 }}`,
-		`{{ printf "%[1]s" "sample" }}`,
-		`{{ printf "%[1]s%[1]s" "sample" }}`,
-	}
-	for _, messageTemplate := range rejected {
-		_, err := RenderMessage(messageTemplate, data)
-		require.Error(t, err, "expected printf bomb to be rejected: %s", messageTemplate)
-	}
-}
-
-func TestRenderMessageAllowsLiteralPrintfStarsAndBrackets(t *testing.T) {
-	rendered, err := RenderMessage(`{{ printf "[%s] 2 * 3 = %d %%[1]*" .trigger.name 6 }}`,
-		MessageData("sample", time.Time{}, nil))
-	require.NoError(t, err, "render literals in printf format")
-	require.Equal(t, "[sample] 2 * 3 = 6 %[1]*", rendered, "rendered")
-}
-
-func TestRenderMessageBoundsCumulativePrintfWork(t *testing.T) {
-	format := strings.Repeat("%1024s", maxRenderedMessageBytes/1024+1)
-	require.Error(t, validatePrintfFormat(format), "expected cumulative printf widths to be rejected")
-
-	precisionFormat := strings.Repeat("%.1024f", maxRenderedMessageBytes/1024+1)
-	require.Error(t, validatePrintfFormat(precisionFormat), "expected cumulative printf precisions to be rejected")
-}
-
-func TestBoundedFormatFuncRejectsAmplifiedArgumentsBeforeFormatting(t *testing.T) {
-	called := false
-	bounded := boundedFormatFunc(func(...any) string {
-		called = true
-		return ""
-	})
-	_, err := bounded(strings.Repeat("a", maxRenderedMessageBytes), "b")
-	require.Error(t, err, "expected amplified formatting arguments to be rejected")
-	require.False(t, called, "formatter was called before its arguments were bounded")
-}
-
-func TestRenderMessageBoundsBuiltinEscapers(t *testing.T) {
-	data := MessageData("sample", time.Time{}, nil)
-	for _, function := range []string{"html", "js", "urlquery"} {
-		messageTemplate := `{{ $a := printf "%1000s" "" }}{{ ` + function + ` ` +
-			strings.Repeat("$a ", 70) + `}}`
-		_, err := RenderMessage(messageTemplate, data)
-		require.Error(t, err, "expected amplified %s output to be rejected", function)
-	}
-}
-
-func TestRenderMessageRejectsTemplateInvocations(t *testing.T) {
-	messageTemplate := `{{ define "loop" }}{{ template "loop" }}{{ end }}` +
-		`{{ template "loop" }}`
-	if _, err := RenderMessage(
-		messageTemplate,
-		MessageData("sample", time.Time{}, nil),
-	); err == nil || !strings.Contains(err.Error(), "template invocations are not supported") {
-		t.Fatal("expected recursive template invocation to be rejected")
-	}
-
-	if _, err := RenderMessage(
-		`{{ block "message" . }}hello{{ end }}`,
-		MessageData("sample", time.Time{}, nil),
-	); err == nil || !strings.Contains(err.Error(), "template invocations are not supported") {
-		t.Fatal("expected block invocation to be rejected")
-	}
-}
-
-func TestRenderMessageBoundsFormattedValues(t *testing.T) {
-	data := MessageData("sample", time.Time{}, nil)
-	doubling := `{{ $a := "aaaaaaaaaaaaaaaa" }}` +
-		strings.Repeat(`{{ $a = printf "%s%s%s%s" $a $a $a $a }}`, 10) +
-		`{{ len $a }}`
-	_, err := RenderMessage(doubling, data)
-	require.Error(t, err, "expected amplified printf output to be rejected")
-	_, err = RenderMessage(`{{ $a := printf "%1000s" "" }}{{ print $a $a `+strings.Repeat("$a ", 70)+`}}`, data)
-	require.Error(t, err, "expected amplified print output to be rejected")
-}
-
-func TestRenderMessageRejectsMissingKeys(t *testing.T) {
-	_, err := RenderMessage("{{ .missing }}", MessageData("sample", time.Time{}, nil))
-	require.Error(t, err, "expected missing key to be rejected")
 }

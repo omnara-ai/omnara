@@ -102,8 +102,8 @@ only, never production ones.
 
 1. `npx omnara grant models list --json`: each item has `model.provider_config`
    and `model.name`. The agent looks at screenshots, so the model must accept
-   images. Use `anthropic/claude-sonnet-5.5` on `omnara-openrouter` if it's
-   granted, otherwise `anthropic/claude-opus-5.5`. The listing doesn't show
+   images. Use `anthropic/claude-sonnet-5.6` on `omnara-openrouter` if it's
+   granted, otherwise `anthropic/claude-opus-5.6`. The listing doesn't show
    which models accept images, so if neither is granted, ask the user. The
    choice gives `MODEL_PROVIDER_CONFIG` and `MODEL_NAME`.
 2. `npx omnara grant pools list --json`; each grant's `machine_pool.name` is a

@@ -10,13 +10,13 @@ importers:
     dependencies:
       '@hono/node-server':
         specifier: ^2.1.9
-        version: 2.1.11(hono@4.13.23)
+        version: 2.1.11(hono@4.13.27)
       '@omnara/sdk':
         specifier: ^0.1.58
         version: 0.1.60
       hono:
         specifier: ^4.13.23
-        version: 4.13.23
+        version: 4.13.27
     devDependencies:
       '@types/node':
         specifier: ^26.6.11
@@ -220,8 +220,8 @@ packages:
     engines: {node: ^8.16.0 || ^10.6.0 || >=11.0.0}
     os: [darwin]
 
-  hono@4.13.23:
-    resolution: {integrity: sha512-OS90dj7dcsftEEWCOef8jRbnHE5lbrOq0hNRqjSyPsOnaGZvvfof1KS05hQNb4kUOCfDq1mG3PmHoX37DMnHQg==}
+  hono@4.13.27:
+    resolution: {integrity: sha512-5C6wX4P3eIpQpE7bLNu5ED904q9OrKPP4DkXBlu/PAW20332ttTi/bbZF9j5PC60g7jkSxe6BOzkB6XLciq2mQ==}
     engines: {node: '>=16.9.0'}
 
   jsonc-parser@3.3.1:
@@ -331,9 +331,9 @@ snapshots:
   '@esbuild/win32-x64@0.28.2':
     optional: true
 
-  '@hono/node-server@2.1.11(hono@4.13.23)':
+  '@hono/node-server@2.1.11(hono@4.13.27)':
     dependencies:
-      hono: 4.13.23
+      hono: 4.13.27
 
   '@omnara/sdk@0.1.60':
     dependencies:
@@ -382,7 +382,7 @@ snapshots:
   fsevents@2.3.3:
     optional: true
 
-  hono@4.13.23: {}
+  hono@4.13.27: {}
 
   jsonc-parser@3.3.1: {}
 

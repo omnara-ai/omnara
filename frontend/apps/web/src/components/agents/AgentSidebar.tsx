@@ -1,5 +1,5 @@
-import { useAgents, useMachine, useServerInfo } from '@omnara/react'
-import type { Agent, AgentMcpConnection, AgentProfile } from '@omnara/sdk'
+import { useMachine, useServerInfo } from '@omnara/react'
+import type { Agent, AgentMcpConnection, AgentProfile, AgentSubagentTreeNode } from '@omnara/sdk'
 import { type ReactNode, useState } from 'react'
 
 import {
@@ -8,6 +8,7 @@ import {
   ProfileReferenceLink,
 } from '@/components/agents/AgentReferenceLinks'
 import { AgentScheduledMessages } from '@/components/agents/AgentScheduledMessages'
+import { AgentSubagentTree } from '@/components/agents/AgentSubagentTree'
 import { AgentUsageGroup } from '@/components/agents/AgentUsageGroup'
 import { CreateCronTriggerDialog } from '@/components/agents/CronTriggerDialog'
 import { CronTriggersList } from '@/components/agents/CronTriggersSection'
@@ -57,6 +58,7 @@ export function AgentSidebar({
   orgId,
   projectId,
   agent,
+  ancestors,
   view,
   machineIds,
   mcpConnections,
@@ -68,6 +70,7 @@ export function AgentSidebar({
   orgId: string
   projectId: string
   agent: Agent
+  ancestors?: AgentSubagentTreeNode[]
   view: AgentViewMode
   machineIds: string[]
   mcpConnections: AgentMcpConnection[]
@@ -77,6 +80,10 @@ export function AgentSidebar({
   canManageBudget: boolean
 }) {
   const [addCronOpen, setAddCronOpen] = useState(false)
+  const immediateParent =
+    agent.parent_agent_id && ancestors?.at(-1)?.id === agent.parent_agent_id
+      ? ancestors.at(-1)
+      : undefined
   return (
     <>
       <Sidebar side="right" collapsible="offcanvas">
@@ -107,7 +114,13 @@ export function AgentSidebar({
                   },
                   {
                     label: 'Parent',
-                    value: agent.parent_agent_id ? (
+                    value: immediateParent ? (
+                      <AgentReferenceLink
+                        agent={immediateParent}
+                        name={immediateParent.name || 'Agent'}
+                        view={view}
+                      />
+                    ) : agent.parent_agent_id ? (
                       <FetchedAgentReferenceLink
                         orgId={orgId}
                         projectId={projectId}
@@ -124,7 +137,13 @@ export function AgentSidebar({
             </SidebarGroupContent>
           </SidebarGroup>
           <AgentMachinesGroup orgId={orgId} machineIds={machineIds} />
-          <AgentSubagentsGroup orgId={orgId} projectId={projectId} agentId={agent.id} view={view} />
+          <AgentSubagentTree
+            orgId={orgId}
+            projectId={projectId}
+            agent={agent}
+            ancestors={ancestors}
+            view={view}
+          />
           <AgentMcpGroup connections={mcpConnections} />
           <AgentUsageGroup orgId={orgId} projectId={projectId} agentId={agent.id} />
           {canManageBudget && !agent.parent_agent_id && (
@@ -176,72 +195,6 @@ function AgentMachinesGroup({ orgId, machineIds }: { orgId: string; machineIds: 
             {machineIds.map((machineId) => (
               <AgentMachineRow key={machineId} orgId={orgId} machineId={machineId} />
             ))}
-          </SidebarMenu>
-        )}
-      </SidebarGroupContent>
-    </SidebarGroup>
-  )
-}
-
-function AgentSubagentsGroup({
-  orgId,
-  projectId,
-  agentId,
-  view,
-}: {
-  orgId: string
-  projectId: string
-  agentId: string
-  view: AgentViewMode
-}) {
-  const query = useAgents(orgId, projectId, {
-    filters: { parent_agent_id: agentId, include_archived: true },
-    sort: 'created_at',
-  })
-  const subagents = query.data?.pages.flatMap((page) => page.data) ?? []
-  return (
-    <SidebarGroup>
-      <SidebarGroupLabel className="px-0 text-sm">Subagents</SidebarGroupLabel>
-      <SidebarGroupContent>
-        {query.isPending ? (
-          <SidebarEmptyText>Loading…</SidebarEmptyText>
-        ) : subagents.length === 0 ? (
-          <SidebarEmptyText>No subagents</SidebarEmptyText>
-        ) : (
-          <SidebarMenu>
-            {subagents.map((subagent) => (
-              <SidebarMenuItem
-                key={subagent.id}
-                className="flex items-center justify-between gap-2 py-1.5 text-sm"
-              >
-                <span className="flex min-w-0 flex-col">
-                  <AgentReferenceLink
-                    agent={subagent}
-                    name={subagent.name || (subagent.subagent_key ?? 'Agent')}
-                    view={view}
-                  />
-                  <span className="text-muted-foreground truncate font-mono text-xs">
-                    {subagent.subagent_key}
-                  </span>
-                </span>
-                <Badge variant="outline" className="capitalize">
-                  {(subagent.activity?.state ?? subagent.state).replaceAll('_', ' ')}
-                </Badge>
-              </SidebarMenuItem>
-            ))}
-            {query.hasNextPage && (
-              <SidebarMenuItem className="py-1.5 text-sm">
-                <Button
-                  variant="link"
-                  size="sm"
-                  className="h-auto p-0"
-                  disabled={query.isFetchingNextPage}
-                  onClick={() => void query.fetchNextPage()}
-                >
-                  Show more
-                </Button>
-              </SidebarMenuItem>
-            )}
           </SidebarMenu>
         )}
       </SidebarGroupContent>

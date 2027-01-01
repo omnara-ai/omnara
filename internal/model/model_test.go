@@ -44,7 +44,7 @@ func TestPrepareForSendIgnoresProviderNeutralBundleSize(t *testing.T) {
 	})
 	require.NoError(t, err, "prepare small provider request from large neutral bundle")
 	require.Equal(t, string(body), string(prepared.Body), "prepared request / estimate = %s", prepared.Body)
-	require.Equal(t, modelcontext.EstimatePreparedRequest(body, nil), prepared.InputTokenEstimate,
+	require.Equal(t, modelcontext.EstimateSerializedTextTokens(body), prepared.InputTokenEstimate,
 		"prepared request / estimate = %s", prepared.Body)
 }
 
@@ -58,6 +58,25 @@ func TestRequestPolicyAllowsProviderReplayAfterCutoff(t *testing.T) {
 	require.False(t, policy.AllowsProviderReplay(41), "replay at the rejected frontier was allowed")
 	require.True(t, policy.AllowsProviderReplay(42), "replay created after the rejected frontier was suppressed")
 	require.True(t, (RequestPolicy{}).AllowsProviderReplay(1), "zero cutoff did not allow replay")
+}
+
+func TestProviderReplaySlugsCompatibleAcrossSameFamilySwitches(t *testing.T) {
+	for _, tc := range []struct {
+		apiFormat      modelprotocol.APIFormat
+		source, target string
+		want           bool
+	}{
+		{modelprotocol.APIFormatGeminiInteractions, "gemini-4-hydrogen", "gemini-4-hydrogen", true},
+		{modelprotocol.APIFormatGeminiInteractions, "gemini-4-hydrogen", "models/gemini-3.1-pro-preview", true},
+		{modelprotocol.APIFormatGeminiInteractions, "gemini-3-flash-preview", "gemini-2.5-flash", true},
+		{modelprotocol.APIFormatGeminiInteractions, "gemini-4-hydrogen", "gemma-4-31b-it", false},
+		{modelprotocol.APIFormatAnthropicMessages, "gemini-4-hydrogen", "gemini-3-flash-preview", false},
+		{modelprotocol.APIFormatOpenAIResponses, "gemini-4-hydrogen", "gemini-3-flash-preview", false},
+		{modelprotocol.APIFormatAnthropicMessages, "claude-sonnet-4-5", "claude-opus-4-1", true},
+	} {
+		require.Equal(t, tc.want, ProviderReplaySlugsCompatible(tc.apiFormat, tc.source, tc.target),
+			"%s %s -> %s", tc.apiFormat, tc.source, tc.target)
+	}
 }
 
 func TestPrepareForSendAssessesSerializedRequestEstimate(t *testing.T) {
@@ -89,14 +108,21 @@ func TestPrepareForSendAssessesSerializedRequestEstimate(t *testing.T) {
 	}
 }
 
-func TestPrepareForSendRejectsEmptyProviderRequest(t *testing.T) {
-	bundle := modelcontext.Bundle{}
-	_, err := PrepareForSend(context.Background(), prepareForSendClient{},
-		PrepareForSendInput{Context: bundle, ErrorSource: "test_api"})
-	var providerErr ProviderError
-	require.ErrorAs(t, err, &providerErr, "empty prepared request")
-	require.Equal(t, ErrorKindInvalidRequest, providerErr.Kind, "empty prepared request")
-	require.Equal(t, "empty_prepared_request", providerErr.Code, "empty prepared request")
+func TestPrepareForSendRejectsInvalidProviderRequest(t *testing.T) {
+	for _, tc := range []struct{ body, code string }{
+		{"", "empty_prepared_request"},
+		{"null", "invalid_prepared_request"},
+		{"[]", "invalid_prepared_request"},
+		{"{}{}", "invalid_prepared_request"},
+		{`{"x":1,"x":2}`, "invalid_prepared_request"},
+	} {
+		client := prepareForSendClient{prepared: PreparedRequest{Body: json.RawMessage(tc.body)}}
+		_, err := PrepareForSend(t.Context(), client, PrepareForSendInput{ErrorSource: "test_api"})
+		var providerErr ProviderError
+		require.ErrorAs(t, err, &providerErr, "body %q", tc.body)
+		require.Equal(t, ErrorKindInvalidRequest, providerErr.Kind)
+		require.Equal(t, tc.code, providerErr.Code)
+	}
 }
 
 func TestPrepareForSendValidatesOutputLimitsBeforePreparation(t *testing.T) {
@@ -169,6 +195,12 @@ func TestPrepareForSendEnforcesLiveModalities(t *testing.T) {
 	require.ErrorAs(t, err, &providerErr, "image modality error")
 	require.Equal(t, "unsupported_input_modality", providerErr.Code, "image modality error")
 
+	client.prepared.RenderedMedia = bundle.RenderedMedia
+	_, err = PrepareForSend(t.Context(), client, PrepareForSendInput{})
+	require.ErrorAs(t, err, &providerErr, "a rebuild added an image")
+	require.Equal(t, "unsupported_input_modality", providerErr.Code)
+	client.prepared.RenderedMedia = nil
+
 	client.capabilities.InputModalities = []string{"text", "image"}
 	bundle.RenderedMedia[0].Media.Kind = modelcontext.AttachmentKindDocument
 	prepareInput.Context = bundle
@@ -195,6 +227,15 @@ func TestPrepareForSendEnforcesLiveModalities(t *testing.T) {
 	require.Equal(t, "unsupported_input_modality", providerErr.Code, "file modality error")
 
 	client.capabilities.InputModalities = []string{"text", "image", "file"}
+	bundle.RenderedMedia[0].Media.Kind = modelcontext.AttachmentKindAudio
+	prepareInput.Context = bundle
+	_, err = PrepareForSend(context.Background(), client, prepareInput)
+	require.ErrorAs(t, err, &providerErr, "audio modality error")
+	require.Equal(t, "unsupported_input_modality", providerErr.Code, "audio modality error")
+	require.Contains(t, providerErr.Message, "audio input", "audio modality error")
+
+	bundle.RenderedMedia[0].Media.Kind = modelcontext.AttachmentKindDocument
+	prepareInput.Context = bundle
 	client.capabilities.OutputModalities = []string{"audio"}
 	_, err = PrepareForSend(context.Background(), client, prepareInput)
 	require.ErrorAs(t, err, &providerErr, "output modality error")
@@ -553,4 +594,12 @@ func (replayIdentityClient) Prepare(context.Context, PrepareInput) (PreparedRequ
 }
 func (replayIdentityClient) Respond(context.Context, Request) (Response, error) {
 	return Response{}, nil
+}
+
+func (c prepareForSendClient) Project(ctx context.Context, input PrepareInput) (PreparedRequest, error) {
+	return c.Prepare(ctx, input)
+}
+
+func (c replayIdentityClient) Project(ctx context.Context, input PrepareInput) (PreparedRequest, error) {
+	return c.Prepare(ctx, input)
 }

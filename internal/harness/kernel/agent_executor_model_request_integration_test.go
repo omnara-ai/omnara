@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -158,6 +159,50 @@ WHERE agent.project_id = $1 AND wake.agent_id = $2
 	require.NoError(t, executor.ExecuteModelWork(ctx, reopenedTurn), "execute reopened managed model work")
 	require.Len(t, resolver.selections, 1, "reopened model resolver/responses")
 	require.Equal(t, 1, modelClient.respondedCount(), "reopened model resolver/responses")
+}
+
+func TestAgentExecutorDoesNotReuseCumulativeInputTokens(t *testing.T) {
+	t.Parallel()
+	for _, cumulative := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cumulative=%t", cumulative), func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			fixture := newKernelFixture(t, ctx)
+			now := fixture.Now
+			agentID, userID := fixture.createAgent(t, ctx, "openai/cumulative-input", now)
+			turn := fixture.admitContentInputTurn(t, ctx, agentID, userID, "hello", now.Add(time.Millisecond))
+			usage := model.Usage{
+				InputTokens:  modelenvelope.Reported(5000),
+				OutputTokens: modelenvelope.Reported(10),
+			}
+			executor := AgentExecutor{
+				Store: fixture.Store,
+				ModelResolver: liveTestModelResolver(fixture.Store, &sequenceKernelModel{
+					providerModelSlug: "cumulative-input",
+					responses: []model.Response{{
+						ID:                    "resp-cumulative",
+						Content:               []model.ResponsePart{{Type: model.ResponsePartTypeText, Text: "done"}},
+						StopReason:            model.StopReasonEndTurn,
+						Usage:                 usage,
+						InputTokensCumulative: cumulative,
+					}},
+				}),
+				ToolExecutor: tools.Executor{Store: fixture.Store},
+				Now:          func() time.Time { return now.Add(2 * time.Millisecond) },
+			}
+			require.NoError(t, executor.ExecuteModelWork(ctx, turn))
+
+			var inputTokens int
+			var measured bool
+			require.NoError(t, fixture.Pool.QueryRow(ctx, `
+SELECT input_tokens_total, coalesce(input_fingerprint, '') <> ''
+FROM model_call_contexts
+WHERE project_id = $1 AND agent_id = $2 AND state = 'succeeded'
+`, kernelTestProjectID, agentID).Scan(&inputTokens, &measured))
+			require.Equal(t, 5000, inputTokens, "billed input tokens")
+			require.Equal(t, !cumulative, measured, "input count reusable as a request measurement")
+		})
+	}
 }
 
 func TestAgentExecutorDurablyRetriesUnclassifiedModelResolverFailure(t *testing.T) {
@@ -403,7 +448,7 @@ func TestAgentExecutorCarriesDurableProviderReplayIntoNextTurn(t *testing.T) {
 	require.Equal(t, modelprotocol.RoleAssistant, assistant.Message.Role, "canonical assistant history = %+v", assistant)
 	require.Len(t, assistant.AssistantContent, 1, "canonical assistant history = %+v", assistant)
 	textBlock, ok := assistant.AssistantContent[0].(modelcontext.AssistantBlockEntry)
-	if !ok || !strings.Contains(string(textBlock.Content), "first response") {
+	if !ok || !strings.Contains(textBlock.Text, "first response") {
 		t.Fatalf("canonical assistant content = %#v, want first response text", assistant.AssistantContent)
 	}
 	require.Contains(t, string(assistant.Message.ProviderReplay), replayMarker, "durable provider replay = %s",

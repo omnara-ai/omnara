@@ -21,6 +21,9 @@ type Response struct {
 	Content                 []ResponsePart                        `json:"content_parts,omitempty"`
 	StopReason              modelenvelope.StopReason              `json:"stop_reason,omitempty"`
 	Usage                   modelenvelope.Usage                   `json:"usage,omitempty"`
+	// InputTokensCumulative is set when Usage adds up several provider requests that each resent the input, so its
+	// input count doesn't measure the size of the prepared request.
+	InputTokensCumulative bool `json:"-"`
 }
 
 func NormalizeProviderUsage(usage Usage) Usage {

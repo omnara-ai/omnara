@@ -5,6 +5,7 @@ import type {
   Integration,
   IntegrationDefinition,
   MachinePool,
+  ModelProviderConfig,
   OrgInvitation,
   ProjectMachinePoolGrant,
   ProjectModelGrantListItem,
@@ -14,6 +15,32 @@ const timestamp = '2026-01-01T00:00:00Z'
 
 export function fakeId(prefix: string): string {
   return `${prefix}_${'a'.repeat(26)}`
+}
+
+export function modelProviderConfig(
+  overrides: Partial<ModelProviderConfig> = {},
+): ModelProviderConfig {
+  return {
+    id: fakeId('mpc'),
+    org_id: fakeId('org'),
+    management_kind: 'tenant',
+    name: 'Provider',
+    api_format: 'openai-responses',
+    api_variant: 'default',
+    base_url: 'https://provider.example.com',
+    endpoint_path: '/responses',
+    request_timeout_ms: 120000,
+    idle_timeout_ms: 300000,
+    auth_kind: 'bearer_token',
+    auth_options: {},
+    credential_secret_id: fakeId('sec'),
+    fallback_credential_secret_ids: [],
+    headers: {},
+    secret_headers: {},
+    created_at: timestamp,
+    updated_at: timestamp,
+    ...overrides,
+  }
 }
 
 export function machinePool(overrides: Partial<MachinePool> = {}): MachinePool {

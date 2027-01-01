@@ -41,11 +41,21 @@ type AdmittedContent struct {
 	ID                  uuid.UUID
 	IntegrationTargetID uuid.UUID
 	Event               ExecutionEvent
+	Input               dbsqlc.GetAgentInputRow
+}
+
+type InteractionSelection struct {
+	ConfigID            uuid.UUID
+	IntegrationTargetID *uuid.UUID
+	HandlerKey          string
+	AutoSelect          bool
 }
 
 type InputAdmission struct {
-	TurnID uuid.UUID
-	Inputs []AdmittedContent
+	TurnID       uuid.UUID
+	TurnSequence int64
+	Inputs       []AdmittedContent
+	Selection    *InteractionSelection
 }
 
 func (h *Handle) ReceiveContent(
@@ -192,6 +202,7 @@ func (h *Handle) admitInputs(
 	ctx context.Context,
 	m *executionMutation,
 	kind AdmissionKind,
+	also func(*pipeline),
 ) (InputAdmission, error) {
 	q := executiondb.New()
 	mode := "steering"
@@ -206,55 +217,62 @@ func (h *Handle) admitInputs(
 	if err != nil {
 		return InputAdmission{}, err
 	}
-	result := InputAdmission{TurnID: uuid.New()}
-	for _, row := range rows {
-		event, err := h.appendEvent(ctx, result.TurnID, "agent_input", row.ID, uuid.Nil, uuid.Nil, true)
-		if err != nil {
-			return InputAdmission{}, err
-		}
-		n, err := q.ResolveExecutionInput(ctx, h.unit.DB(), executiondb.ResolveExecutionInputParams{
-			AgentID: h.route.AgentID, ID: row.ID, EventID: &event.ID})
-		if err != nil {
-			return InputAdmission{}, err
-		}
-		if n != 1 {
-			return InputAdmission{}, storeerr.ErrStateTransitionConflict
-		}
-		result.Inputs = append(
-			result.Inputs,
-			AdmittedContent{
-				ID:                  row.ID,
-				ActorID:             storeutil.ValueOrZero(row.ActorID),
-				IntegrationTargetID: storeutil.ValueOrZero(row.IntegrationTargetID),
-				Event:               event,
-			},
-		)
-	}
-	if len(result.Inputs) == 0 {
+	if len(rows) == 0 {
 		return InputAdmission{}, nil
 	}
-	last := result.Inputs[len(result.Inputs)-1].Event
-	if err := q.OpenExecutionTurn(ctx, h.unit.DB(), executiondb.OpenExecutionTurnParams{
-		AgentID: h.route.AgentID, ID: result.TurnID, EventID: last.ID}); err != nil {
+	result := InputAdmission{TurnID: uuid.New()}
+	writes := newPipeline(h.unit.DB())
+	events := make([]*ExecutionEvent, len(rows))
+	resolved := make([]*executiondb.ResolveExecutionInputRow, len(rows))
+	for i, row := range rows {
+		events[i] = h.queueEvent(ctx, writes, result.TurnID, "agent_input", row.ID, uuid.Nil, uuid.Nil, true)
+		resolved[i] = h.queueResolveInput(ctx, writes, row.ID, events[i].ID, Opening{})
+	}
+	opened := h.queueOpenTurn(ctx, writes, result.TurnID, events[len(events)-1].ID)
+	var opening []executiondb.CaptureExecutionOpeningRow
+	if m.loaded != nil {
+		// Queue opening capture in the same round trip; passing nil watermark
+		// reads agents.next_event_sequence - 1 after the queued event appends.
+		queueLists(writes, q.CaptureExecutionOpening(ctx, writes, []executiondb.CaptureExecutionOpeningParams{{
+			AgentID: h.route.AgentID, ProjectID: h.route.ProjectID, TurnID: result.TurnID,
+			StopSequence: m.head.StopSequence,
+		}}), func(_ int, got []executiondb.CaptureExecutionOpeningRow) error {
+			opening = got
+			return nil
+		})
+	}
+	if also != nil {
+		also(writes)
+	}
+	if err := writes.send(ctx); err != nil {
 		return InputAdmission{}, err
 	}
+	result.TurnSequence = opened.TurnSequence
+	result.Selection = &InteractionSelection{
+		ConfigID:            opened.CurrentConfigID,
+		IntegrationTargetID: opened.InteractionTargetID,
+		HandlerKey:          opened.HandlerKey,
+		AutoSelect:          opened.InteractionAutoSelect,
+	}
+	for i, row := range rows {
+		result.Inputs = append(result.Inputs, AdmittedContent{
+			ID:                  row.ID,
+			ActorID:             storeutil.ValueOrZero(resolved[i].ActorID),
+			IntegrationTargetID: storeutil.ValueOrZero(resolved[i].IntegrationTargetID),
+			Event:               *events[i],
+			Input:               dbsqlc.GetAgentInputRow(*resolved[i]),
+		})
+	}
+	first, last := result.Inputs[0].Event, result.Inputs[len(result.Inputs)-1].Event
 	loaded := m.loaded
 	h.exportReplacedTurn(m)
 	m.openTurn(result.TurnID)
 	if loaded == nil {
 		return result, nil
 	}
-	opening, err := q.CaptureExecutionOpening(ctx, h.unit.DB(), executiondb.CaptureExecutionOpeningParams{
-		AgentID: h.route.AgentID, ProjectID: h.route.ProjectID, TurnID: result.TurnID,
-		Watermark: last.Sequence, StopSequence: m.head.StopSequence,
-	})
-	if err != nil {
-		return InputAdmission{}, err
-	}
 	if len(opening) == 0 {
 		return InputAdmission{}, ErrInvalidState
 	}
-	first := result.Inputs[0].Event
 	turn := &Turn{ID: result.TurnID, FirstOpeningSequence: first.Sequence, LastOpeningSequence: last.Sequence,
 		FirstContentSequence: first.Sequence, LatestSemantic: last.EventBoundary,
 		InitialOpening: Opening{EventSequence: opening[0].Sequence}, InitialReadyAt: opening[0].CreatedAt}

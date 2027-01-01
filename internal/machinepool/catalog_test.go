@@ -16,6 +16,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/machinepool/providers/docker"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers/e2b"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers/freestyle"
+	"github.com/omnara-ai/omnara/internal/machinepool/providers/kubernetes"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers/modal"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers/novita"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers/revyl"
@@ -28,7 +29,7 @@ import (
 
 func TestDefaultCatalogProviders(t *testing.T) {
 	catalog := DefaultCatalog()
-	require.Equal(t, 15, len(catalog.definitions), "default catalog providers")
+	require.Equal(t, 16, len(catalog.definitions), "default catalog providers")
 	for _, test := range []struct {
 		name       string
 		definition any
@@ -42,6 +43,7 @@ func TestDefaultCatalogProviders(t *testing.T) {
 		{name: "docker", definition: docker.Definition{}},
 		{name: "e2b", definition: e2b.Definition{}},
 		{name: "freestyle", definition: freestyle.Definition{}},
+		{name: "kubernetes", definition: kubernetes.Definition{}},
 		{name: "modal", definition: modal.Definition{}},
 		{name: "novita", definition: novita.Definition{}},
 		{name: "revyl", definition: revyl.Definition{}},
