@@ -28,6 +28,7 @@ export function ResourceComboboxContent<TItem>({
   action?: ReactNode
   searchInput?: ReactNode
 }) {
+  const searching = pending && !query?.isError
   return (
     <ComboboxContent
       aria-label={searchInput ? config.placeholder : undefined}
@@ -36,7 +37,7 @@ export function ResourceComboboxContent<TItem>({
       {searchInput && <div className="border-b p-2">{searchInput}</div>}
       {action && <div className="border-b p-1">{action}</div>}
       <ComboboxEmpty>{query?.isError ? null : pending ? 'Searching…' : emptyMessage}</ComboboxEmpty>
-      <ComboboxList>
+      <ComboboxList aria-busy={searching}>
         {(item: TItem) => (
           <ComboboxItem key={config.itemKey(item)} value={item}>
             {config.renderItem?.(item) ?? (
@@ -45,7 +46,7 @@ export function ResourceComboboxContent<TItem>({
           </ComboboxItem>
         )}
       </ComboboxList>
-      {pending && !query?.isError && <ComboboxLoading />}
+      {searching && <ComboboxLoading />}
       {query?.isError && (
         <ComboboxStatus>
           <span className="text-destructive">Could not load results.</span>{' '}

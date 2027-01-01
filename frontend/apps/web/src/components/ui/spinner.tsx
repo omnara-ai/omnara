@@ -3,6 +3,7 @@ import { cn } from '@/lib/utils'
 export function Spinner({ className }: { className?: string }) {
   return (
     <span
+      data-slot="spinner"
       className={cn(
         'state-loading inline-block size-5 shrink-0 motion-safe:animate-spin',
         className,

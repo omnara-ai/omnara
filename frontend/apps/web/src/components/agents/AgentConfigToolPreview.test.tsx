@@ -219,14 +219,6 @@ function BasicFormHarness({
       <button
         type="button"
         onClick={() => {
-          form.setMcpServers([])
-        }}
-      >
-        Remove MCP
-      </button>
-      <button
-        type="button"
-        onClick={() => {
           form.setTools(form.tools.filter((tool) => tool.name !== 'web_search'))
         }}
       >
@@ -315,7 +307,7 @@ function delayedResponse(response: () => Response) {
   return { respond: () => ready.then(response), release }
 }
 
-const loadingIndicator = () => container.querySelector('.state-loading')
+const loadingIndicator = () => container.querySelector('[role="status"] [data-slot="spinner"]')
 
 it.each([
   { name: 'web_search', label: 'Always allow' },
@@ -468,7 +460,9 @@ it('preserves expanded tools after a failed refresh and updates them on retry', 
 
 it('includes configured MCP servers in previews and removes them after deletion', async () => {
   const requests: unknown[] = []
+  const registry = delayedResponse(() => jsonResponse({ data: [], next_cursor: null }))
   Providers = testProviders([
+    { method: 'GET', path: '/api/v1/mcp-servers', respond: registry.respond },
     {
       ...previewToolsRoute(() => []),
       respond: ({ body }) => {
@@ -488,10 +482,20 @@ it('includes configured MCP servers in previews and removes them after deletion'
       docs: { url: 'https://example.com/mcp', default_enabled: false },
     })
   })
-  clickLabel('Remove MCP')
+  click('[aria-label="Toggle server details"]')
+  const placeholder = () => container.querySelector('[data-slot="skeleton"]')
+  expect(placeholder()).not.toBeNull()
+  act(registry.release)
+  await vi.waitFor(() => {
+    expect(placeholder()).toBeNull()
+  })
+  click('[aria-label="Remove MCP server"]')
   await vi.waitFor(() => {
     expect(requests.at(-1)).toHaveProperty('mcp', {})
   })
+  click('[aria-label="Add server"]')
+  expect(container.querySelector('[aria-label="Remove MCP server"]')).not.toBeNull()
+  expect(placeholder()).toBeNull()
 })
 
 const savedConfig: CompiledAgentConfig = {

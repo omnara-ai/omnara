@@ -10,11 +10,14 @@ import {
   Outlet,
   RouterProvider,
 } from '@tanstack/react-router'
-import { act, type ReactNode } from 'react'
+import { act, type ReactNode, useState } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it, onTestFinished, vi } from 'vitest'
 
 import { MessageLink } from '@/components/agents/MessageLink'
 import { PreferredAgentLink } from '@/components/agents/PreferredAgentLink'
+import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
+import { Spinner } from '@/components/ui/spinner'
 import { redirectToPreferredAgentView, writeAgentViewMode } from '@/lib/agent-view-mode'
 import { type PageRouter, registerViewOnlyControl } from '@/lib/dashboard-page'
 import { setupTestRoot } from '@/test/react-act'
@@ -257,7 +260,12 @@ it('withholds the outline while a clicked destination is still loading', async (
       onClick={() => {
         dom.container.insertAdjacentHTML(
           'afterbegin',
-          '<main><div class="state-loading">Private pending text</div></main>',
+          renderToStaticMarkup(
+            <main>
+              <Spinner />
+              Private pending text
+            </main>,
+          ),
         )
       }}
     >
@@ -274,6 +282,41 @@ it('withholds the outline while a clicked destination is still loading', async (
   expect(report?.outcome).toBe('succeeded')
   expect(resultText(report)).toContain('The outcome is unverified.')
   expect(resultText(report)).not.toContain('Private pending text')
+})
+
+it('waits for a newly opened dialog and ignores loading behind it', async () => {
+  let finishLoading!: () => void
+  const { capture } = await renderDashboard(function Page() {
+    const [loaded, setLoaded] = useState(false)
+    finishLoading = () => {
+      setLoaded(true)
+    }
+    return (
+      <Dialog>
+        <main>
+          <Spinner />
+          <DialogTrigger>Inspect</DialogTrigger>
+        </main>
+        <DialogContent aria-describedby={undefined}>
+          <DialogTitle>Details</DialogTitle>
+          {loaded ? <button>Download</button> : <Spinner />}
+        </DialogContent>
+      </Dialog>
+    )
+  })
+  vi.useFakeTimers()
+  onTestFinished(() => {
+    vi.useRealTimers()
+  })
+  const { call, outline } = capture()
+  const result = call(clickTool, targetLine(outline, 'Inspect'))
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0)
+  })
+  await vi.advanceTimersByTimeAsync(1000)
+  act(finishLoading)
+  await vi.runAllTimersAsync()
+  expect(resultText(await result)).toContain('button "Download"')
 })
 
 it('highlights only after the cursor arrives and the request is still active', async () => {

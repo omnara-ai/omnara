@@ -4,6 +4,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { DataTable } from '@/components/data-table/DataTable'
 import { SecretText } from '@/components/ui/secret-text'
 
 import { ActionRefused, capturePage } from './page-view'
@@ -28,10 +29,13 @@ function show(html: string) {
 
 it('omits the assistant itself from the dashboard outline', () => {
   const snapshot = show(
-    '<h1>Members</h1><div data-assistant-surface><dialog open>Prior reply</dialog></div>',
+    `<h1>Members</h1>
+      <div data-assistant-surface><dialog open aria-busy="true">Prior reply</dialog></div>
+      <div hidden><div data-slot="skeleton"></div></div>`,
   )
   expect(snapshot).toContain('Members')
   expect(snapshot).not.toContain('Prior reply')
+  expect(snapshot).not.toContain('still loading')
 })
 it('names fields and editors but never sends what was typed into them', () => {
   const snapshot = show(`
@@ -89,6 +93,22 @@ it('leaves out a credential the page shows, wherever its text would be picked up
   }
   expect(snapshot).toContain('button "Copy token"')
   expect(snapshot).not.toContain('omn_machine_secret')
+})
+
+it('reports a loading table without counting placeholders as records', () => {
+  const table = renderToStaticMarkup(
+    createElement(DataTable, {
+      columns: [{ id: 'name', header: 'Name', cell: String }],
+      data: [],
+      getRowId: String,
+      isPending: true,
+      emptyMessage: 'No members',
+    }),
+  )
+  const snapshot = show(`<main><button>Invite</button>${table}</main>`)
+  expect(snapshot).toContain('still loading')
+  expect(snapshot).toContain('button "Invite"')
+  expect(snapshot).toContain('table: Name (loading)')
 })
 
 it('publishes only the visible rows, cells and controls in a table', () => {
