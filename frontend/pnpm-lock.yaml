@@ -204,8 +204,8 @@ importers:
         specifier: ^19.2.8
         version: 19.3.1
       tar:
-        specifier: ^8.1.10
-        version: 8.1.10
+        specifier: ^8.2.2
+        version: 8.2.2
       yaml:
         specifier: ^2.9.1
         version: 2.9.1
@@ -4425,8 +4425,8 @@ packages:
     resolution: {integrity: sha512-uxc/zpqFg6x7C8vOE7lh6Lbda8eEL9zmVm/PLeTPBRhh1xCgdWaQ+J1CUieGpIfm2HdtsUpRv+HshiasBMcc6A==}
     engines: {node: '>=6'}
 
-  tar@8.1.10:
-    resolution: {integrity: sha512-2IlAw0dLp0+kNuJYBrd8mqvIWu7TBJUY3+C0iJW2FvjIKGlzxwVVGN37xrdjvMzCmwxBgDSSYUjJa5LvAvw5Cg==}
+  tar@8.2.2:
+    resolution: {integrity: sha512-SD0n5qq4mQyn/g6I2TpxzUPzMiCquZOH2E6dRmJ/E9PfV6XFz9Al2lKnGjFIBEVG69k8xnkBCmw+RmD1y7M90w==}
     engines: {node: '>=22'}
 
   terminal-size@4.0.1:
@@ -8853,7 +8853,7 @@ snapshots:
 
   tapable@2.3.3: {}
 
-  tar@8.1.10: {}
+  tar@8.2.2: {}
 
   terminal-size@4.0.1: {}
 
