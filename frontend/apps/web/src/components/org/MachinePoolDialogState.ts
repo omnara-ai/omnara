@@ -190,13 +190,13 @@ export function machinePoolCreateRequest(values: MachinePoolFormValues): CreateM
     runtime_protection_enabled: values.runtimeProtectionEnabled,
     delete_after_idle_minutes: optionalInt(values.deleteAfterIdleMinutes),
   }
-  const defaultMachineProviderOptions = machinePoolCoreProviderOptions(
+  const providerOptions = machinePoolCoreProviderOptions(
     values.provider,
     values.image,
     values.location,
   )
   if (values.startupScript.trim() !== '') {
-    defaultMachineProviderOptions.startup_script = values.startupScript
+    providerOptions.startup_script = values.startupScript
   }
   switch (values.provider) {
     case 'agent37':
@@ -213,7 +213,7 @@ export function machinePoolCreateRequest(values: MachinePoolFormValues): CreateM
         provider_config: scopedProviderConfig(values),
         default_machine_cpu: cpu,
         default_machine_memory_mb: memoryMb,
-        default_machine_provider_options: defaultMachineProviderOptions,
+        default_machine_provider_options: providerOptions,
         max_total_cpu: optionalInt(values.maxTotalCpu) ?? cpu * maxMachines,
         max_total_memory_mb: optionalMemoryMb(values.maxTotalMemoryGb) ?? memoryMb * maxMachines,
         min_machine_cpu: optionalInt(values.minMachineCpu),
@@ -226,18 +226,14 @@ export function machinePoolCreateRequest(values: MachinePoolFormValues): CreateM
         ...common,
         provider: 'blaxel',
         default_machine_memory_mb: memoryMb,
-        default_machine_provider_options: defaultMachineProviderOptions,
+        default_machine_provider_options: providerOptions,
         provider_config: scopedProviderConfig(values),
         max_total_memory_mb: optionalMemoryMb(values.maxTotalMemoryGb) ?? memoryMb * maxMachines,
         min_machine_memory_mb: optionalMemoryMb(values.minMachineMemoryGb),
         max_machine_memory_mb: optionalMemoryMb(values.maxMachineMemoryGb) ?? memoryMb,
       }
     case 'revyl':
-      return {
-        ...common,
-        provider: 'revyl',
-        default_machine_provider_options: defaultMachineProviderOptions,
-      }
+      return { ...common, provider: 'revyl', default_machine_provider_options: providerOptions }
     case 'boxd':
     case 'createos':
     case 'daytona':
@@ -247,7 +243,7 @@ export function machinePoolCreateRequest(values: MachinePoolFormValues): CreateM
       return {
         ...common,
         provider: values.provider,
-        default_machine_provider_options: defaultMachineProviderOptions,
+        default_machine_provider_options: providerOptions,
         max_total_cpu: optionalInt(values.maxTotalCpu) ?? cpu * maxMachines,
         max_total_memory_mb: optionalMemoryMb(values.maxTotalMemoryGb) ?? memoryMb * maxMachines,
         min_machine_cpu: optionalInt(values.minMachineCpu),
