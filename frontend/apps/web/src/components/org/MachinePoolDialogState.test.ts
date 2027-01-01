@@ -847,6 +847,7 @@ it('lists providers alphabetically', () => {
     'Kubernetes',
     'Modal',
     'Novita',
+    'Revyl',
     'Superserve',
     'Tenki',
     'Unikraft',

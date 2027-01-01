@@ -19,6 +19,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/machinepool/providers/kubernetes"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers/modal"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers/novita"
+	"github.com/omnara-ai/omnara/internal/machinepool/providers/revyl"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers/superserve"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers/tenki"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers/unikraft"
@@ -28,7 +29,7 @@ import (
 
 func TestDefaultCatalogProviders(t *testing.T) {
 	catalog := DefaultCatalog()
-	require.Equal(t, 15, len(catalog.definitions), "default catalog providers")
+	require.Equal(t, 16, len(catalog.definitions), "default catalog providers")
 	for _, test := range []struct {
 		name       string
 		definition any
@@ -45,6 +46,7 @@ func TestDefaultCatalogProviders(t *testing.T) {
 		{name: "kubernetes", definition: kubernetes.Definition{}},
 		{name: "modal", definition: modal.Definition{}},
 		{name: "novita", definition: novita.Definition{}},
+		{name: "revyl", definition: revyl.Definition{}},
 		{name: "superserve", definition: superserve.Definition{}},
 		{name: "tenki", definition: tenki.Definition{}},
 		{name: "unikraft", definition: unikraft.Definition{}},
@@ -116,7 +118,8 @@ func TestCatalogConfigurableMachineResources(t *testing.T) {
 		{"agent37", true, true}, {"arker", true, true}, {"blaxel", false, true}, {"boxd", false, false},
 		{"createos", false, false}, {"daytona", false, false}, {"docker", true, true}, {"e2b", false, false},
 		{"freestyle", true, true},
-		{"modal", true, true}, {"novita", false, false}, {"superserve", false, false}, {"tenki", true, true},
+		{"modal", true, true}, {"novita", false, false}, {"revyl", false, false},
+		{"superserve", false, false}, {"tenki", true, true},
 		{"unikraft", true, true},
 	} {
 		t.Run(test.provider, func(t *testing.T) {

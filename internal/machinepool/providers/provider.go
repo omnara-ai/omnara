@@ -29,6 +29,7 @@ const (
 	Kubernetes = "kubernetes"
 	Modal      = "modal"
 	Novita     = "novita"
+	Revyl      = "revyl"
 	Superserve = "superserve"
 	Tenki      = "tenki"
 	Unikraft   = "unikraft"
