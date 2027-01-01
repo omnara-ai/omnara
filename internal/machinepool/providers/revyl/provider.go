@@ -23,7 +23,7 @@ const (
 	maxFileWriteBytes      = 64 * 1024
 	uploadFilePrefix       = ".omnara-revyl-upload-"
 
-	// Revyl computer states follow https://docs.revyl.ai/computers.
+	// Revyl computer states follow https://docs.revyl.com/computers.
 	computerStateStarting  computerState = "starting"
 	computerStateActive    computerState = "active"
 	computerStateClosing   computerState = "closing"

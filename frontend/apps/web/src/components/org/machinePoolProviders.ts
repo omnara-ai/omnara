@@ -330,7 +330,7 @@ const revyl: MachinePoolProviderDefinition = {
     optional: true,
     description:
       'How long each macOS machine may run, from 1m to 24h. Leave empty for 2h. An organization can run 2 Revyl computers longer than 2h at once.',
-    descriptionHref: 'https://docs.revyl.ai/computers',
+    descriptionHref: 'https://docs.revyl.com/computers',
   },
   resources: { cpu: 'unsupported', memoryMb: 'unsupported' },
 }
