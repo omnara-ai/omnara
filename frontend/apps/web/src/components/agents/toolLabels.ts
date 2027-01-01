@@ -166,6 +166,11 @@ const toolDefs = {
     verbs: ['point at', 'Pointing at', 'Pointed at'],
     target: (i) => quoted(outlineName(i.target), 'something on the page'),
   },
+  dashboard_scroll: {
+    source: 'assistant',
+    verbs: ['scroll', 'Scrolling', 'Scrolled'],
+    target: () => 'the page',
+  },
 } satisfies Record<string, ToolDef>
 const tools = new Map<string, ToolDef>(Object.entries(toolDefs))
 

@@ -3,7 +3,7 @@
 import { schemas } from '@omnara/sdk'
 import { createControlledPromise } from '@tanstack/react-router'
 import { act } from 'react'
-import { expect, it, vi } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 
 import { waitForUI } from '@/test/secret-editor'
 
@@ -360,6 +360,33 @@ it('keeps the starter draft after skipping welcome without sending it', async ()
   expect(api.requestsTo('PATCH', membershipPath).at(-1)?.body).toEqual({ welcome_pending: false })
   expect(field.value).toBe(draft)
   expect(api.requestsTo('POST', `${agentPath}/inputs`)).toHaveLength(0)
+})
+
+it.each([
+  { origin: 'https://app.omnara.com', selfHosted: false },
+  { origin: 'https://omnara.example.com', selfHosted: true },
+])('copies a setup prompt that names the server only when self-hosted, %o', async (server) => {
+  const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+  vi.stubGlobal('location', { origin: server.origin })
+  onTestFinished(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+  const { button } = await mountPanel({ overview: true, welcome: true })
+  click(button('Copy setup prompt'))
+  await waitForUI(() => {
+    expect(button('Copied')).toBeDefined()
+  })
+  const prompt = writeText.mock.calls[0]?.[0]
+  expect(prompt).toContain('https://www.omnara.com/SKILL.md')
+  expect(prompt?.includes(`--issuer-url ${server.origin}`)).toBe(server.selfHosted)
+  expect(prompt?.includes('npx omnara logout')).toBe(server.selfHosted)
+})
+
+it('leaves the setup prompt out until the organization has an assistant', async () => {
+  await mountPanel({ overview: true, welcome: 'setup' })
+  expect(dom.container.textContent).toContain('Skip to dashboard')
+  expect(dom.container.textContent).not.toContain('Copy setup prompt')
 })
 
 it.each(['redacted response', 'newer assignment', 'newer denial'] as const)(

@@ -13,7 +13,11 @@ import { useActiveOrg } from '@/lib/use-active-org'
 
 import { dashboardPageContext } from '../dashboard-actions/page-context'
 import { PagePointer } from '../dashboard-actions/PagePointer'
-import { useAssistantPage, usePageActions } from '../dashboard-actions/usePageActions'
+import {
+  type ChatWindow,
+  useAssistantPage,
+  usePageActions,
+} from '../dashboard-actions/usePageActions'
 import { useAssistantDraft } from './assistant-drafts'
 import { AssistantWelcome } from './AssistantWelcome'
 import type { useAssistantDetails } from './useAssistantDetails'
@@ -22,6 +26,7 @@ export function AgentPanelChat({
   onAsk,
   onSent,
   shown,
+  chatWindow,
   assistantOrgID,
   assistant,
   details,
@@ -30,6 +35,7 @@ export function AgentPanelChat({
   onAsk: (ask: { send: () => boolean } | null) => void
   onSent: () => void
   shown: boolean
+  chatWindow: ChatWindow
   assistantOrgID: string
   assistant: MemberAssistant
   details: ReturnType<typeof useAssistantDetails>
@@ -72,7 +78,7 @@ export function AgentPanelChat({
     () => ({ send: () => sender.current?.() ?? false }),
     [],
   )
-  const pointer = usePageActions(scope, chat, currentActorId, page, canOperate)
+  const pointer = usePageActions(scope, chat, currentActorId, page, canOperate, chatWindow)
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <MessageScrollerProvider autoScroll>

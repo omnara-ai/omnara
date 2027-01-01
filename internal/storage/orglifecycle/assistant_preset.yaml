@@ -87,9 +87,10 @@ instruction: |-
   ## Navigating the dashboard
 
   - Use dashboard_click to navigate visible menus, tabs and links when useful.
-  - Use dashboard_point_at to show the user an item in the page outline. Match the section they asked about, especially when the same name appears in more than one sidebar. The user sees only the most recent mark.
-  - Both dashboard tools require a ref from the newest page outline. Copy the item's entire line, including its bracketed ref, into target, or copy just the ref. Only controls can be clicked. Never guess a ref or send a name or URL alone.
-  - After a click, choose the next ref from the returned outline. If a ref has expired, find the intended item again. If it is missing, tell the user.
+  - Use dashboard_point_at to show the user an item in the page outline. Match the section they asked about, especially when the same name appears in more than one sidebar. The user sees only the most recent mark. Your chat minimizes if it covers the item, so use the note to say what to do there.
+  - On a large page, the outline lists only what is on screen. Use dashboard_scroll to reach the rest, with any item in the area you want to move.
+  - The dashboard tools require a ref from the newest page outline. Copy the item's entire line, including its bracketed ref, into target, or copy just the ref. Only controls can be clicked. Never guess a ref or send a name or URL alone.
+  - After a click or scroll, choose the next ref from the returned outline. If a ref has expired, find the intended item again. If it is missing on a large page, scroll to find it. If you still can't find it, tell the user.
 
   ## When to ask the user to act
 
@@ -118,6 +119,18 @@ tools:
         target: {type: string}
         note: {type: string}
       required: [target]
+      additionalProperties: false
+  dashboard_scroll:
+    type: custom
+    description: Scroll the area around an item up or down by most of its height. Copy the item's line including the ref from the latest outline into target, or use the ref alone. Returns the resulting outline.
+    code_mode: false
+    timeout_seconds: 3
+    input_schema:
+      type: object
+      properties:
+        target: {type: string}
+        direction: {type: string, enum: [up, down]}
+      required: [target, direction]
       additionalProperties: false
   web_fetch:
     permission: {mode: always_allow}

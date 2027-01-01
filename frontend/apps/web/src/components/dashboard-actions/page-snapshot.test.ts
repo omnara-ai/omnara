@@ -138,6 +138,22 @@ it.each([
   expect(() => page.resolve(inspect, 'click')).toThrow(ActionRefused)
 })
 
+it('lists every row in view of a long table', () => {
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    const row = this.closest('tr')?.rowIndex
+    return new DOMRect(0, row == null || row >= 70 ? 0 : -2000, 10, 10)
+  })
+  document.body.innerHTML = `<main><table><tbody>${Array.from(
+    { length: 100 },
+    (_, index) => `<tr><td>Event ${String(index + 1)}</td></tr>`,
+  ).join('')}</tbody></table></main>`
+  const page = capturePage(() => '/')
+  const listed = page.outline.split('\n').filter((line) => line.startsWith('  row: Event '))
+  expect(listed).toHaveLength(30)
+  expect(page.outline).toContain('(70 more rows not shown)')
+  expect(page.resolve(listed.at(-1) ?? '', 'point')).toBe(document.querySelector('tr:last-child'))
+})
+
 it('points to a sidebar label and its empty state independently of a similarly named link', () => {
   document.body.innerHTML = `<nav><a href="/machines">Machines</a></nav>
     <aside aria-label="Agent details"><div>Machines</div><span>No machines</span>

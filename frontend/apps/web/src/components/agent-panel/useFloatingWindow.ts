@@ -146,6 +146,8 @@ export function useFloatingWindow(
   const target = useRef<HTMLDialogElement>(null)
   const launcher = useRef<HTMLButtonElement>(null)
   const invoker = useRef<HTMLElement>(null)
+  const returnFocus = useRef<HTMLElement>(null)
+  const minimized = useRef(false)
   const activeSetupRef = useRef<SetupOrigin>(null)
   const openingFromSetup = useRef<SetupOrigin>(null)
   const overviewLauncher = useRef<HTMLFormElement>(null)
@@ -294,6 +296,7 @@ export function useFloatingWindow(
 
   function setOpen(open: boolean, done?: () => void) {
     if (open === latest.current.open) return
+    minimized.current = false
     const element = target.current
     const anchor = home === 'bar' ? overviewLauncher.current : launcher.current
     const animate = element != null && anchor != null && !still()
@@ -348,6 +351,24 @@ export function useFloatingWindow(
     },
     close: () => {
       setOpen(false, restoreFocus)
+    },
+    minimize: () => {
+      const active = document.activeElement
+      const focused =
+        active instanceof HTMLElement && target.current?.contains(active) ? active : null
+      const typing =
+        (focused instanceof HTMLTextAreaElement || focused instanceof HTMLInputElement) &&
+        focused.value !== ''
+      if (!latest.current.open || typing) return false
+      returnFocus.current = focused
+      setOpen(false)
+      minimized.current = true
+      return true
+    },
+    expand: () => {
+      if (!minimized.current) return
+      setOpen(true)
+      if (document.activeElement === document.body) returnFocus.current?.focus()
     },
     reset: () => {
       const element = target.current

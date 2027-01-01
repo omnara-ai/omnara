@@ -29,7 +29,7 @@ const interactive = [
 const heading = 'h1,h2,h3,h4,[role="heading"]'
 const notice = '[role="alert"],[role="status"]'
 const graphic = 'img,[role="img"]'
-const landmark =
+export const landmark =
   'nav,header,aside,main,footer,section[aria-label],section[aria-labelledby],[role="region"],[role="navigation"],[role="banner"],[role="complementary"],[role="main"],[role="menu"],[role="listbox"],[role="tablist"]'
 const landmarkNames = new Map([
   ['NAV', 'navigation'],
@@ -423,9 +423,7 @@ export function readPage(root: Element, skip?: (element: Element, area?: Area) =
     const columns = heads.some((head) => head !== '') ? `: ${heads.join(' | ')}` : ''
     add(`table${columns} (${String(rows.length)} rows)`, element)
     const area = skip ? areaShowing(element) : undefined
-    const shown = skip ? rows.filter((row) => !skip(row, area)) : rows
-    const listed = shown.slice(0, maxTableRows)
-    if (shown.length > listed.length) rowsLeftOut = true
+    const listed = skip ? rows.filter((row) => !skip(row, area)) : rows.slice(0, maxTableRows)
     listed.forEach((row) => {
       if (isControl(row)) {
         addControl(row)
@@ -436,6 +434,7 @@ export function readPage(root: Element, skip?: (element: Element, area?: Area) =
       walk(row, 'written')
     })
     if (rows.length > listed.length) {
+      rowsLeftOut = true
       add(`  (${String(rows.length - listed.length)} more rows not shown)`, element)
     }
   }

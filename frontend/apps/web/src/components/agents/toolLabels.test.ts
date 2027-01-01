@@ -39,6 +39,9 @@ describe('describeTool', () => {
       verb: "Couldn't point at",
       target: '"Usage"',
     })
+    expect(
+      describeTool('dashboard_scroll', { target: 'link "Usage"' }, 'done', 'assistant'),
+    ).toEqual({ verb: 'Scrolled', target: 'the page' })
   })
 
   it('says when a call was denied or canceled instead of describing it as done', () => {

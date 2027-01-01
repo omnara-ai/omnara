@@ -18,7 +18,9 @@ function setup() {
       Promise.resolve({ what: 'link "Models" [e1]', opened: '/models' }),
     ),
     point: vi.fn<PageActionHost['point']>(() => Promise.resolve('button "New provider"')),
+    scroll: vi.fn<PageActionHost['scroll']>(() => Promise.resolve()),
     page: () => captured,
+    restoreChat: vi.fn(),
   } satisfies PageActionHost
   const page = createPageTools(host)
   function click(target: string, id = 'tcl_1', read: Promise<void> = Promise.resolve()) {

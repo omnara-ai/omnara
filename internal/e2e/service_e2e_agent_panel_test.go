@@ -57,7 +57,7 @@ func TestServiceE2EAssistantDashboardTools(t *testing.T) {
 		switch requests.Add(1) {
 		case 1:
 			tools := string(mustJSON(body["tools"]))
-			for _, name := range []string{"dashboard_click", "dashboard_point_at"} {
+			for _, name := range []string{"dashboard_click", "dashboard_point_at", "dashboard_scroll"} {
 				if !strings.Contains(tools, name) {
 					t.Errorf("missing %s from model request", name)
 				}

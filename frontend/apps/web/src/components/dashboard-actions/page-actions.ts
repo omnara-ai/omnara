@@ -12,9 +12,13 @@ import { ActionRefused, type CapturedPage, PageChanged } from './page-view'
 
 export const clickTool = 'dashboard_click'
 export const pointAtTool = 'dashboard_point_at'
+export const scrollTool = 'dashboard_scroll'
 
 const clickInput = z.object({ target: z.string().min(1) })
 const pointInput = z.object({ target: z.string().min(1), note: z.string().optional() })
+const scrollInput = z.object({ target: z.string().min(1), direction: z.enum(['up', 'down']) })
+
+export type ScrollDirection = z.infer<typeof scrollInput>['direction']
 
 const answerDeliveryMs = 500
 
@@ -89,7 +93,9 @@ export interface PageActionHost {
   ) => Promise<{ ready: boolean; leftMs: number | undefined }>
   click: (target: string, limits: PageActionLimits) => Promise<PageClick>
   point: (target: string, note: string | undefined, limits: PageActionLimits) => Promise<string>
+  scroll: (target: string, direction: ScrollDirection, limits: PageActionLimits) => Promise<void>
   page: (call: CustomToolCall) => CapturedPage
+  restoreChat: () => void
 }
 
 function answer(outcome: 'succeeded' | 'failed', text: string): SubmitToolCallResultRequest {
@@ -137,7 +143,7 @@ export function createPageTools(host: PageActionHost) {
     const input = clickInput.safeParse(call.input)
     if (!input.success)
       return { outcome: 'failed', text: 'Use the reference of a control from the latest outline.' }
-    const done = await host.click(input.data.target, limits)
+    const done = await host.click(input.data.target, limits).finally(host.restoreChat)
     const opened = done.opened == null ? '' : ` It opened ${done.opened}.`
     return { outcome: 'succeeded', text: `Clicked ${done.what}.${opened}`, includeOutline: true }
   }
@@ -150,8 +156,25 @@ export function createPageTools(host: PageActionHost) {
     if (!input.success)
       return { outcome: 'failed', text: 'Use a reference from the latest outline.' }
     const { target, note } = input.data
-    const what = await host.point(target, note, limits)
-    return { outcome: 'succeeded', text: `Pointed at ${what}.` }
+    try {
+      const what = await host.point(target, note, limits)
+      return { outcome: 'succeeded', text: `Pointed at ${what}.` }
+    } catch (error) {
+      host.restoreChat()
+      throw error
+    }
+  }
+
+  async function scroll(call: CustomToolCall, limits: PageActionLimits): Promise<PageActionReport> {
+    const input = scrollInput.safeParse(call.input)
+    if (!input.success)
+      return {
+        outcome: 'failed',
+        text: 'Use a reference from the latest outline, and up or down as the direction.',
+      }
+    const { target, direction } = input.data
+    await host.scroll(target, direction, limits)
+    return { outcome: 'succeeded', text: `Scrolled ${direction}.`, includeOutline: true }
   }
 
   const tool =
@@ -246,6 +269,7 @@ export function createPageTools(host: PageActionHost) {
     tools: {
       [clickTool]: tool(click),
       [pointAtTool]: tool(pointAt),
+      [scrollTool]: tool(scroll),
     } satisfies Record<string, CustomToolHandler>,
   }
 }
