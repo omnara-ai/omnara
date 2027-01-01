@@ -115,6 +115,41 @@ func TestRoundTripSSE(t *testing.T) {
 	assert.Equal(t, "Hi world", contentText(t, result), "expected 'Hi world'")
 }
 
+func TestSSEAcceptsSingleLineResponseUpToBodyLimit(t *testing.T) {
+	t.Parallel()
+	const bodyLimit = 4 * 1024 * 1024
+	for _, tc := range []struct {
+		name     string
+		bodySize int
+		wantErr  error
+	}{
+		{name: "above 1 MiB", bodySize: 1024*1024 + 1024},
+		{name: "at the limit", bodySize: bodyLimit},
+		{name: "over the limit", bodySize: bodyLimit + 1024, wantErr: mcp.ErrResponseTooLarge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			prefix := `data: {"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"`
+			suffix := `"}]}}` + "\n\n"
+			wantText := strings.Repeat("x", tc.bodySize-len(prefix)-len(suffix))
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, prefix+wantText+suffix)
+			}))
+			t.Cleanup(ts.Close)
+
+			result, err := newClient(t).CallTool(silentCtx(), mcp.Conn{EndpointURL: ts.URL}, 3,
+				mcp.ToolCall{Name: "large", Arguments: json.RawMessage(`{}`)})
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, contentText(t, result) == wantText, "large tool result was altered")
+		})
+	}
+}
+
 func TestSSEInterleavedNotifications(t *testing.T) {
 	ts := mcptest.NewServer(t)
 	client := newClient(t)
