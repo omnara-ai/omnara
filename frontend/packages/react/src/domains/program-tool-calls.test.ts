@@ -1,7 +1,14 @@
-import { QueryClient } from '@tanstack/react-query'
+import { QueryClient, QueryObserver } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { client, connection, resetChatTestHarness, startSession } from './agent-chat-test-support'
+import {
+  client,
+  connection,
+  resetChatTestHarness,
+  scope,
+  startSession,
+} from './agent-chat-test-support'
+import { openAgentInteractionsQueryKey } from './agent-interactions'
 import { ToolCallQueryRefresher } from './program-tool-calls'
 
 const toolCallRouting = {
@@ -42,11 +49,31 @@ describe('program tool call stream refreshes', () => {
     refresher.cancel()
   })
 
+  it('loads open interactions again when connecting during their first load', async () => {
+    const queryClient = new QueryClient()
+    const sessionClient = client()
+    const loads: ((value: string) => void)[] = []
+    const interactions = new QueryObserver(queryClient, {
+      queryKey: openAgentInteractionsQueryKey(sessionClient, scope),
+      queryFn: () => new Promise<string>((resolve) => loads.push(resolve)),
+    })
+    const unsubscribe = interactions.subscribe(() => undefined)
+    const session = startSession([], sessionClient, queryClient)
+    await connection(0)
+    loads[0]?.('before connecting')
+    await vi.waitFor(() => {
+      expect(loads).toHaveLength(2)
+    })
+    session.disconnect()
+    unsubscribe()
+  })
+
   it('refreshes interactions, and a program call command tool calls, on tool call update frames', async () => {
     const queryClient = new QueryClient()
     const invalidate = vi.spyOn(queryClient, 'invalidateQueries').mockResolvedValue()
     const session = startSession([], client(), queryClient)
     const stream = await connection(0)
+    invalidate.mockClear()
 
     stream.push({
       event: 'tool_call_update',

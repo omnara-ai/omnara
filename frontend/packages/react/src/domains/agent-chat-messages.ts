@@ -22,6 +22,7 @@ import type {
   LocalAgentInput,
   OmnaraMessageMetadata,
 } from './agent-chat-types'
+import { isCompleteFrameRun, latestLiveText, type LiveText } from './agent-delta-frames'
 import type { AgentInputBacklogItem } from './agent-input-backlog'
 
 export type { ModelOutputDelta } from '@omnara/sdk'
@@ -343,12 +344,20 @@ export interface AgentChatProjection {
   backlogInputs: AgentInputBacklogItem[]
   status: AgentChatStatus
   isWorking: boolean
+  liveText: LiveText | undefined
+  currentTurnMessage: OmnaraUIMessage | undefined
 }
 
 export function projectAgentChat(data: AgentChatData): AgentChatProjection {
   const messages = agentEventsToMessages(data.events, { hasOlderEvents: data.hasOlderEvents })
-  const deltaPreviews = deltaPreviewsByTurn(data.deltas)
   const lastEvent = lastStatusEvent(data.events)
+  const canceled = lastEvent != null && isControlEvent(lastEvent)
+  const latestTurnID = latestAgentTurnID(data.events)
+  const loadedTurnIDs = new Set(data.events.map((event) => event.turn_id))
+  const deltas = data.deltas.filter(({ turn_id: id }) =>
+    id === latestTurnID ? !canceled : !loadedTurnIDs.has(id),
+  )
+  const { byTurn: deltaPreviews, liveText } = deltaPreviewsByTurn(deltas)
   const isWorking = deltaPreviews.size > 0 || (lastEvent != null && !isTerminalEvent(lastEvent))
   const conversationInputIDs = new Set<string>()
   const conversationInputKeys = new Set<string>()
@@ -430,14 +439,17 @@ export function projectAgentChat(data: AgentChatData): AgentChatProjection {
     }
   }
 
+  const currentID = `turn:${[...deltaPreviews.keys()].at(-1) ?? latestTurnID ?? ''}`
+  const currentTurnMessage = isWorking ? messages.find(({ id }) => id === currentID) : undefined
+
   let status: AgentChatStatus = 'ready'
   if (data.error != null) status = 'error'
   else if (localMessageCount > 0) status = 'submitted'
   else if (isWorking) status = 'streaming'
-  return { messages, backlogInputs, status, isWorking }
+  return { messages, backlogInputs, status, isWorking, liveText, currentTurnMessage }
 }
 
-function deltaPreviewsByTurn(deltas: ModelOutputDelta[]): Map<string, OmnaraUIMessage['parts']> {
+function deltaPreviewsByTurn(deltas: ModelOutputDelta[]) {
   const byCall = new Map<string, ModelOutputDelta[]>()
   for (const delta of deltas) {
     const call = byCall.get(delta.model_call_context_id)
@@ -445,6 +457,7 @@ function deltaPreviewsByTurn(deltas: ModelOutputDelta[]): Map<string, OmnaraUIMe
     else call.push(delta)
   }
   const byTurn = new Map<string, OmnaraUIMessage['parts']>()
+  let liveText: LiveText | undefined
   for (const [contextID, callDeltas] of byCall) {
     const ordered = [...callDeltas].sort((a, b) => a.seq - b.seq)
     const first = ordered[0]
@@ -456,27 +469,9 @@ function deltaPreviewsByTurn(deltas: ModelOutputDelta[]): Map<string, OmnaraUIMe
     const parts = modelCallPreviewParts(contextID, ordered)
     if (parts.length === 0) continue
     byTurn.set(first.turn_id, [...(byTurn.get(first.turn_id) ?? []), ...parts])
+    liveText = latestLiveText(ordered)
   }
-  return byTurn
-}
-
-/**
- * Reports whether the seq-ordered frames carry the model call's stream in
- * full. Delta delivery is lossy at several layers — a failed publish skips a
- * frame seq, while a full producer buffer skips source seqs without skipping
- * frame seqs — so both the frame chain and the source ranges must be
- * contiguous from 1 for the preview to be trusted.
- */
-function isCompleteFrameRun(deltas: ModelOutputDelta[]): boolean {
-  let seq = 0
-  let sourceSeq = 0
-  for (const delta of deltas) {
-    if (delta.seq !== seq + 1 || delta.source_seq_start !== sourceSeq + 1) return false
-    if (delta.coalesced_count !== delta.source_seq_end - delta.source_seq_start + 1) return false
-    seq = delta.seq
-    sourceSeq = Math.max(delta.source_seq_start, delta.source_seq_end)
-  }
-  return deltas.length > 0
+  return { byTurn, liveText }
 }
 
 /** Replays one accepted model call's delta frames into preview parts. */

@@ -11,7 +11,7 @@ import {
 } from '@/components/agents/AgentToolGroup'
 import { InsufficientCreditsMessage } from '@/components/agents/InsufficientCreditsMessage'
 import { MessageLink } from '@/components/agents/MessageLink'
-import { CircleDashed } from '@/components/icons'
+import { WorkingLine, WorkingRibbon } from '@/components/agents/WorkingRibbon'
 import { Bubble, BubbleContent } from '@/components/ui/bubble'
 import { Message, MessageContent, MessageHeader } from '@/components/ui/message'
 import {
@@ -109,8 +109,27 @@ function groupToolRuns(parts: MessagePart[]): (MessagePart | Step[])[] {
   return runs
 }
 
+function workingRun(runs: (MessagePart | Step[])[], requested?: ReadonlySet<string>) {
+  const last = runs.at(-1)
+  const running = runs.filter(
+    (run) =>
+      Array.isArray(run) &&
+      run.some(
+        (step) =>
+          step.type === 'dynamic-tool' &&
+          step.state === 'input-available' &&
+          !requested?.has(step.toolCallId),
+      ),
+  )
+  return (
+    running.at(-1) ?? (Array.isArray(last) || last?.type === 'data-thinking' ? last : undefined)
+  )
+}
+
 export function AgentChatMessage({
   message,
+  working = false,
+  requested,
   managedAssistant = false,
   currentActorId,
   orgID,
@@ -118,6 +137,8 @@ export function AgentChatMessage({
   agentID,
 }: {
   message: OmnaraUIMessage
+  working?: boolean
+  requested?: ReadonlySet<string>
   managedAssistant?: boolean
   currentActorId?: string
   orgID: string
@@ -136,6 +157,8 @@ export function AgentChatMessage({
         (part.type === 'data-model-error' && isInsufficientCreditsModelError(part.data.text)) ||
         (part.type === 'dynamic-tool' && isInsufficientCreditsCode(part.toolErrorCode)),
     )
+  const runs = groupToolRuns(message.parts)
+  const currentRun = working ? workingRun(runs, requested) : undefined
 
   return (
     <Message align={mine ? 'end' : 'start'}>
@@ -143,7 +166,7 @@ export function AgentChatMessage({
         {message.role === 'user' && !mine && metadata?.actorId != null ? (
           <ActorLabel actorID={metadata.actorId} orgID={orgID} projectID={projectID} />
         ) : null}
-        {groupToolRuns(message.parts).map((part) => {
+        {runs.map((part) => {
           if (Array.isArray(part)) {
             return (
               <AgentToolGroup
@@ -151,6 +174,7 @@ export function AgentChatMessage({
                 managedAssistant={managedAssistant}
                 parts={part}
                 scope={{ orgID, projectID, agentID }}
+                working={part === currentRun}
               />
             )
           }
@@ -176,7 +200,7 @@ export function AgentChatMessage({
                 className="text-muted-foreground flex items-center gap-2 py-0.5 text-xs"
                 role="status"
               >
-                <CircleDashed className="size-3.5 motion-safe:animate-spin" />
+                {part === currentRun && <WorkingRibbon />}
                 Thinking…
               </div>
             )
@@ -211,6 +235,7 @@ export function AgentChatMessage({
           }
           return null
         })}
+        {working && currentRun == null && <WorkingLine />}
         {showInsufficientCredits && (
           <Bubble align="start" variant="destructive">
             <BubbleContent className="whitespace-pre-wrap">

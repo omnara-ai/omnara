@@ -387,7 +387,7 @@ export class AgentChatSession {
       this.notify()
       return
     }
-    if (state.reconnected) this.toolCallQueries.refresh()
+    this.toolCallQueries.refresh()
   }
 
   disconnect = (): void => {
@@ -506,6 +506,8 @@ export function useAgentChat(
     messages: projected.messages,
     status: projected.status,
     isWorking: projected.isWorking,
+    liveText: projected.liveText,
+    currentTurnMessage: projected.currentTurnMessage,
     error: sessionData.error,
     streamError: sessionData.streamError,
     historyStatus: history.status,

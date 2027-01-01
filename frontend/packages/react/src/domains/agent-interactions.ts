@@ -33,15 +33,21 @@ export function openAgentInteractionsQueryKey(client: OmnaraClient, path: AgentC
  * this query from stream frames: tool-call events and tool_call_update frames,
  * which the stream sends for the agent and every subagent beneath it.
  */
-export function useAgentInteractions(orgID: string, projectID: string, agentID: string) {
+export function useAgentInteractions(
+  orgID: string,
+  projectID: string,
+  agentID: string,
+  options?: { refetchInterval?: number | false },
+) {
   const client = useOmnaraClient()
-  return useQuery(
-    listAgentInteractionsOptions({
+  return useQuery({
+    ...listAgentInteractionsOptions({
       path: { orgID, projectID, agentID },
       query: openInteractionsQuery,
       client,
     }),
-  )
+    refetchInterval: options?.refetchInterval,
+  })
 }
 
 export function useResolveAgentInteraction(orgID: string, projectID: string, agentID: string) {

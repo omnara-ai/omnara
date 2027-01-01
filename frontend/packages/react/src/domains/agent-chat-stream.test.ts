@@ -216,6 +216,73 @@ describe('AgentChatSession streaming', () => {
     session.disconnect()
   })
 
+  it('ignores frames of a canceled turn that arrive after its cancellation', async () => {
+    const session = startSession()
+    const stream = await connection(0)
+    stream.push({ event: 'agent_input', data: userInputEvent() })
+    stream.push({ event: 'agent_input', data: controlEvent({ sequence: 12 }) })
+    stream.push({
+      event: 'model_output_delta',
+      data: delta(1, { kind: 'text_delta', block_index: 0, delta: 'Late' }),
+    })
+    stream.push({ event: 'tool_result', data: toolResultEvent({ sequence: 13 }) })
+    const stopped = await waitForSnapshot(session, () => session.getData().events.length === 3)
+    expect(stopped.status).toBe('ready')
+    session.disconnect()
+  })
+
+  it('streams a follow-up reply in a turn whose first answer already ended', async () => {
+    const session = startSession()
+    const stream = await connection(0)
+    stream.push({ event: 'agent_input', data: userInputEvent() })
+    stream.push({
+      event: 'model_output',
+      data: event({ sequence: 12, content_blocks: [{ type: 'text', text: 'First' }] }),
+    })
+    await waitForSnapshot(session, (s) => s.status === 'ready')
+    stream.push({
+      event: 'model_output_delta',
+      data: delta(
+        1,
+        { kind: 'text_delta', block_index: 0, delta: 'Second' },
+        { model_call_context_id: 'follow-up' },
+      ),
+    })
+    const following = await waitForSnapshot(session, (s) => s.status === 'streaming')
+    expect(messageText(following.messages.at(-1))).toEqual(['First', 'Second'])
+    session.disconnect()
+  })
+
+  it('drops what an abandoned turn left behind when the next turn opens', async () => {
+    const session = startSession()
+    const stream = await connection(0)
+    stream.push({ event: 'agent_input', data: userInputEvent() })
+    stream.push({
+      event: 'model_output_delta',
+      data: delta(1, { kind: 'text_delta', block_index: 0, delta: 'Abandoned' }),
+    })
+    await waitForSnapshot(session, (s) => s.status === 'streaming')
+    stream.push({
+      event: 'model_output_delta',
+      data: delta(
+        1,
+        { kind: 'text_delta', block_index: 0, delta: 'Current' },
+        { turn_id: 'next', model_call_context_id: 'next-call' },
+      ),
+    })
+    stream.push({
+      event: 'agent_input',
+      data: userInputEvent({ sequence: 12, turn_id: 'between', turn_sequence: 2 }),
+    })
+    stream.push({
+      event: 'agent_input',
+      data: userInputEvent({ sequence: 13, turn_id: 'next', turn_sequence: 3 }),
+    })
+    const next = await waitForSnapshot(session, () => session.getData().events.length === 3)
+    expect(next.messages.flatMap(messageText)).toEqual(['Hello', 'Hello', 'Hello', 'Current'])
+    session.disconnect()
+  })
+
   it('settles cutoff text without completing recovery or discarding successor deltas', async () => {
     const session = startSession()
     const stream = await connection(0)
@@ -491,6 +558,7 @@ describe('AgentChatSession streaming', () => {
     const invalidate = vi.spyOn(queryClient, 'invalidateQueries').mockResolvedValue()
     const session = startSession([], client(), queryClient)
     const stream = await connection(0)
+    invalidate.mockClear()
 
     stream.push({ event: 'agent_input', data: userInputEvent() })
     await waitForSnapshot(session, (s) => s.status === 'streaming')
@@ -585,6 +653,7 @@ describe('AgentChatSession streaming', () => {
     })
     const session = startSession([historicSpawn], sessionClient, queryClient)
     const stream = await connection(0)
+    invalidate.mockClear()
     const queryKeyEntry = z.object({ _id: z.string() })
     const agentListCalls = () =>
       invalidate.mock.calls.filter(
