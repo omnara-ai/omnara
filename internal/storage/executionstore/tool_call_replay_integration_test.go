@@ -3,9 +3,11 @@
 package executionstore_test
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/stretchr/testify/require"
 )
 
@@ -25,6 +27,19 @@ func TestCanceledToolReplayTracksRuntimeRelease(t *testing.T) {
 		ProjectID: testProjectID, AgentID: f.AgentID, Actor: mustOmnaraActorParams(t, f.UserID),
 	})
 	require.NoError(t, err)
+	// A racing synchronous dispatch has a different outcome. A canceled
+	// worker should stop normally, without backing off unrelated claims.
+	input.ResolveRecorded = true
+	input.ObservedState = executionstore.ToolCallStateReady
+	_, err = f.Store.Execution().ExecuteToolCall(ctx, input,
+		func(*executionstore.ToolCallReader) (executionstore.ToolCallCommand, error) {
+			return executionstore.CompleteToolCallInExecution(executionstore.ToolCallCompletionInput{
+				Outcome:            executionstore.ToolResultOutcomeSucceeded,
+				ResultContentParts: json.RawMessage(`[{"type":"text","text":"done"}]`),
+			}), nil
+		})
+	require.ErrorIs(t, err, storeerr.ErrRuntimeLockInactive)
+
 	checkReplay := func(want executionstore.StepDisposition) {
 		t.Helper()
 		result, err := f.Store.Execution().ExecuteToolCall(ctx, input,

@@ -419,6 +419,9 @@ func (t *toolCallTransaction) completeToolCall(
 		return record.ToolCallRecord, nil
 	}
 	record, completed, err := completeExecutionTool(ctx, t.unit, CompleteToolCallInput{
+		// A worker racing cancellation must observe loss of authority on a
+		// mismatched result. An identical recorded outcome can still replay.
+		requireRuntime:     t.input.ResolveRecorded,
 		Authorize:          t.input.Authorize,
 		ProjectID:          t.input.ProjectID,
 		AgentID:            t.input.AgentID,
