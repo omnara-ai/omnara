@@ -574,6 +574,24 @@ func TestExecutionCheckpointRejectsCutBatch(t *testing.T) {
 	require.Zero(t, count)
 }
 
+func TestDeferredQueueDoesNotRegainOldPosition(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := migratedExecutionFixture(t)
+	agent := f.create(t, uuid.New(), uuid.Nil)
+	u, h := f.handle(t, agent)
+	receiveCommand(t, h, "queued", "first")
+	require.NoError(t, u.Commit(ctx, "queue first input"))
+	_, err := f.pool.Exec(ctx, `UPDATE agent_wakeups SET ready_at=statement_timestamp()+interval '1 hour' WHERE agent_id=$1`, agent)
+	require.NoError(t, err)
+	u, h = f.handle(t, agent)
+	next := receiveCommand(t, h, "queued", "after deferral")
+	require.NoError(t, u.Commit(ctx, "queue following input"))
+	var ready time.Time
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT ready_at FROM agent_wakeups WHERE agent_id=$1`, agent).Scan(&ready))
+	require.True(t, ready.Equal(next.QueuedAt))
+}
+
 func TestExecutionQueueDeadlineAndOwnership(t *testing.T) {
 	t.Parallel()
 	f, a, lease := commandFixture(t)

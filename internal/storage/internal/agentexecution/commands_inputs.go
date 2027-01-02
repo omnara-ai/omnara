@@ -203,14 +203,21 @@ func (m *executionMutation) receivedContent(mode string, now time.Time) error {
 		}
 		return m.updated(*m.loaded)
 	}
-	if m.dirty {
+	// A ready head may represent queued work or an earlier model deadline.
+	// After a failed claim those have different requeue times. Resolve that
+	// ambiguity through SelectNext rather than reviving an old queue position.
+	ready := m.head.LogicalReadyAt
+	if m.dirty || (mode == "queued" && !m.head.IncompleteTools && ready != nil && !ready.After(now)) {
 		m.changed()
 		return nil
 	}
-	// On a clean head, incomplete tools outrank both modes. A queued
-	// input cannot supersede a model deadline, but steering can. Publish
-	// even an unchanged deadline so the wakeup still observes the lease.
-	if !m.head.IncompleteTools && (mode == "steering" || m.head.LogicalReadyAt == nil) {
+	// Incomplete tools stay runnable or blocked. Otherwise steering wakes
+	// immediately, while a queued input respects a future model deadline.
+	if m.head.IncompleteTools {
+		if ready != nil {
+			m.head.LogicalReadyAt = &now
+		}
+	} else if mode == "steering" || ready == nil {
 		m.head.LogicalReadyAt = &now
 	}
 	m.dirty = true
