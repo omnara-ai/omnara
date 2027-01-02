@@ -36,7 +36,11 @@ func TestExecutionHeadSampleBoundedHistory(t *testing.T) {
 	short := sampleHistory(t, f, 1)
 	long := sampleHistory(t, f, 500)
 	require.NoError(t, applyExecutionCutover(t.Context(), f.pool))
-	_, err := f.pool.Exec(t.Context(), "ANALYZE")
+	// Bound reads against live history. Each opening transitions through received,
+	// so clean its dead pending-index entry before measuring the settled state.
+	_, err := f.pool.Exec(t.Context(), "VACUUM (INDEX_CLEANUP ON) agent_inputs")
+	require.NoError(t, err)
+	_, err = f.pool.Exec(t.Context(), "ANALYZE")
 	require.NoError(t, err)
 	var counts, buffers []int
 	for _, agent := range []uuid.UUID{short, long} {

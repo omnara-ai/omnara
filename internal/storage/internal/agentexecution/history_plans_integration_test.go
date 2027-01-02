@@ -52,16 +52,19 @@ func TestStepReadsStayBoundedWithHistory(t *testing.T) {
 		require.Equal(t, prepared.Context.Opening.EventSequence, row.FirstOpeningSequence)
 	})
 	require.NoError(t, rows.Close())
-	attempt, err := q.ReadExecutionAttempt(t.Context(), trace,
-		executiondb.ReadExecutionAttemptParams{AgentID: prepared.Context.AgentID, ID: target})
-	require.NoError(t, err)
-	require.EqualValues(t, 3, attempt.SourceExcerptReductionCount)
+	for _, checkInputs := range []bool{false, true} {
+		attempt, err := q.ReadExecutionAttempt(t.Context(), trace, executiondb.ReadExecutionAttemptParams{
+			AgentID: prepared.Context.AgentID, ID: target, CheckInputs: checkInputs,
+		})
+		require.NoError(t, err)
+		require.EqualValues(t, 3, attempt.SourceExcerptReductionCount)
+	}
 	external, err := dbsqlc.New(trace).GetModelCallContext(t.Context(),
 		dbsqlc.GetModelCallContextParams{ProjectID: f.project, AgentID: prepared.Context.AgentID, ID: target})
 	require.NoError(t, err)
 	require.EqualValues(t, 3, external.SourceExcerptReductionCount)
 	queries := trace.Trace
-	require.Len(t, queries, 3)
+	require.Len(t, queries, 4)
 	baseline := map[string]int{}
 	for _, history := range []int{0, 5000} {
 		if history > 0 {
@@ -110,6 +113,8 @@ func TestStepReadsStayBoundedWithHistory(t *testing.T) {
 						} else {
 							args[j] = "'" + v.String() + "'"
 						}
+					case bool:
+						args[j] = strconv.FormatBool(v)
 					case int64:
 						args[j] = strconv.FormatInt(v, 10)
 					default:
