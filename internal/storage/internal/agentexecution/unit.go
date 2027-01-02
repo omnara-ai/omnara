@@ -128,7 +128,7 @@ func (u *Unit) CommitWithReceipt(ctx context.Context, operation string, confirm 
 	if err != nil || !committed {
 		return errors.Join(commitErr, err)
 	}
-	u.notifications.Flush(cleanup, u.cell.publisher)
+	u.notifications.Flush(context.WithoutCancel(ctx), u.cell.publisher)
 	return nil
 }
 

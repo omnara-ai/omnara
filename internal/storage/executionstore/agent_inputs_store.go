@@ -192,7 +192,7 @@ func (s *Store) claimNextAgentWork(
 			// Completed tool results identify this commit. They cannot establish
 			// ownership of a model lease, which still follows ordinary recovery.
 			if claim.StepDisposition == StepFinished && len(completed) > 0 {
-				err = unit.CommitWithReceipt(ctx, "claim agent work", func(ctx context.Context) (bool, error) {
+				err = s.commitToolWork(ctx, unit, "claim agent work", route.ProjectID, route.AgentID, func(ctx context.Context) (bool, error) {
 					for _, tool := range completed {
 						ok, err := tool.resolveCommitted(ctx)
 						if err != nil || !ok {
