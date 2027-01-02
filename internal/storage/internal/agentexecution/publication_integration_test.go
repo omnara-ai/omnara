@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/notifications"
 	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution"
@@ -386,4 +387,36 @@ func TestTraceDeliveryReusesPlanWithoutExporters(t *testing.T) {
    WHERE statement LIKE '-- name: EnqueueOtelExportDeliveries :%'`).Scan(&generic, &custom))
 	require.GreaterOrEqual(t, generic, int64(15))
 	require.LessOrEqual(t, custom, int64(5))
+}
+
+func TestReceiptRetriesOnlyTheReadAndPublishesOnce(t *testing.T) {
+	f := migratedExecutionFixture(t)
+	for _, committed := range []bool{false, true} {
+		t.Run(strconv.FormatBool(committed), func(t *testing.T) {
+			collector := &publicationCollector{}
+			u, err := agentexecution.BeginTestUnit(t.Context(), agentexecution.NewCell(f.pool, collector, nil, nil))
+			require.NoError(t, err)
+			defer func() { _ = u.Rollback(t.Context()) }()
+			machineID := uuid.New()
+			u.Notifications().AddDaemonWork(machineID)
+			agentexecution.LoseTestCommitAcknowledgement(u, committed)
+			reads := 0
+			err = u.CommitWithReceipt(t.Context(), "test", func(ctx context.Context) (bool, error) {
+				reads++
+				require.Empty(t, collector.intents)
+				if reads == 1 {
+					return false, &pgconn.PgError{Code: "40001"}
+				}
+				return committed, nil
+			})
+			require.Equal(t, 2, reads)
+			if !committed {
+				require.ErrorIs(t, err, storeerr.ErrCommitOutcomeUnknown)
+				require.Empty(t, collector.intents)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, []notifications.PostCommitIntent{notifications.DaemonWorkCommitted{MachineID: machineID}}, collector.intents)
+		})
+	}
 }

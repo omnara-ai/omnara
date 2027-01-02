@@ -2,14 +2,11 @@ package executionstore
 
 import (
 	"context"
-	"errors"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/events"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution"
-	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 )
 
 type ToolCallBindingInput struct {
@@ -75,38 +72,19 @@ func (s *Store) RecordModelOutputAndCompleteContext(
 				return events.Event{}, err
 			}
 			if result.Created {
-				if err = unit.Commit(ctx, "accept model output"); err != nil {
-					if errors.Is(err, storeerr.ErrCommitOutcomeUnknown) {
-						resolved, ok, resolveErr := s.resolveOutput(ctx, input)
-						if resolveErr == nil && ok {
-							return executionEvent(input.AgentID, resolved.Event, events.KindModelOutput), nil
-						}
-						err = errors.Join(err, resolveErr)
+				err = unit.CommitWithReceipt(ctx, "accept model output", func(ctx context.Context) (bool, error) {
+					receipt, h, err := beginExecution(ctx, s, input.ProjectID, input.AgentID, false, uuid.Nil)
+					if err != nil {
+						return false, err
 					}
+					defer func() { _ = receipt.Rollback(ctx) }()
+					stored, found, err := h.ResolveOutput(ctx, prepared)
+					return found && stored.Event.ID == result.Event.ID, err
+				})
+				if err != nil {
 					return events.Event{}, err
 				}
 			}
 			return executionEvent(input.AgentID, result.Event, events.KindModelOutput), nil
 		})
-}
-
-func (s *Store) resolveOutput(
-	ctx context.Context, input RecordModelOutputAndCompleteContextInput,
-) (agentexecution.AcceptedOutput, bool, error) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
-	type resolution struct {
-		output agentexecution.AcceptedOutput
-		found  bool
-	}
-	result, err := agentexecution.Retry(ctx, "resolve_model_output", func(ctx context.Context) (resolution, error) {
-		unit, h, err := beginExecution(ctx, s, input.ProjectID, input.AgentID, false, uuid.Nil)
-		if err != nil {
-			return resolution{}, err
-		}
-		defer func() { _ = unit.Rollback(ctx) }()
-		output, found, err := h.ResolveOutput(ctx, executionOutput(input))
-		return resolution{output, found}, err
-	})
-	return result.output, result.found, err
 }

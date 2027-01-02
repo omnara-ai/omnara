@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -245,18 +244,7 @@ func (s *Store) executeToolCallCommand(
 	finish := input.Completion.Begin(ctx, step != StepRetained)
 	finished := false
 	defer func() { finish(finished) }()
-	if err := unit.Commit(ctx, "execute tool call"); err != nil {
-		if errors.Is(err, storeerr.ErrCommitOutcomeUnknown) && toolTx.applied {
-			resolveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-			defer cancel()
-			committed, resolveErr := toolTx.resolveCommitted(resolveCtx)
-			if resolveErr == nil && committed {
-				finished = step != StepRetained
-				return ExecuteToolCallResult{StepDisposition: step, Disposition: toolTx.disposition, Applied: true,
-					CommandResult: commandResult, Completed: toolTx.completed}, nil
-			}
-			return ExecuteToolCallResult{}, errors.Join(err, resolveErr)
-		}
+	if err := unit.CommitWithReceipt(ctx, "execute tool call", toolTx.resolveCommitted); err != nil {
 		return ExecuteToolCallResult{}, err
 	}
 	finished = step != StepRetained
@@ -270,6 +258,9 @@ func (s *Store) executeToolCallCommand(
 }
 
 func (t *toolCallTransaction) resolveCommitted(ctx context.Context) (bool, error) {
+	if !t.applied {
+		return false, nil
+	}
 	if t.completed != nil {
 		receipt, err := t.store.q.GetCommittedToolResult(ctx, dbsqlc.GetCommittedToolResultParams{
 			ProjectID: t.input.ProjectID, AgentID: t.input.AgentID, ToolCallID: t.input.ToolCallID,

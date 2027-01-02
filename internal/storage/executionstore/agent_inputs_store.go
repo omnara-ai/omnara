@@ -189,21 +189,23 @@ func (s *Store) claimNextAgentWork(
 				claim.Model.Prepared = &prepared
 			}
 			claim.LocalLeaseBudgetStartedAt = started
-			if err = unit.Commit(ctx, "claim agent work"); err != nil {
-				// Tool results alone cannot establish ownership of a model lease.
-				// A continuation follows ordinary model claim recovery.
-				if errors.Is(err, storeerr.ErrCommitOutcomeUnknown) && claim.StepDisposition == StepFinished {
-					resolveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-					defer cancel()
+			// Completed tool results identify this commit. They cannot establish
+			// ownership of a model lease, which still follows ordinary recovery.
+			if claim.StepDisposition == StepFinished && len(completed) > 0 {
+				err = unit.CommitWithReceipt(ctx, "claim agent work", func(ctx context.Context) (bool, error) {
 					for _, tool := range completed {
-						committed, resolveErr := tool.resolveCommitted(resolveCtx)
-						if resolveErr != nil || !committed {
-							return executionResult{}, errors.Join(err, resolveErr)
+						ok, err := tool.resolveCommitted(ctx)
+						if err != nil || !ok {
+							return false, err
 						}
 					}
-					return executionResult{claim, true}, nil
-				}
-				return executionResult{ClaimedAgentWork{}, false}, err
+					return true, nil
+				})
+			} else {
+				err = unit.Commit(ctx, "claim agent work")
+			}
+			if err != nil {
+				return executionResult{}, err
 			}
 			return executionResult{claim, true}, nil
 		})

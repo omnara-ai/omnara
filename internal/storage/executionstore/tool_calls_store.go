@@ -242,12 +242,8 @@ func (s *Store) CompleteToolCall(
 			if !completed.Changed {
 				return record, nil
 			}
-			if err := unit.Commit(ctx, "complete tool call"); err != nil {
-				if resolved, resolveErr := s.resolveToolCompletionCommit(ctx, record, completed.ResultID, err); resolved {
-					return record, nil
-				} else {
-					return ToolCallRecord{}, resolveErr
-				}
+			if err := unit.CommitWithReceipt(ctx, "complete tool call", s.toolReceipt(record, completed.ResultID)); err != nil {
+				return ToolCallRecord{}, err
 			}
 			return record, nil
 		})
@@ -378,11 +374,8 @@ func (s *Store) CompleteCustomToolCall(
 			if err != nil {
 				return CompleteCustomToolCallResult{}, err
 			}
-			if err := unit.Commit(ctx, "complete custom tool call"); err != nil {
-				resolved, resolveErr := s.resolveToolCompletionCommit(ctx, result.ToolCall, result.resultID, err)
-				if !resolved {
-					return CompleteCustomToolCallResult{}, resolveErr
-				}
+			if err := unit.CommitWithReceipt(ctx, "complete custom tool call", s.toolReceipt(result.ToolCall, result.resultID)); err != nil {
+				return CompleteCustomToolCallResult{}, err
 			}
 			if timedOut {
 				return CompleteCustomToolCallResult{}, storeerr.ErrToolCallCompleted
@@ -453,19 +446,11 @@ func (s *Store) CompleteRuntimeToolCall(
 		ResultContentParts: input.ResultContentParts})
 }
 
-func (s *Store) resolveToolCompletionCommit(
-	ctx context.Context, record ToolCallRecord, resultID uuid.UUID, commitErr error,
-) (bool, error) {
-	if !errors.Is(commitErr, storeerr.ErrCommitOutcomeUnknown) {
-		return false, commitErr
+func (s *Store) toolReceipt(record ToolCallRecord, resultID uuid.UUID) func(context.Context) (bool, error) {
+	return func(ctx context.Context) (bool, error) {
+		receipt, err := s.q.GetCommittedToolResult(ctx, dbsqlc.GetCommittedToolResultParams{
+			ProjectID: record.ProjectID, AgentID: record.AgentID, ToolCallID: record.ID,
+		})
+		return receipt.ID == resultID && receipt.Outcome == string(record.Outcome), err
 	}
-	resolveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
-	receipt, err := s.q.GetCommittedToolResult(resolveCtx, dbsqlc.GetCommittedToolResultParams{
-		ProjectID: record.ProjectID, AgentID: record.AgentID, ToolCallID: record.ID,
-	})
-	if err == nil && receipt.ID == resultID && receipt.Outcome == string(record.Outcome) {
-		return true, nil
-	}
-	return false, errors.Join(commitErr, err)
 }
