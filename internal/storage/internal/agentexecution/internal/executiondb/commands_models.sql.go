@@ -198,35 +198,6 @@ func (q *Queries) ExecutionCompactionBoundary(ctx context.Context, db DBTX, arg 
 	return summarized_through, err
 }
 
-const executionPreparationBoundary = `-- name: ExecutionPreparationBoundary :one
-SELECT a.current_config_id,(a.next_event_sequence-1)::bigint AS watermark,statement_timestamp()::timestamptz AS database_now,
- EXISTS(SELECT 1 FROM model_call_contexts c WHERE c.agent_id=a.id AND c.state='started') AS started
-FROM agents a WHERE a.id=$1 AND a.state='active'
-`
-
-type ExecutionPreparationBoundaryParams struct {
-	AgentID uuid.UUID
-}
-
-type ExecutionPreparationBoundaryRow struct {
-	CurrentConfigID uuid.UUID
-	Watermark       int64
-	DatabaseNow     time.Time
-	Started         bool
-}
-
-func (q *Queries) ExecutionPreparationBoundary(ctx context.Context, db DBTX, arg ExecutionPreparationBoundaryParams) (ExecutionPreparationBoundaryRow, error) {
-	row := db.QueryRow(ctx, executionPreparationBoundary, arg.AgentID)
-	var i ExecutionPreparationBoundaryRow
-	err := row.Scan(
-		&i.CurrentConfigID,
-		&i.Watermark,
-		&i.DatabaseNow,
-		&i.Started,
-	)
-	return i, err
-}
-
 const fenceExecutionRuntime = `-- name: FenceExecutionRuntime :one
 SELECT r.id FROM agent_runtime_locks r JOIN agents a ON a.id=r.agent_id
 WHERE a.project_id=$1 AND a.id=$2 AND a.state='active'

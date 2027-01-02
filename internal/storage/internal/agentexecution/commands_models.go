@@ -375,8 +375,9 @@ func (h *Handle) PrepareNormal(ctx context.Context, input PrepareNormalInput) (P
 }
 
 func (h *Handle) ResumeModel(ctx context.Context, runtimeID, predecessorID uuid.UUID) (PreparedModel, error) {
-	return executeCommand(ctx, h, func(_ *executionMutation) (PreparedModel, error) {
-		if err := h.FenceRuntime(ctx, runtimeID); err != nil {
+	return executeCommand(ctx, h, func(m *executionMutation) (PreparedModel, error) {
+		boundary, err := h.fenceModelPreparation(ctx, runtimeID)
+		if err != nil {
 			return PreparedModel{}, err
 		}
 		q := executiondb.New()
@@ -393,11 +394,12 @@ func (h *Handle) ResumeModel(ctx context.Context, runtimeID, predecessorID uuid.
 		if err != nil {
 			return PreparedModel{}, err
 		}
-		latest, err := q.ReadExecutionAttempt(ctx, h.unit.DB(), executiondb.ReadExecutionAttemptParams{
-			AgentID: h.route.AgentID, ID: id,
-		})
-		if err != nil {
-			return PreparedModel{}, err
+		latest := predecessor
+		if id != predecessor.ID {
+			latest, err = q.ReadExecutionAttempt(ctx, h.unit.DB(), executiondb.ReadExecutionAttemptParams{AgentID: h.route.AgentID, ID: id})
+			if err != nil {
+				return PreparedModel{}, err
+			}
 		}
 		snapshot, err := h.LoadExecution(ctx)
 		if err != nil {
@@ -407,16 +409,10 @@ func (h *Handle) ResumeModel(ctx context.Context, runtimeID, predecessorID uuid.
 		if selected == nil || selected.Kind != ModelResume || selected.SourceContextID != predecessor.ID {
 			return attemptRecord(latest), nil
 		}
-		boundary, err := q.ExecutionPreparationBoundary(ctx, h.unit.DB(), executiondb.ExecutionPreparationBoundaryParams{
-			AgentID: h.route.AgentID,
-		})
-		if err != nil {
-			return PreparedModel{}, err
-		}
 		if boundary.Started ||
 			selected.ReadyAt.After(boundary.DatabaseNow) {
 			return attemptRecord(latest), nil
 		}
-		return h.PrepareModel(ctx, PrepareModelInput{RuntimeLockID: runtimeID, Selected: *selected})
+		return h.prepareFencedModel(ctx, m, boundary, PrepareModelInput{RuntimeLockID: runtimeID, Selected: *selected})
 	})
 }
