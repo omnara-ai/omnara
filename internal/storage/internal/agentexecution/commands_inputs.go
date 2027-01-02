@@ -167,24 +167,8 @@ func (h *Handle) ReceiveContentOnce(
 		if input.SourceScheduledFor != nil {
 			return ReceivedContent{GetAgentInputRow: dbsqlc.GetAgentInputRow(row)}, nil
 		}
-		if m.loaded != nil {
-			m.loaded.databaseNow = row.QueuedAt
-			if input.DeliveryMode == "steering" {
-				m.loaded.View.Inputs.Steering = true
-			} else {
-				m.loaded.View.Inputs.Queued = true
-			}
-			if err := m.updated(*m.loaded); err != nil {
-				return ReceivedContent{}, err
-			}
-		} else if !m.dirty && !m.head.IncompleteTools && m.head.LogicalReadyAt == nil {
-			// On a clean head, SelectNext would already have published a
-			// deadline for any model work. With no incomplete tools, either
-			// input mode makes the agent ready. Publication still checks the lease.
-			m.head.LogicalReadyAt = &row.QueuedAt
-			m.dirty = true
-		} else {
-			m.changed()
+		if err := m.receivedContent(input.DeliveryMode, row.QueuedAt); err != nil {
+			return ReceivedContent{}, err
 		}
 		return ReceivedContent{GetAgentInputRow: dbsqlc.GetAgentInputRow(row)}, nil
 	})
@@ -200,18 +184,37 @@ func (h *Handle) ReleaseScheduledContent(ctx context.Context, id uuid.UUID) (boo
 		if err != nil {
 			return false, err
 		}
-		if m.loaded == nil {
-			m.changed()
-			return true, nil
+		if err := m.receivedContent(row.DeliveryMode, row.ReleasedAt); err != nil {
+			return false, err
 		}
-		m.loaded.databaseNow = row.ReleasedAt
-		if row.DeliveryMode == "steering" {
+		return true, nil
+	})
+}
+
+// receivedContent is shared by immediate delivery and release of a scheduled
+// input. Both run under the agent lock. Neither admits an input into a turn.
+func (m *executionMutation) receivedContent(mode string, now time.Time) error {
+	if m.loaded != nil {
+		m.loaded.databaseNow = now
+		if mode == "steering" {
 			m.loaded.View.Inputs.Steering = true
 		} else {
 			m.loaded.View.Inputs.Queued = true
 		}
-		return true, m.updated(*m.loaded)
-	})
+		return m.updated(*m.loaded)
+	}
+	if m.dirty {
+		m.changed()
+		return nil
+	}
+	// On a clean head, incomplete tools outrank both modes. A queued
+	// input cannot supersede a model deadline, but steering can. Publish
+	// even an unchanged deadline so the wakeup still observes the lease.
+	if !m.head.IncompleteTools && (mode == "steering" || m.head.LogicalReadyAt == nil) {
+		m.head.LogicalReadyAt = &now
+	}
+	m.dirty = true
+	return nil
 }
 
 func (h *Handle) admitInputs(

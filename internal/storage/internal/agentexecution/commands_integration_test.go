@@ -615,6 +615,24 @@ hour',statement_timestamp())`, a)
 	require.NoError(t,
 		f.pool.QueryRow(t.Context(), `SELECT ready_at FROM agent_wakeups WHERE agent_id=$1`, a).Scan(&later))
 	require.True(t, ready.Equal(later))
+	// Releasing a scheduled input must respect the same retry deadline
+	// as receiving it now. Release in a fresh unit, as the scheduler does.
+	u, h = f.handle(t, a)
+	due := time.Now().Add(-time.Hour)
+	scheduled, err := h.ReceiveContent(t.Context(), "", "", agentexecution.ReceiveContentInput{
+		DeliveryMode: "queued", SourceScheduledFor: &due,
+		Content: []agentexecution.Content{{Kind: "text", Text: "scheduled"}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, u.Commit(t.Context(), "schedule queued input"))
+	u, h = f.handle(t, a)
+	released, err := h.ReleaseScheduledContent(t.Context(), scheduled.ID)
+	require.NoError(t, err)
+	require.True(t, released)
+	require.NoError(t, u.Commit(t.Context(), "release queued input"))
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT ready_at FROM agent_wakeups WHERE agent_id=$1`, a).Scan(&later))
+	require.True(t, ready.Equal(later))
+
 	u, h = f.handle(t, a)
 	receiveCommand(t, h, "steering", "interrupt")
 	require.NoError(t, u.Commit(t.Context(), "steering delivery"))
