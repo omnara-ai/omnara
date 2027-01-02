@@ -236,7 +236,7 @@ WITH watermark AS MATERIALIZED (
         $1::bigint,
         (SELECT a.next_event_sequence - 1 FROM agents a WHERE a.id=$2)
     )::bigint AS sequence
-), boundary AS MATERIALIZED (
+), boundary AS (
     SELECT greatest(
         coalesce((SELECT output.sequence FROM agent_events output WHERE output.agent_id=$2
                   AND output.event_kind='model_output' AND output.sequence<=(SELECT sequence FROM watermark)
@@ -250,7 +250,7 @@ WITH watermark AS MATERIALIZED (
         SELECT id,project_id FROM agent_inputs i
         WHERE i.agent_id=e.agent_id AND i.id=e.agent_input_id
           AND i.input_kind='content' AND i.state='resolved' AND i.admitted_event_id=e.id
-        LIMIT 1
+        OFFSET 0
     ) i
     WHERE i.project_id=$4 AND e.agent_id=$2 AND e.is_opening_event AND e.sequence<=(SELECT sequence FROM watermark)
 ), unanswered AS MATERIALIZED (
