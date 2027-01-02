@@ -47,7 +47,7 @@ func claimPreparedStep(
 	require.NoError(t, err)
 	h, err := u.Agent(route)
 	require.NoError(t, err)
-	work, err := h.Claim(t.Context(), uuid.New(), time.Minute)
+	work, err := h.Claim(t.Context(), agentexecution.ClaimInput{WorkerID: uuid.New(), LeaseDuration: time.Minute})
 	require.NoError(t, err)
 	prepared, err := h.PrepareModel(t.Context(), agentexecution.PrepareModelInput{
 		RuntimeLockID: work.RuntimeID, Selected: *work.Selection.Model,
@@ -172,7 +172,7 @@ func TestResultReleaseLostAcknowledgementAndNewerClaim(t *testing.T) {
 			).Scan(&deliveries))
 			require.Equal(t, 2, deliveries)
 			u, h = f.handle(t, a)
-			newer, err := h.Claim(t.Context(), uuid.New(), time.Minute)
+			newer, err := h.Claim(t.Context(), agentexecution.ClaimInput{WorkerID: uuid.New(), LeaseDuration: time.Minute})
 			require.NoError(t, err)
 			require.NoError(t, u.Commit(t.Context(), "new tool claim"))
 			u, h = f.handle(t, a)

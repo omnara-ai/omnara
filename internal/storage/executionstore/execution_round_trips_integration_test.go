@@ -143,7 +143,7 @@ func TestClaimNextAgentWorkRoundTrips(t *testing.T) {
 			cost.lockedStatements, cost.lockedRoundTrips)
 		require.NotNil(t, work.Model.Prepared)
 		require.Equal(t, 12, cost.lockedStatements)
-		require.Equal(t, 7, cost.lockedRoundTrips)
+		require.Equal(t, 6, cost.lockedRoundTrips)
 
 		answerTurnForTest(t, ctx, f, work)
 		ownedInput(t, ctx, f, executionstore.DeliveryModeQueued, "queued")
@@ -155,7 +155,7 @@ func TestClaimNextAgentWorkRoundTrips(t *testing.T) {
 			cost.lockedStatements, cost.lockedRoundTrips)
 		require.NotNil(t, work.Model.Prepared)
 		require.Equal(t, 13, cost.lockedStatements)
-		require.Equal(t, 7, cost.lockedRoundTrips)
+		require.Equal(t, 6, cost.lockedRoundTrips)
 		require.Zero(t, cost.afterStatements)
 
 		agent, err := store.GetAgentInProject(ctx, testProjectID, f.AgentID)

@@ -217,50 +217,6 @@ func (q *Queries) FenceExecutionRuntime(ctx context.Context, db DBTX, arg FenceE
 	return id, err
 }
 
-const fenceModelPreparation = `-- name: FenceModelPreparation :one
-SELECT a.current_config_id,(a.next_event_sequence-1)::bigint AS watermark,statement_timestamp()::timestamptz AS database_now,
- -- Each context read requires its own event. Probe the partial indexes independently in the watermark snapshot.
- (NOT EXISTS(SELECT 1 FROM agent_events e WHERE e.agent_id=a.id AND e.context_checkpoint_id IS NOT NULL))::boolean
- AS no_checkpoints,
- (NOT EXISTS(SELECT 1 FROM agent_events e WHERE e.agent_id=a.id AND e.tool_call_result_id IS NOT NULL))::boolean
- AS no_tool_results,
- EXISTS(SELECT 1 FROM model_call_contexts c WHERE c.agent_id=a.id AND c.state='started') AS started
-FROM agent_runtime_locks r JOIN agents a ON a.id=r.agent_id
-WHERE a.project_id=$1 AND a.id=$2 AND a.state='active'
- AND r.id=$3 AND r.cancel_requested_at IS NULL AND r.lease_expires_at>statement_timestamp()
-`
-
-type FenceModelPreparationParams struct {
-	ProjectID uuid.UUID
-	AgentID   uuid.UUID
-	RuntimeID uuid.UUID
-}
-
-type FenceModelPreparationRow struct {
-	CurrentConfigID uuid.UUID
-	Watermark       int64
-	DatabaseNow     time.Time
-	NoCheckpoints   bool
-	NoToolResults   bool
-	Started         bool
-}
-
-// Read after locking the agent and after admitting inputs or completing tools.
-// The earlier wakeup snapshot can predate their newly appended events.
-func (q *Queries) FenceModelPreparation(ctx context.Context, db DBTX, arg FenceModelPreparationParams) (FenceModelPreparationRow, error) {
-	row := db.QueryRow(ctx, fenceModelPreparation, arg.ProjectID, arg.AgentID, arg.RuntimeID)
-	var i FenceModelPreparationRow
-	err := row.Scan(
-		&i.CurrentConfigID,
-		&i.Watermark,
-		&i.DatabaseNow,
-		&i.NoCheckpoints,
-		&i.NoToolResults,
-		&i.Started,
-	)
-	return i, err
-}
-
 const latestExecutionAttempt = `-- name: LatestExecutionAttempt :one
 SELECT id FROM model_call_contexts WHERE agent_id=$1 AND operation_kind=$2
  AND input_event_sequence=$3

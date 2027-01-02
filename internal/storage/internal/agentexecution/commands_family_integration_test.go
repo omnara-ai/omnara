@@ -220,7 +220,7 @@ func TestSiblingPreparationDoesNotLockParent(t *testing.T) {
 		child := f.create(t, uuid.New(), parent)
 		u, h := f.handle(t, child)
 		received := receiveCommand(t, h, "queued", "work")
-		claimed, err := h.Claim(t.Context(), uuid.New(), 90*time.Second)
+		claimed, err := h.Claim(t.Context(), agentexecution.ClaimInput{WorkerID: uuid.New(), LeaseDuration: 90 * time.Second})
 		require.NoError(t, err)
 		require.NoError(t, u.Commit(t.Context(), "claim sibling"))
 		inputs = append(inputs, executionstore.PrepareNormalModelCallInput{ProjectID: f.project,

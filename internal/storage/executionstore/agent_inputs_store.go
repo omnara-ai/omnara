@@ -144,7 +144,7 @@ func (s *Store) claimNextAgentWork(
 				return executionResult{ClaimedAgentWork{}, false}, err
 			}
 			started := time.Now() //nolint:omnaralint // Monotonic lease budget.
-			work, err := h.Claim(ctx, input.WorkerProcessID, input.LeaseDuration)
+			work, err := h.Claim(ctx, agentexecution.ClaimInput{WorkerID: input.WorkerProcessID, LeaseDuration: input.LeaseDuration, PrepareModel: prepare})
 			if err != nil {
 				return executionResult{ClaimedAgentWork{}, false}, err
 			}
@@ -177,7 +177,7 @@ func (s *Store) claimNextAgentWork(
 					claim.StepDisposition = StepFinished
 				}
 			}
-			if prepare && claim.Kind == AgentWorkModel && claim.Model.Kind != ModelWorkResume {
+			if prepare && claim.Kind == AgentWorkModel && claim.Model.Prepared == nil && claim.Model.Kind != ModelWorkResume {
 				prepared, err := prepareExecutionModel(ctx, unit, PrepareNormalModelCallInput{
 					ProjectID: claim.ProjectID, AgentID: claim.AgentID, RuntimeLockID: claim.RuntimeLock.ID,
 					OpeningInputIDs: claim.Model.InputIDs, SourceModelCallContextID: claim.Model.SourceModelCallContextID,

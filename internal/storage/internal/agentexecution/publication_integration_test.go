@@ -168,7 +168,7 @@ func TestUnchangedToolReadinessPreservesNotificationsAndWebhooks(t *testing.T) {
 		`SELECT to_jsonb(h) FROM agent_execution_state h WHERE agent_id=$1`, a).Scan(&before))
 	u, h = f.handle(t, a)
 	trace, err := agentexecution.TraceExecutionCommand(u, func() error {
-		work, err = h.Claim(t.Context(), uuid.New(), time.Minute)
+		work, err = h.Claim(t.Context(), agentexecution.ClaimInput{WorkerID: uuid.New(), LeaseDuration: time.Minute})
 		if err != nil {
 			return err
 		}
@@ -271,7 +271,7 @@ func TestToolCompletionWithAuthorization(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, u.Commit(t.Context(), "output"))
 	u, h = f.handle(t, a)
-	tools, err := h.Claim(t.Context(), uuid.New(), time.Minute)
+	tools, err := h.Claim(t.Context(), agentexecution.ClaimInput{WorkerID: uuid.New(), LeaseDuration: time.Minute})
 	require.NoError(t, err)
 	require.NoError(t, u.Commit(t.Context(), "claim tools"))
 	completion := agentexecution.ToolCompletion{
@@ -320,7 +320,7 @@ func TestCompletedToolBatchFactsMatchReconstruction(t *testing.T) {
 				require.NoError(t, err)
 				require.NoError(t, u.Commit(t.Context(), "output"))
 				u, h = f.handle(t, a)
-				tools, err := h.Claim(t.Context(), uuid.New(), time.Minute)
+				tools, err := h.Claim(t.Context(), agentexecution.ClaimInput{WorkerID: uuid.New(), LeaseDuration: time.Minute})
 				require.NoError(t, err)
 				if !inline {
 					require.NoError(t, u.Commit(t.Context(), "claim tools"))

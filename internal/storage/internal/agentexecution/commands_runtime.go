@@ -15,7 +15,14 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 )
 
+type ClaimInput struct {
+	WorkerID      uuid.UUID
+	LeaseDuration time.Duration
+	PrepareModel  bool
+}
+
 type ClaimedWork struct {
+	Prepared  *PreparedModel
 	RuntimeID uuid.UUID
 	Runtime   RuntimeRecord
 	Selection Selection
@@ -24,14 +31,13 @@ type ClaimedWork struct {
 
 func (h *Handle) Claim(
 	ctx context.Context,
-	workerID uuid.UUID,
-	leaseDuration time.Duration,
+	input ClaimInput,
 ) (ClaimedWork, error) {
 	return executeCommand(ctx, h, func(m *executionMutation) (ClaimedWork, error) {
-		if workerID == uuid.Nil {
+		if input.WorkerID == uuid.Nil {
 			return ClaimedWork{}, errors.New("worker identity is required")
 		}
-		if err := executionpolicy.ValidateLeaseDuration(leaseDuration); err != nil {
+		if err := executionpolicy.ValidateLeaseDuration(input.LeaseDuration); err != nil {
 			return ClaimedWork{}, err
 		}
 		q := executiondb.New()
@@ -58,13 +64,22 @@ func (h *Handle) Claim(
 		result := ClaimedWork{}
 		acquire := executiondb.AcquireExecutionRuntimeParams{
 			AgentID: h.route.AgentID, ID: uuid.New(),
-			WorkerID: workerID, LeaseMicroseconds: leaseDuration.Microseconds(),
+			WorkerID: input.WorkerID, LeaseMicroseconds: input.LeaseDuration.Microseconds(),
 		}
 		var acquired *executiondb.AgentRuntimeLock
+		var boundary *executiondb.FenceModelPreparationRow
+		// Keep the boundary local to this command. PostgreSQL executes the fence
+		// after admission and the lease grant. The attempt insert rechecks the
+		// lease at write time. Tool work must be fenced after its results instead.
+		grant := func(p *pipeline) {
+			acquired = queueRow(p, q.AcquireExecutionRuntime(ctx, p, []executiondb.AcquireExecutionRuntimeParams{acquire}))
+			if input.PrepareModel && (snapshot.Selection.Work == WorkInput ||
+				snapshot.Selection.Work == WorkModel && snapshot.Selection.Model.Kind != ModelResume) {
+				boundary = h.queueModelFence(ctx, p, acquire.ID)
+			}
+		}
 		if snapshot.Selection.Work == WorkInput {
-			result.Admission, err = h.admitInputs(ctx, m, snapshot.Selection.Admission, func(p *pipeline) {
-				acquired = queueRow(p, q.AcquireExecutionRuntime(ctx, p, []executiondb.AcquireExecutionRuntimeParams{acquire}))
-			})
+			result.Admission, err = h.admitInputs(ctx, m, snapshot.Selection.Admission, grant)
 			if err != nil {
 				return ClaimedWork{}, err
 			}
@@ -90,17 +105,23 @@ func (h *Handle) Claim(
 		}
 		if acquired == nil {
 			p := newPipeline(h.unit.DB())
-			row, err := sendRow(ctx, p, q.AcquireExecutionRuntime(ctx, p, []executiondb.AcquireExecutionRuntimeParams{acquire}))
-			if err != nil {
+			grant(p)
+			if err := p.send(ctx); err != nil {
 				return ClaimedWork{}, err
 			}
-			acquired = &row
 		}
 		result.RuntimeID = acquired.ID
 		result.Runtime = RuntimeRecord(*acquired)
 		h.unit.runtimeLocked = true
 		h.lockedRuntimeID = result.Runtime.ID
 		h.claimUnleased = false
+		if boundary != nil && result.Selection.Work == WorkModel && result.Selection.Model.Kind != ModelResume {
+			prepared, err := h.prepareFencedModel(ctx, m, *boundary, PrepareModelInput{RuntimeLockID: acquired.ID, Selected: *result.Selection.Model})
+			if err != nil {
+				return ClaimedWork{}, err
+			}
+			result.Prepared = &prepared
+		}
 		return result, nil
 	})
 }

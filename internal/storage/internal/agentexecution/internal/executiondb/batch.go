@@ -785,6 +785,86 @@ func (b *EnqueueOtelExportDeliveriesBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const fenceModelPreparation = `-- name: FenceModelPreparation :batchone
+SELECT a.current_config_id,(a.next_event_sequence-1)::bigint AS watermark,statement_timestamp()::timestamptz AS database_now,
+ -- Each context read requires its own event. Probe the partial indexes independently in the watermark snapshot.
+ (NOT EXISTS(SELECT 1 FROM agent_events e WHERE e.agent_id=a.id AND e.context_checkpoint_id IS NOT NULL))::boolean
+ AS no_checkpoints,
+ (NOT EXISTS(SELECT 1 FROM agent_events e WHERE e.agent_id=a.id AND e.tool_call_result_id IS NOT NULL))::boolean
+ AS no_tool_results,
+ EXISTS(SELECT 1 FROM model_call_contexts c WHERE c.agent_id=a.id AND c.state='started') AS started
+FROM agent_runtime_locks r JOIN agents a ON a.id=r.agent_id
+WHERE a.project_id=$1 AND a.id=$2 AND a.state='active'
+ AND r.id=$3 AND r.cancel_requested_at IS NULL AND r.lease_expires_at>statement_timestamp()
+`
+
+type FenceModelPreparationBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type FenceModelPreparationParams struct {
+	ProjectID uuid.UUID
+	AgentID   uuid.UUID
+	RuntimeID uuid.UUID
+}
+
+type FenceModelPreparationRow struct {
+	CurrentConfigID uuid.UUID
+	Watermark       int64
+	DatabaseNow     time.Time
+	NoCheckpoints   bool
+	NoToolResults   bool
+	Started         bool
+}
+
+// Read after locking the agent and after admitting inputs or completing tools.
+// The earlier wakeup snapshot can predate their newly appended events.
+func (q *Queries) FenceModelPreparation(ctx context.Context, db DBTX, arg []FenceModelPreparationParams) *FenceModelPreparationBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.ProjectID,
+			a.AgentID,
+			a.RuntimeID,
+		}
+		batch.Queue(fenceModelPreparation, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &FenceModelPreparationBatchResults{br, len(arg), false}
+}
+
+func (b *FenceModelPreparationBatchResults) QueryRow(f func(int, FenceModelPreparationRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var i FenceModelPreparationRow
+		if b.closed {
+			if f != nil {
+				f(t, i, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		row := b.br.QueryRow()
+		err := row.Scan(
+			&i.CurrentConfigID,
+			&i.Watermark,
+			&i.DatabaseNow,
+			&i.NoCheckpoints,
+			&i.NoToolResults,
+			&i.Started,
+		)
+		if f != nil {
+			f(t, i, err)
+		}
+	}
+}
+
+func (b *FenceModelPreparationBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const findExecutionOutput = `-- name: FindExecutionOutput :batchone
 SELECT o.id,o.served_provider_model_slug,o.stop_reason,o.provider_replay,e.id AS event_id,e.turn_id,e.sequence,e.created_at
 FROM model_outputs o JOIN agent_events e ON e.agent_id=o.agent_id AND e.model_output_id=o.id

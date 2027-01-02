@@ -50,6 +50,13 @@ func shapeClaimedWork(
 	result.Kind = AgentWorkModel
 	result.Model = shapeModelDecision(work.Selection.Model)
 	result.Model.AdmittedInputTurn = shapeAdmission(projectID, agentID, work.Admission)
+	if work.Prepared != nil {
+		prepared, err := shapePreparedModel(ctx, unit, projectID, agentID, *work.Prepared)
+		if err != nil {
+			return ClaimedAgentWork{}, err
+		}
+		result.Model.Prepared = &prepared
+	}
 
 	return result, nil
 }

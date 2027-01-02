@@ -3,7 +3,7 @@ SELECT r.id FROM agent_runtime_locks r JOIN agents a ON a.id=r.agent_id
 WHERE a.project_id=sqlc.arg(project_id) AND a.id=sqlc.arg(agent_id) AND a.state='active'
  AND r.id=sqlc.arg(runtime_id) AND r.cancel_requested_at IS NULL AND r.lease_expires_at>statement_timestamp();
 
--- name: FenceModelPreparation :one
+-- name: FenceModelPreparation :batchone
 -- Read after locking the agent and after admitting inputs or completing tools.
 -- The earlier wakeup snapshot can predate their newly appended events.
 SELECT a.current_config_id,(a.next_event_sequence-1)::bigint AS watermark,statement_timestamp()::timestamptz AS database_now,

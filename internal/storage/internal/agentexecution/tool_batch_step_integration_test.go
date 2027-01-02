@@ -22,7 +22,7 @@ func TestToolBatchRetainsDeferredAndAsyncOwnership(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, u.Commit(t.Context(), "model output"))
 	u, h = f.handle(t, a)
-	work, err := h.Claim(t.Context(), uuid.New(), time.Minute)
+	work, err := h.Claim(t.Context(), agentexecution.ClaimInput{WorkerID: uuid.New(), LeaseDuration: time.Minute})
 	require.NoError(t, err)
 	require.NoError(t, u.Commit(t.Context(), "claim tools"))
 	ref := func(i int) agentexecution.ToolRef {
@@ -92,7 +92,7 @@ func finishSingleTool(t *testing.T, f executionFixture, a uuid.UUID) (agentexecu
 	require.NoError(t, err)
 	require.NoError(t, u.Commit(t.Context(), "model output"))
 	u, h = f.handle(t, a)
-	tools, err := h.Claim(t.Context(), uuid.New(), time.Minute)
+	tools, err := h.Claim(t.Context(), agentexecution.ClaimInput{WorkerID: uuid.New(), LeaseDuration: time.Minute})
 	require.NoError(t, err)
 	require.NoError(t, u.Commit(t.Context(), "claim tool"))
 	ref := agentexecution.ToolRef{ID: output.Tools[0].ID, RuntimeLockID: tools.RuntimeID}

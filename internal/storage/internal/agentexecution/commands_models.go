@@ -52,12 +52,24 @@ func (h *Handle) fenceModelPreparation(
 	if err := h.lockRuntimeAuthority(ctx, id); err != nil {
 		return executiondb.FenceModelPreparationRow{}, err
 	}
-	boundary, err := executiondb.New().FenceModelPreparation(ctx, h.unit.DB(), executiondb.FenceModelPreparationParams{
-		ProjectID: h.route.ProjectID, AgentID: h.route.AgentID, RuntimeID: id})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return executiondb.FenceModelPreparationRow{}, storeerr.ErrRuntimeLockInactive
+	p := newPipeline(h.unit.DB())
+	boundary := h.queueModelFence(ctx, p, id)
+	if err := p.send(ctx); err != nil {
+		return executiondb.FenceModelPreparationRow{}, err
 	}
-	return boundary, err
+	return *boundary, nil
+}
+
+func (h *Handle) queueModelFence(ctx context.Context, p *pipeline, id uuid.UUID) *executiondb.FenceModelPreparationRow {
+	rows := executiondb.New().FenceModelPreparation(ctx, p, []executiondb.FenceModelPreparationParams{{
+		ProjectID: h.route.ProjectID, AgentID: h.route.AgentID, RuntimeID: id,
+	}})
+	var boundary executiondb.FenceModelPreparationRow
+	queueRowsOr(p, rows, storeerr.ErrRuntimeLockInactive, func(_ int, row executiondb.FenceModelPreparationRow) error {
+		boundary = row
+		return nil
+	})
+	return &boundary
 }
 
 func (h *Handle) FenceRuntime(ctx context.Context, id uuid.UUID) error {
