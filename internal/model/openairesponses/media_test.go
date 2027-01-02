@@ -17,7 +17,6 @@ import (
 const (
 	mediaTestImageID      = "019b18be-0000-7000-8000-00000000b001"
 	mediaTestDocumentID   = "019b18be-0000-7000-8000-00000000b002"
-	mediaTestImageData    = "cG5nIGJ5dGVz"
 	mediaTestDocumentData = "cGRmIGJ5dGVz"
 )
 
@@ -69,7 +68,7 @@ func TestPrepareBuildsInputImageAndFileParts(t *testing.T) {
 		content[4].Type != "input_file" {
 		t.Fatalf("unexpected content layout: %s", prepared.Body)
 	}
-	if content[2].ImageURL != "data:image/png;base64,"+mediaTestImageData {
+	if content[2].ImageURL != "data:image/png;base64,"+modeltest.ImageBase64 {
 		t.Fatalf("unexpected image url: %q", content[2].ImageURL)
 	}
 	if content[4].Filename != "report.pdf" || content[4].FileData != "data:application/pdf;base64,"+mediaTestDocumentData {
@@ -306,7 +305,7 @@ func TestPrepareToolResultMediaRidesInFunctionCallOutput(t *testing.T) {
 		output.Output[2].Type != "input_image" {
 		t.Fatalf("expected text and image inside function_call_output: %s", payload.Input[len(payload.Input)-1])
 	}
-	if output.Output[2].ImageURL != "data:image/png;base64,"+mediaTestImageData {
+	if output.Output[2].ImageURL != "data:image/png;base64,"+modeltest.ImageBase64 {
 		t.Fatalf("unexpected image output: %+v", output.Output[2])
 	}
 	if strings.Contains(string(payload.Input[len(payload.Input)-1]), "media_ref") {

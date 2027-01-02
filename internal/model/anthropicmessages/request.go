@@ -41,7 +41,7 @@ func (p protocol) BuildPayload(input model.PrepareInput) (any, error) {
 	if err := validateToolNames(input.Context.ToolSpecs); err != nil {
 		return nil, err
 	}
-	providerRoute := model.ProviderRouteForClient(c, c.endpoint().ResolvedBaseURL())
+	providerRoute := c.providerRoute()
 	control := CacheControlFor(model.PlanPromptCache(providerRoute, input.Context, input.Policy.CacheRetention))
 	supportsReasoning := c.ModelCapabilities.SupportsReasoning
 	if input.Policy.SupportsReasoning != nil {

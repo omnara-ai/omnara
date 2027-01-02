@@ -490,6 +490,51 @@ func TestCronIntegrationEventProjectScopeAndProfileIndependence(t *testing.T) {
 	require.True(t, queued)
 }
 
+func TestUpdateCronTriggerPausesUnsupportedTemplates(t *testing.T) {
+	t.Parallel()
+	f, integrationTrigger := cronIntegrationFixture(t)
+	profileTrigger, err := f.store.Execution().CreateCronTrigger(f.ctx, executionstore.CreateCronTriggerInput{
+		ProjectID: testProjectID, Name: "profile", Enabled: true, CronExpression: "0 9 * * *", MessageTemplate: "Task",
+		Target: executionstore.CronTriggerTarget{Kind: executionstore.CronTriggerTargetAgentProfile, ID: f.profile.ID},
+	})
+	require.NoError(t, err)
+	template := `{{if .trigger.last_fired_at}}Task{{end}}`
+	_, err = f.store.pool.Exec(f.ctx, `UPDATE cron_triggers SET message_template=$2 WHERE id=$1`,
+		profileTrigger.ID, template)
+	require.NoError(t, err)
+	_, err = f.store.pool.Exec(f.ctx, `UPDATE cron_triggers SET integration_settings=$2 WHERE id=$1`,
+		integrationTrigger.ID, cronIntegrationSettings(t, f.profile.ID, "C123", "Daily", template))
+	require.NoError(t, err)
+
+	for _, valid := range []executionstore.CronTriggerRecord{profileTrigger, integrationTrigger} {
+		update := func(enabled bool, content *executionstore.CronTriggerRecord) (executionstore.CronTriggerRecord, error) {
+			input := executionstore.UpdateCronTriggerInput{ProjectID: testProjectID, TriggerID: valid.ID, Enabled: &enabled}
+			if content != nil && valid.Target.Kind == executionstore.CronTriggerTargetIntegration {
+				input.Target = &content.Target
+			} else if content != nil {
+				input.MessageTemplate = &content.MessageTemplate
+			}
+			return f.store.Execution().UpdateCronTrigger(f.ctx, input)
+		}
+		unsupported, err := f.store.Execution().GetCronTrigger(f.ctx, testProjectID, valid.ID)
+		require.NoError(t, err)
+		_, err = update(false, &unsupported)
+		require.ErrorIs(t, err, storeerr.ErrInvalidRequest, "edits are validated while pausing")
+
+		paused, err := update(false, nil)
+		require.NoError(t, err)
+		require.False(t, paused.Enabled)
+		require.Nil(t, paused.NextFireAfter)
+		require.Equal(t, unsupported.MessageTemplate, paused.MessageTemplate)
+		require.Equal(t, unsupported.Target, paused.Target)
+
+		_, err = update(true, nil)
+		require.ErrorIs(t, err, storeerr.ErrInvalidRequest, "enabling requires a valid template")
+		_, err = update(true, &valid)
+		require.NoError(t, err, "fixing the template allows enabling")
+	}
+}
+
 func TestCronTriggerIntegrationAndNormalContentContracts(t *testing.T) {
 	t.Parallel()
 	f, integrationTrigger := cronIntegrationFixture(t)

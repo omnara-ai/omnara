@@ -30,10 +30,6 @@ type ResolvedMedia struct {
 	Data       []byte `json:"-"`
 }
 
-func (m ResolvedMedia) ExceedsBase64Limit(limit int) bool {
-	return max(m.SizeBytes, int64(len(m.Data))) > int64(limit/4)*3
-}
-
 // Opening media is mandatory; historical media is selected newest-first.
 func (b Builder) resolveMedia(
 	ctx context.Context, bundle *Bundle, projector MediaProjector, textBudgetTokens int,
@@ -188,6 +184,7 @@ func (b Builder) resolveMedia(
 	}
 	if len(resolved) > 0 {
 		bundle.ResolvedMedia = resolved
+		bundle.ImagePreviews = NewImagePreviews()
 	} else {
 		bundle.ResolvedMedia = nil
 	}
@@ -404,7 +401,7 @@ func rewriteOmittedMediaOccurrences(
 		if _, resolvable := records[occurrence.artifactID]; !resolvable {
 			continue
 		}
-		if err := ReplaceMediaOccurrenceWithText(bundle, occurrence.ref()); err != nil {
+		if err := replaceMediaOccurrenceWithText(bundle, occurrence.ref(), ""); err != nil {
 			return fmt.Errorf("replace omitted media occurrence: %w", err)
 		}
 	}
@@ -416,16 +413,22 @@ func MediaRefText(part map[string]json.RawMessage) string {
 	if json.Unmarshal(part["artifact_id"], &artifactID) != nil || artifactID == "" {
 		return ""
 	}
-	return mediaRefText(artifactID, "")
+	return mediaRefText(artifactID, "", "")
 }
 
-func mediaRefText(artifactID, filename string) string {
-	attachment := "A prior attachment"
+func mediaRefText(artifactID, filename, reason string) string {
+	attachment := "Attachment"
 	if filename != "" {
 		attachment = fmt.Sprintf("Attachment %q", filename)
+	} else if reason == "" {
+		attachment = "A prior attachment"
 	}
-	return attachment + " with artifact ID " + ArtifactPublicID(artifactID) +
-		" is not included in the current model context."
+	text := attachment + " with artifact ID " + ArtifactPublicID(artifactID) +
+		" is not included in the current model context"
+	if reason != "" {
+		text += " because " + reason
+	}
+	return text + "."
 }
 
 func ArtifactPublicID(artifactID string) string {
@@ -474,8 +477,18 @@ func ResolvedMediaOccurrences(bundle Bundle) []ResolvedMediaOccurrence {
 	return out
 }
 
-func ReplaceMediaOccurrenceWithText(bundle *Bundle, ref MediaOccurrenceRef) error {
-	return replaceMediaOccurrenceWithText(bundle, ref, "")
+func (b *Bundle) IsExpandedPreview(part RenderedMedia) bool {
+	original, ok := b.ResolvedMedia[part.Media.ArtifactID]
+	return ok && part.Media.Kind == AttachmentKindImage && len(part.Media.Data) > len(original.Data)
+}
+
+func (m RenderedMedia) omissionText() string {
+	return mediaRefText(m.Media.ArtifactID, m.Media.Filename, m.OmissionReason)
+}
+
+func (b *Bundle) OmitForBodyLimit(part RenderedMedia) error {
+	part.OmissionReason = "it exceeds the provider request size limit"
+	return replaceMediaOccurrenceWithText(b, part.Occurrence, part.omissionText())
 }
 
 func replaceMediaOccurrenceWithText(bundle *Bundle, ref MediaOccurrenceRef, text string) error {
@@ -506,7 +519,7 @@ func replaceMediaOccurrenceWithText(bundle *Bundle, ref MediaOccurrenceRef, text
 		var artifactID string
 		if json.Unmarshal(parts[ref.partIndex]["artifact_id"], &artifactID) == nil {
 			if media, ok := bundle.ResolvedMedia[artifactID]; ok && media.Filename != "" {
-				text = mediaRefText(artifactID, media.Filename)
+				text = mediaRefText(artifactID, media.Filename, "")
 			}
 		}
 	}

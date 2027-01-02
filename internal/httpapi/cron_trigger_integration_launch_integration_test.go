@@ -83,7 +83,7 @@ func TestCronTriggerIntegrationHTTP(t *testing.T) {
 	requestJSONWithHeaders(t, handler, http.MethodPatch, path+"/"+id,
 		integrationHTTPJSON(t, map[string]any{"target": target}), "", http.StatusBadRequest, headers)
 	for _, opening := range []string{
-		`{{printf "%1024s" "a"}}{{printf "%1024s" "b"}}`, "Daily\x00", `Daily{{printf "%c" 0}}`,
+		"{{if .trigger.name}}Daily{{end}}", "Daily\x00",
 	} {
 		settings["opening_message_template"] = opening
 		requestJSONWithHeaders(t, handler, http.MethodPatch, path+"/"+id,

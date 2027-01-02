@@ -12,8 +12,6 @@ import (
 	"slices"
 	"sort"
 	"time"
-
-	"github.com/omnara-ai/omnara/internal/urlpolicy"
 )
 
 type Kind string
@@ -299,9 +297,6 @@ func ValidatePayload(kind Kind, payload Payload) ([]string, error) {
 				if payload[key] == "" {
 					return nil, fmt.Errorf("oauth refresh material key %q is required", key)
 				}
-			}
-			if err := urlpolicy.RequireHTTPSOrLoopback(payload[KeyTokenEndpoint]); err != nil {
-				return nil, fmt.Errorf("oauth token endpoint: %w", err)
 			}
 		}
 	}

@@ -74,10 +74,11 @@ func workerControlBus(t *testing.T) (*notifications.RedisBus, *notifications.Rou
 	require.NoError(t, err, "create presence store")
 	publisher, err := notifications.NewRoutedPublisher(
 		notifications.RoutedPublisherPorts{
-			DaemonWakeups:     bus,
-			AgentEventWakeups: bus,
-			ToolCallUpdates:   bus,
-			WorkerControls:    bus,
+			DaemonWakeups:       bus,
+			AgentEventWakeups:   bus,
+			ToolCallUpdates:     bus,
+			WorkerControls:      bus,
+			EventWebhookWakeups: bus,
 		},
 		presence,
 		nil,

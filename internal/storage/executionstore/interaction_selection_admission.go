@@ -22,9 +22,7 @@ func applyAdmissionDestination(
 	tx := unit.DB()
 	inputs := admission.Inputs
 	q := dbsqlc.New(tx)
-	row, err := q.GetInteractionSelection(ctx, dbsqlc.GetInteractionSelectionParams{
-		ProjectID: projectID, AgentID: agentID,
-	})
+	row, err := admissionSelection(ctx, q, projectID, agentID, admission)
 	if err != nil || !row.InteractionAutoSelect {
 		return err
 	}
@@ -91,6 +89,20 @@ func applyAdmissionDestination(
 		return err
 	}
 	return nil
+}
+
+func admissionSelection(
+	ctx context.Context, q *dbsqlc.Queries, projectID, agentID uuid.UUID, admission agentexecution.InputAdmission,
+) (dbsqlc.GetInteractionSelectionRow, error) {
+	if selection := admission.Selection; selection != nil {
+		return dbsqlc.GetInteractionSelectionRow{
+			CurrentConfigID:       selection.ConfigID,
+			InteractionTargetID:   selection.IntegrationTargetID,
+			HandlerKey:            selection.HandlerKey,
+			InteractionAutoSelect: selection.AutoSelect,
+		}, nil
+	}
+	return q.GetInteractionSelection(ctx, dbsqlc.GetInteractionSelectionParams{ProjectID: projectID, AgentID: agentID})
 }
 
 func internalInputPreservesInteractionSelection(provider ActorProvider, userID string) bool {

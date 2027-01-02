@@ -50,7 +50,9 @@ export function useProjectDefaults(orgId: string, projectId: string): ProjectDef
         model.name === preferredModel.name,
     )?.model ?? modelGrants[0]?.model
   return {
-    ready: !defaultPoolQuery.isPending && !modelGrantsQuery.isPending,
+    ready: [defaultPoolQuery, modelGrantsQuery].every(
+      (query) => !query.isPending || query.isFetchedAfterMount,
+    ),
     defaultModel,
     defaultPool: defaultPoolQuery.data ?? undefined,
   }

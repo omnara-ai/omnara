@@ -108,6 +108,7 @@ type Config struct {
 	DaemonReleaseURL                  string
 	DaemonExtraDownloadHosts          []string
 	DockerPoolsEnabled                bool
+	KubernetesPoolsEnabled            bool
 	WebServing                        WebServingMode
 	SecretEncryptionKeys              string
 	SecretEncryptionActiveKeyID       string
@@ -228,6 +229,10 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	dockerPoolsEnabled, err := getenvBool("OMNARA_DOCKER_POOLS_ENABLED", false)
+	if err != nil {
+		return Config{}, err
+	}
+	kubernetesPoolsEnabled, err := getenvBool("OMNARA_KUBERNETES_POOLS_ENABLED", false)
 	if err != nil {
 		return Config{}, err
 	}
@@ -362,6 +367,7 @@ func Load() (Config, error) {
 		DaemonReleaseURL:                  getenv(DaemonReleaseURLEnv, DefaultDaemonReleaseURL),
 		DaemonExtraDownloadHosts:          getenvCSV(DaemonExtraDownloadHostsEnv),
 		DockerPoolsEnabled:                dockerPoolsEnabled,
+		KubernetesPoolsEnabled:            kubernetesPoolsEnabled,
 		WebServing:                        WebServingMode(getenv("OMNARA_WEB_SERVING", string(WebServingDisabled))),
 		SecretEncryptionKeys:              getenv("OMNARA_SECRET_ENCRYPTION_KEYS", ""),
 		SecretEncryptionActiveKeyID:       getenv("OMNARA_SECRET_ENCRYPTION_ACTIVE_KEY_ID", ""),

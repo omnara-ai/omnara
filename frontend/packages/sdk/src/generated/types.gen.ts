@@ -853,7 +853,7 @@ export type ProjectModelGrantId = string;
 /**
  * Wire protocol the model endpoint speaks.
  */
-export type ModelApiFormat = 'openai-responses' | 'openai-chat-completions' | 'anthropic-messages';
+export type ModelApiFormat = 'openai-responses' | 'openai-chat-completions' | 'anthropic-messages' | 'gemini-interactions';
 
 /**
  * How the credential is sent: as a bearer token, in the header named by auth_options.header_name, or signed with AWS SigV4.
@@ -887,9 +887,9 @@ export type ModelCacheRetention = 'none' | 'short' | 'long';
 export type CreateModelProviderConfigRequest = {
     name: ResourceName;
     /**
-     * Built-in provider settings: openai, openrouter, anthropic, or openlake. A preset fills in api_format, api_variant, base_url, endpoint_path, auth_kind, and auth_options, so omit those when using one.
+     * Built-in provider settings: openai, openrouter, anthropic, gemini, or openlake. A preset fills in api_format, api_variant, base_url, endpoint_path, auth_kind, and auth_options, so omit those when using one.
      */
-    preset?: 'openai' | 'openrouter' | 'anthropic' | 'openlake';
+    preset?: 'openai' | 'openrouter' | 'anthropic' | 'gemini' | 'openlake';
     api_format?: ModelApiFormat;
     api_variant?: ModelProviderApiVariant;
     /**
@@ -1388,7 +1388,7 @@ export type CreateProjectModelGrantRequest = {
      */
     default_reasoning_effort?: string;
     /**
-     * Reasoning efforts this project may use, limited to the configured model's. If this excludes the inherited default_reasoning_effort, set default_reasoning_effort too.
+     * Reasoning efforts this project may use, limited to the configured model's. Requires a default_reasoning_effort from this list, set here or inherited from the configured model.
      */
     supported_reasoning_efforts?: Array<string>;
     /**
@@ -1434,7 +1434,7 @@ export type UpdateProjectModelGrantRequest = {
      */
     default_reasoning_effort?: string | null;
     /**
-     * Reasoning efforts this project may use, limited to the configured model's. If this excludes the inherited default_reasoning_effort, set default_reasoning_effort too.
+     * Reasoning efforts this project may use, limited to the configured model's. Requires a default_reasoning_effort from this list, set here or inherited from the configured model.
      */
     supported_reasoning_efforts?: Array<string>;
     /**
@@ -1666,7 +1666,11 @@ export type Skill = {
     description: string;
     skill_md?: string;
     /**
-     * Files in the skill archive, including SKILL.md, with paths relative to the skill's top-level directory. Returned when fetching a single skill; omitted from list responses.
+     * Returned only by `getSkill` when the owner must replace the archive. `skill_md` remains available, but `files` is omitted.
+     */
+    archive_error?: string;
+    /**
+     * Archive files, including `SKILL.md`, with paths relative to the top-level directory. Returned by `getSkill` for valid archives and by `updateSkill`.
      */
     files?: Array<SkillFile>;
     created_at: Timestamp;
@@ -1826,6 +1830,9 @@ export type McpoAuthStartMetadata = {
 
 export type McpoAuthStartResponse = {
     flow_id: McpoAuthFlowId;
+    /**
+     * Anyone who approves this link grants the specified secret owner access to their provider account. No Omnara sign-in is required to approve.
+     */
     authorization_url: string;
     expires_at: Timestamp;
 };
@@ -2789,7 +2796,7 @@ export type CronExpression = string;
 export type CronTimezone = string;
 
 /**
- * Go text/template rendered on each firing to produce the message sent to the target. The template receives a `trigger` value with `name`, `fired_at`, `last_fired_at`, and `local_date` fields. Timestamps remain UTC; local_date is the scheduled occurrence's ISO date in the schedule timezone. Required for agent and profile targets; omitted for integration targets, which use their own settings. Rendering is capped at 64 KiB of output and one second of wall-clock time, and `printf` width and precision specifiers are capped at 1024; a firing whose template fails to render is recorded in `failure_report` without sending a message.
+ * Message sent to the target on each firing. The placeholders `{{.trigger.name}}`, `{{.trigger.fired_at}}`, `{{.trigger.last_fired_at}}`, and `{{.trigger.local_date}}` are filled in; other expressions are rejected. Timestamps remain UTC; local_date is the scheduled occurrence's ISO date in the schedule timezone. Required for agent and profile targets; omitted for integration targets, which use their own settings. Rendering is capped at 64 KiB of output; a firing whose template fails to render is recorded in `failure_report` without sending a message.
  */
 export type CronMessageTemplate = string;
 
@@ -3640,7 +3647,7 @@ export type ModelOutputEvent = {
     content_blocks: Array<ModelOutputContentBlock>;
     usage?: ModelUsage;
     /**
-     * Facts the provider reported about this call, keyed by provider (for example `openrouter.provider` names the upstream that served an OpenRouter request). Present only when the provider reported something.
+     * Facts the provider reported about this call. Facts shared across providers, such as `service_tier`, are top-level fields. Provider-specific facts are nested under the provider's name (for example `openrouter.provider` names the upstream that served an OpenRouter request). Present only when the provider reported something.
      */
     provider_metadata?: {
         [key: string]: unknown;
@@ -4236,7 +4243,7 @@ export type OAuthRefreshSecretMaterial = {
      */
     refresh_token: string;
     /**
-     * OAuth token endpoint used to refresh the access token. Must be HTTPS, except for loopback hosts in local development.
+     * Absolute HTTPS URL for token refresh, without user information or a fragment. HTTP is supported only for loopback hosts in local development.
      */
     token_endpoint: string;
     /**
@@ -4275,7 +4282,7 @@ export type OAuthTokenSetSecretMaterial = {
      */
     id_token?: string;
     /**
-     * URL of the MCP server the tokens were issued for.
+     * URL of the MCP server the tokens were issued for. When set, the access token is only sent to this exact URL.
      */
     mcp_url?: string;
     /**
@@ -4655,7 +4662,7 @@ export type Artifact = {
  * Pool definition. name, provider, provider_auth_secret_id, default_machine_provider_options, and max_total_machines are always required; which default machine size and CPU and memory limits are required depends on the provider; Blaxel pools reject CPU fields.
  */
 export type CreateMachinePoolRequest = CreateMachinePoolRequestBase & ({
-    provider: 'agent37' | 'arker' | 'docker' | 'freestyle' | 'modal' | 'tenki' | 'unikraft';
+    provider: 'agent37' | 'arker' | 'docker' | 'freestyle' | 'kubernetes' | 'modal' | 'tenki' | 'unikraft';
     default_machine_cpu: number;
     default_machine_memory_mb: number;
     max_total_cpu: number;
@@ -11182,7 +11189,7 @@ export type GetSkillError = GetSkillErrors[keyof GetSkillErrors];
 
 export type GetSkillResponses = {
     /**
-     * Visible skill metadata, instructions, and archive file listing.
+     * Current skill revision.
      */
     200: Skill;
 };
@@ -21817,6 +21824,10 @@ export type GetDaemonSkillArchiveErrors = {
      * The requested resource was not found or is not visible.
      */
     404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
     /**
      * The requested resource is no longer available.
      */

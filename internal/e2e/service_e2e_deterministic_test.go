@@ -3,12 +3,14 @@
 package e2e
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -381,6 +383,7 @@ func TestServiceE2EDeterministicConfigChangeWaitsForOpenToolInteraction(t *testi
 	}))
 	defer anthropic.Close()
 
+	env.modelProviderAPIKeys = map[string]string{"anthropic-prod": serviceE2ETestAPIKey}
 	env.startAPI(t, ctx)
 	project := env.bootstrapProjectViaAPIWithTools(t, ctx, "deterministic-config-change-open-tool", "openai-prod",
 		"service-e2e-local", "ask_question")
@@ -812,7 +815,7 @@ func (e *serviceE2EEnvironment) createProjectViaAPI(
 	orgID := testutil.RequireType[string](t, org["id"])
 	projectID := testutil.RequireType[string](t, project["id"])
 	projectPath := "/api/v1/orgs/" + orgID + "/projects/" + projectID
-	e.bootstrapServiceE2EModelProviders(t, ctx, orgID, projectPath, adminToken, modelOptions)
+	e.bootstrapServiceE2EModelProviders(t, ctx, orgID, projectPath, sourceYAML, adminToken, modelOptions)
 	config := e.requestJSON(t, ctx, http.MethodPost, projectPath+"/agent-configs",
 		map[string]any{"source_format": "yaml", "source": sourceYAML}, "", adminToken, http.StatusCreated)
 	profile := e.requestJSON(t, ctx, http.MethodPost, projectPath+"/agent-profiles",
@@ -830,138 +833,99 @@ func (e *serviceE2EEnvironment) createProjectViaAPI(
 	}
 }
 
+const serviceE2ETestAPIKey = "service-e2e-test-key"
+
+type serviceE2EModelProvider struct {
+	name   string
+	config map[string]any
+	models []string
+}
+
+func serviceE2EModelProviders() []serviceE2EModelProvider {
+	return []serviceE2EModelProvider{
+		{
+			name:   "openai-prod",
+			config: map[string]any{"preset": "openai"},
+			models: []string{"service-e2e-local", "service-e2e-alt", modeltest.LiveOpenAIProviderModelSlug},
+		},
+		{
+			name: "openai-chat-prod",
+			config: map[string]any{
+				"api_format": "openai-chat-completions",
+				"base_url":   "https://api.openai.com/v1",
+			},
+			models: []string{modeltest.LiveOpenAIProviderModelSlug},
+		},
+		{
+			name:   "openrouter-prod",
+			config: map[string]any{"preset": "openrouter"},
+			models: []string{
+				"service-e2e-openrouter",
+				modeltest.LiveOpenRouterProviderModelSlug,
+				modeltest.LiveOpenRouterAudioProviderModelSlug,
+			},
+		},
+		{
+			name:   "anthropic-prod",
+			config: map[string]any{"preset": "anthropic"},
+			models: []string{"service-e2e-claude", modeltest.LiveAnthropicProviderModelSlug},
+		},
+		{
+			name:   "gemini-prod",
+			config: map[string]any{"preset": "gemini"},
+			models: []string{modeltest.LiveGeminiProviderModelSlug, strings.TrimSpace(os.Getenv("GEMINI_LIVE_MODEL"))},
+		},
+	}
+}
+
+// bootstrapServiceE2EModelProviders creates only the providers that sourceYAML
+// or modelProviderAPIKeys names.
 func (e *serviceE2EEnvironment) bootstrapServiceE2EModelProviders(
 	t *testing.T,
 	ctx context.Context,
-	orgID, projectPath, adminToken string,
+	orgID, projectPath, sourceYAML, adminToken string,
 	modelOptions serviceE2EConfiguredModelOptionsByIdentity,
 ) {
 	t.Helper()
-	openAIKey := os.Getenv("OPENAI_API_KEY")
-	if openAIKey == "" {
-		openAIKey = "service-e2e-test-key"
-	}
-	anthropicKey := os.Getenv("ANTHROPIC_API_KEY")
-	if anthropicKey == "" {
-		anthropicKey = "service-e2e-test-key"
-	}
-	openRouterKey := os.Getenv("OPENROUTER_API_KEY")
-	if openRouterKey == "" {
-		openRouterKey = "service-e2e-test-key"
-	}
-	openAISecret := e.requestJSON(
-		t,
-		ctx,
-		http.MethodPost,
-		"/api/v1/orgs/"+orgID+"/secrets",
-		map[string]any{
-			"owner": map[string]any{"kind": "org"}, "name": "service-e2e-openai-key",
-			"material": map[string]any{"kind": "generic", "value": openAIKey},
-		},
-		"",
-		adminToken,
-		http.StatusCreated,
-	)
-	openAIConfig := e.requestJSON(
-		t,
-		ctx,
-		http.MethodPost,
-		"/api/v1/orgs/"+orgID+"/model-provider-configs",
-		map[string]any{
-			"name":                 "openai-prod",
-			"preset":               "openai",
-			"credential_secret_id": testutil.RequireType[string](t, openAISecret["id"]),
-		},
-		"",
-		adminToken,
-		http.StatusCreated,
-	)
-	e.createServiceE2EConfiguredModels(t, ctx, projectPath, adminToken, "openai-prod",
-		serviceE2EProviderConfigID(t, openAIConfig), modelOptions, "service-e2e-local", "service-e2e-alt",
-		modeltest.LiveOpenAIProviderModelSlug)
-	openAIChatConfig := e.requestJSON(
-		t,
-		ctx,
-		http.MethodPost,
-		"/api/v1/orgs/"+orgID+"/model-provider-configs",
-		map[string]any{
-			"name":                 "openai-chat-prod",
-			"api_format":           "openai-chat-completions",
-			"base_url":             "https://api.openai.com/v1",
-			"credential_secret_id": testutil.RequireType[string](t, openAISecret["id"]),
-		},
-		"",
-		adminToken,
-		http.StatusCreated,
-	)
-	e.createServiceE2EConfiguredModels(t, ctx, projectPath, adminToken, "openai-chat-prod",
-		serviceE2EProviderConfigID(t, openAIChatConfig), modelOptions, modeltest.LiveOpenAIProviderModelSlug)
-	openRouterSecret := e.requestJSON(
-		t,
-		ctx,
-		http.MethodPost,
-		"/api/v1/orgs/"+orgID+"/secrets",
-		map[string]any{
-			"owner": map[string]any{"kind": "org"},
-			"name":  "service-e2e-openrouter-key",
-			"material": map[string]any{
-				"kind": "generic", "value": openRouterKey,
+	for _, provider := range serviceE2EModelProviders() {
+		apiKey, requested := e.modelProviderAPIKeys[provider.name]
+		if !requested && !strings.Contains(sourceYAML, "provider_config: "+provider.name+"\n") {
+			continue
+		}
+		secret := e.requestJSON(
+			t,
+			ctx,
+			http.MethodPost,
+			"/api/v1/orgs/"+orgID+"/secrets",
+			map[string]any{
+				"owner": map[string]any{"kind": "org"},
+				"name":  "service-e2e-" + provider.name + "-key",
+				"material": map[string]any{
+					"kind": "generic", "value": cmp.Or(apiKey, serviceE2ETestAPIKey),
+				},
 			},
-		},
-		"",
-		adminToken,
-		http.StatusCreated,
-	)
-	openRouterConfig := e.requestJSON(
-		t,
-		ctx,
-		http.MethodPost,
-		"/api/v1/orgs/"+orgID+"/model-provider-configs",
-		map[string]any{
-			"name":                 "openrouter-prod",
-			"preset":               "openrouter",
-			"credential_secret_id": testutil.RequireType[string](t, openRouterSecret["id"]),
-		},
-		"",
-		adminToken,
-		http.StatusCreated,
-	)
-	e.createServiceE2EConfiguredModels(t, ctx, projectPath, adminToken, "openrouter-prod",
-		serviceE2EProviderConfigID(t, openRouterConfig), modelOptions, "service-e2e-openrouter",
-		modeltest.LiveOpenRouterProviderModelSlug, modeltest.LiveOpenRouterAudioProviderModelSlug)
-	anthropicSecret := e.requestJSON(
-		t,
-		ctx,
-		http.MethodPost,
-		"/api/v1/orgs/"+orgID+"/secrets",
-		map[string]any{
-			"owner": map[string]any{"kind": "org"},
-			"name":  "service-e2e-anthropic-key",
-			"material": map[string]any{
-				"kind": "generic", "value": anthropicKey,
-			},
-		},
-		"",
-		adminToken,
-		http.StatusCreated,
-	)
-	anthropicConfig := e.requestJSON(
-		t,
-		ctx,
-		http.MethodPost,
-		"/api/v1/orgs/"+orgID+"/model-provider-configs",
-		map[string]any{
-			"name":                 "anthropic-prod",
-			"preset":               "anthropic",
-			"credential_secret_id": testutil.RequireType[string](t, anthropicSecret["id"]),
-		},
-		"",
-		adminToken,
-		http.StatusCreated,
-	)
-	e.createServiceE2EConfiguredModels(t, ctx, projectPath, adminToken, "anthropic-prod",
-		serviceE2EProviderConfigID(t, anthropicConfig), modelOptions, "service-e2e-claude",
-		modeltest.LiveAnthropicProviderModelSlug)
+			"",
+			adminToken,
+			http.StatusCreated,
+		)
+		body := map[string]any{
+			"name":                 provider.name,
+			"credential_secret_id": testutil.RequireType[string](t, secret["id"]),
+		}
+		maps.Copy(body, provider.config)
+		config := e.requestJSON(
+			t,
+			ctx,
+			http.MethodPost,
+			"/api/v1/orgs/"+orgID+"/model-provider-configs",
+			body,
+			"",
+			adminToken,
+			http.StatusCreated,
+		)
+		e.createServiceE2EConfiguredModels(t, ctx, projectPath, adminToken, provider.name,
+			serviceE2EProviderConfigID(t, config), modelOptions, provider.models...)
+	}
 }
 
 func serviceE2EProviderConfigID(t *testing.T, response map[string]any) string {

@@ -4,12 +4,12 @@ description: Full Linux computers for your AI agents, running in under a second
 icon: "/logo/providers/tenki.png"
 ---
 
-[Tenki Sandbox](https://tenki.cloud/products/sandbox) gives your AI agents full Linux computers: hardware-isolated Ubuntu 24.04 VMs, each with its own kernel. Connect your Tenki workspace with a custom pool.
+[Tenki Sandbox](https://luxor.ai/products/sandbox) gives your AI agents full Linux computers: hardware-isolated Ubuntu 24.04 VMs, each with its own kernel. Connect your Tenki workspace with a custom pool.
 
 ## Why Tenki
 
 - **A real Linux computer.** Each machine runs systemd, and agents get passwordless `sudo`, so they can install Docker or any other package they need.
-- **Start with your tools installed.** Tenki's base image comes with Claude Code, Codex, and opencode, plus Python, Node.js, Bun, `git`, `gh`, and build tools. Or define your environment once in a [Tenki template](https://tenki.cloud/docs/sandbox/templates) and launch from it every time.
+- **Start with your tools installed.** Tenki's base image comes with Claude Code, Codex, and opencode, plus Python, Node.js, Bun, `git`, `gh`, and build tools. Or define your environment once in a [Tenki template](https://luxor.ai/docs/sandbox/templates) and launch from it every time.
 - **Your custom image, running in under a second.** Each machine's disk mounts straight from Tenki's storage cluster, so nothing is copied before boot.
 - **Owned end to end.** Tenki runs its own compute, storage, switches, power, and uplink, so it controls the whole path from request to running machine.
 - **Long-running agents.** Tenki keeps each machine running, with no time limit, until Omnara deletes it.
@@ -18,14 +18,14 @@ icon: "/logo/providers/tenki.png"
 
 <Steps>
   <Step title="Create an API key">
-    In the [Tenki dashboard](https://app.tenki.cloud), open **Tenki Sandbox**, go to **API Keys**, and click **Create API Key**. The key selects the workspace.
+    In the [Tenki dashboard](https://app.luxor.ai), open **Tenki Sandbox**, go to **API Keys**, and click **Create API Key**. The key selects the workspace.
 
     Store the key as an org-owned [secret](/organization/secrets) in Omnara.
   </Step>
   <Step title="Choose an image">
     Leave the image empty to use Tenki's Ubuntu base image with a 20 GB disk.
 
-    For your own tools, build a [Tenki template](https://tenki.cloud/docs/sandbox/templates) with the Tenki CLI and use the image reference it prints, such as `acme/agent-box:v1`. Leave `runtime` out of the template, since Omnara supplies its own start command. Custom images keep the template's disk size unless the pool sets `disk_size_gb`.
+    For your own tools, build a [Tenki template](https://luxor.ai/docs/sandbox/templates) with the Tenki CLI and use the image reference it prints, such as `acme/agent-box:v1`. Leave `runtime` out of the template, since Omnara supplies its own start command. Custom images keep the template's disk size unless the pool sets `disk_size_gb`.
   </Step>
   <Step title="Create the pool">
     On the **Machines** page, click **New pool** and choose **Tenki**. Enter the credential, image (or leave it empty), CPU and memory, and capacity limits.

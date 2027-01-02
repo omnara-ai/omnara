@@ -335,6 +335,7 @@ func (e AgentExecutor) executeModelStep(
 			}
 		}
 	}
+	prepared.MediaOmissions.Log(callCtx)
 	if !resent {
 		heldErrors.release(ctx)
 	}
@@ -372,7 +373,9 @@ func (e AgentExecutor) executeModelStep(
 			response,
 		)
 	}
-	envelope.InputFingerprint = prepared.InputFingerprint
+	if !response.InputTokensCumulative {
+		envelope.InputFingerprint = prepared.InputFingerprint
+	}
 	envelope.ProviderBaseURL = resolved.BaseURL
 	step := modelStep{
 		Context:             claim.Context,

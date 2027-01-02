@@ -295,7 +295,7 @@ func TestHistoryBytePaginationPreservesLargeEvents(t *testing.T) {
 		})
 	require.NoError(t, err)
 	_, calls, err := store.Execution().RecordToolCallSourceAndCompleteContext(ctx,
-		executionstore.RecordToolCallSourceAndCompleteContextInput{
+		executionstore.RecordModelOutputAndCompleteContextInput{
 			ProjectID: project.ProjectUUID, AgentID: agentID, RuntimeLockID: runtime.ID,
 			ModelCallContextID: call.Context.ID, ProviderResponse: response,
 			ToolCallBindings: []executionstore.ToolCallBindingInput{{

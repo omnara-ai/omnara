@@ -73,7 +73,7 @@ func TestPredictableParentEffectsUseOneAttempt(t *testing.T) {
 					_, err = store.RecordModelOutputAndCompleteContext(t.Context(), output)
 				case "tool_source":
 					_, _, err = store.RecordToolCallSourceAndCompleteContext(t.Context(),
-						executionstore.RecordToolCallSourceAndCompleteContextInput{
+						executionstore.RecordModelOutputAndCompleteContextInput{
 							ProjectID: f.project, AgentID: cr.AgentID, RuntimeLockID: lease,
 							ModelCallContextID: prepared.Context.ID, ProviderResponse: output.ProviderResponse,
 						})

@@ -13,6 +13,7 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/jsoncanonical"
+	"github.com/omnara-ai/omnara/internal/model/geminioptions"
 	"github.com/omnara-ai/omnara/internal/modelprice"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/secrets"
@@ -25,10 +26,6 @@ import (
 )
 
 var sigV4ScopeComponentPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
-var bedrockRuntimeEndpointPattern = regexp.MustCompile(
-	`^(?:vpce-[a-z0-9-]+\.)?bedrock-runtime(-fips)?\.([^.]+)\.(?:vpce\.)?amazonaws\.com\.?$`,
-)
-var bedrockMantleEndpointPattern = regexp.MustCompile(`^bedrock-mantle\.([^.]+)\.api\.aws\.?$`)
 var bedrockGatewayPrefix = regexp.MustCompile(`^/gateway/[a-zA-Z0-9_-]+/`)
 
 func sameModelProviderConfigIntent(record ModelProviderConfigRecord, input CreateModelProviderConfigInput) bool {
@@ -189,7 +186,8 @@ func validateModelProviderAPIFormat(apiFormat modelprotocol.APIFormat) error {
 	switch apiFormat {
 	case modelprotocol.APIFormatOpenAIResponses,
 		modelprotocol.APIFormatOpenAIChatCompletions,
-		modelprotocol.APIFormatAnthropicMessages:
+		modelprotocol.APIFormatAnthropicMessages,
+		modelprotocol.APIFormatGeminiInteractions:
 		return nil
 	default:
 		return fmt.Errorf("unsupported api_format %q", apiFormat)
@@ -204,6 +202,8 @@ func DefaultModelProviderEndpointPath(apiFormat modelprotocol.APIFormat) string 
 		return "/chat/completions"
 	case modelprotocol.APIFormatAnthropicMessages:
 		return "/messages"
+	case modelprotocol.APIFormatGeminiInteractions:
+		return "/interactions"
 	default:
 		return ""
 	}
@@ -213,7 +213,7 @@ func DefaultModelProviderAuthKind(apiFormat modelprotocol.APIFormat) string {
 	switch apiFormat {
 	case modelprotocol.APIFormatOpenAIResponses, modelprotocol.APIFormatOpenAIChatCompletions:
 		return ModelProviderAuthKindBearerToken
-	case modelprotocol.APIFormatAnthropicMessages:
+	case modelprotocol.APIFormatAnthropicMessages, modelprotocol.APIFormatGeminiInteractions:
 		return ModelProviderAuthKindAPIKeyHeader
 	default:
 		return ""
@@ -227,8 +227,12 @@ func DefaultModelProviderAuthOptions(apiFormat modelprotocol.APIFormat, authKind
 	case ModelProviderAuthKindAPIKeyHeader:
 		// Only API formats with a standard API-key header get a default.
 		// Other API-key-header configs must provide auth_options.header_name.
-		if apiFormat == modelprotocol.APIFormatAnthropicMessages {
+		switch apiFormat {
+		case modelprotocol.APIFormatAnthropicMessages:
 			return json.RawMessage(`{"header_name":"x-api-key"}`)
+		case modelprotocol.APIFormatGeminiInteractions:
+			return json.RawMessage(`{"header_name":"x-goog-api-key"}`)
+		case modelprotocol.APIFormatOpenAIResponses, modelprotocol.APIFormatOpenAIChatCompletions:
 		}
 		return json.RawMessage(`{}`)
 	default:
@@ -370,11 +374,9 @@ func ModelProviderSigV4ServiceRegion(authOptions json.RawMessage) (string, strin
 }
 
 type BedrockEndpoint struct {
-	Service       string
+	modelprotocol.BedrockHost
 	GatewayPrefix string
-	region        string
 	path          string
-	fips          bool
 }
 
 func parseBedrockEndpoint(baseURL, endpointPath string) BedrockEndpoint {
@@ -382,19 +384,15 @@ func parseBedrockEndpoint(baseURL, endpointPath string) BedrockEndpoint {
 	if err != nil {
 		return BedrockEndpoint{}
 	}
-	host := strings.ToLower(parsed.Hostname())
-	path := strings.TrimRight(parsed.EscapedPath(), "/") + strings.TrimSpace(endpointPath)
-	if match := bedrockRuntimeEndpointPattern.FindStringSubmatch(host); match != nil {
-		endpoint := BedrockEndpoint{Service: "bedrock", region: match[2], path: path, fips: match[1] != ""}
-		if !endpoint.fips {
-			endpoint.GatewayPrefix = strings.TrimSuffix(bedrockGatewayPrefix.FindString(path), "/")
-		}
-		return endpoint
+	endpoint := BedrockEndpoint{BedrockHost: modelprotocol.ParseBedrockHost(parsed.Hostname())}
+	if endpoint.Service == "" {
+		return BedrockEndpoint{}
 	}
-	if match := bedrockMantleEndpointPattern.FindStringSubmatch(host); match != nil {
-		return BedrockEndpoint{Service: "bedrock-mantle", region: match[1], path: path}
+	endpoint.path = strings.TrimRight(parsed.EscapedPath(), "/") + strings.TrimSpace(endpointPath)
+	if endpoint.Service == "bedrock" && !endpoint.FIPS {
+		endpoint.GatewayPrefix = strings.TrimSuffix(bedrockGatewayPrefix.FindString(endpoint.path), "/")
 	}
-	return BedrockEndpoint{}
+	return endpoint
 }
 
 func (record ModelProviderConfigRecord) BedrockEndpoint() BedrockEndpoint {
@@ -416,14 +414,14 @@ func validateBedrockEndpoint(
 	authOptions json.RawMessage,
 ) error {
 	endpoint := parseBedrockEndpoint(baseURL, endpointPath)
-	service, region := endpoint.Service, endpoint.region
+	service, region := endpoint.Service, endpoint.Region
 	if service == "" {
 		return nil
 	}
 	if strings.ContainsAny(baseURL, "?#") {
 		return fmt.Errorf("base_url cannot include query or fragment: %w", storeerr.ErrInvalidModelProviderConfig)
 	}
-	if endpoint.fips && strings.HasPrefix(endpoint.path, "/gateway/") {
+	if endpoint.FIPS && strings.HasPrefix(endpoint.path, "/gateway/") {
 		return fmt.Errorf("cannot use Bedrock Gateway with a FIPS endpoint: %w", storeerr.ErrInvalidModelProviderConfig)
 	}
 	if authKind == ModelProviderAuthKindSigV4 {
@@ -736,21 +734,17 @@ func reachesSharedOpenRouterPool(modelID string) bool {
 
 func validateModelProviderAPIVariant(
 	apiFormat modelprotocol.APIFormat,
-	value modelprotocol.APIVariant,
+	apiVariant modelprotocol.APIVariant,
 ) error {
-	switch value {
-	case modelprotocol.APIVariantDefault:
-		return nil
-	case modelprotocol.APIVariantOpenRouter:
-		if apiFormat == modelprotocol.APIFormatOpenAIChatCompletions {
-			return nil
-		}
-		return fmt.Errorf("api_variant %q requires api_format %q", value, modelprotocol.APIFormatOpenAIChatCompletions)
-	case modelprotocol.APIVariantBedrock:
-		return nil
-	default:
-		return fmt.Errorf("unsupported api_variant %q", value)
+	if !modelprotocol.SupportsVariant(apiFormat, apiVariant) {
+		return fmt.Errorf(
+			"api_variant %q is not supported for api_format %q: %w",
+			apiVariant,
+			apiFormat,
+			storeerr.ErrInvalidModelProviderConfig,
+		)
 	}
+	return nil
 }
 
 func validateModelProviderAuthAPIVariant(authKind string, apiVariant modelprotocol.APIVariant) error {
@@ -819,10 +813,18 @@ func validateModelProviderTimeoutMS(name string, value int) error {
 
 const apiVariantOptionsPath = "api_variant_options"
 
-func ValidateAPIVariantOptions(value json.RawMessage) (json.RawMessage, error) {
+func ValidateAPIVariantOptions(
+	apiFormat modelprotocol.APIFormat,
+	value json.RawMessage,
+) (json.RawMessage, error) {
 	value = storeutil.NormalizeJSON(value)
 	if err := validateJSONObject(apiVariantOptionsPath, value); err != nil {
 		return nil, err
+	}
+	if apiFormat == modelprotocol.APIFormatGeminiInteractions {
+		if err := geminioptions.ValidateAPIVariantOptions(value); err != nil {
+			return nil, fmt.Errorf("%w: %w", err, storeerr.ErrInvalidModelProviderConfig)
+		}
 	}
 	return value, nil
 }
@@ -956,8 +958,12 @@ func acceptedReasoningEfforts(apiFormat modelprotocol.APIFormat, supported []str
 	if len(supported) > 0 {
 		return append([]string(nil), supported...)
 	}
-	if apiFormat == modelprotocol.APIFormatAnthropicMessages {
+	switch apiFormat {
+	case modelprotocol.APIFormatAnthropicMessages:
 		return append([]string(nil), AnthropicMessagesReasoningEfforts...)
+	case modelprotocol.APIFormatOpenAIResponses,
+		modelprotocol.APIFormatOpenAIChatCompletions,
+		modelprotocol.APIFormatGeminiInteractions:
 	}
 	return nil
 }
@@ -1202,8 +1208,27 @@ func validateProjectModelGrantForConfiguredModel(
 		InputModalities:           append([]string(nil), input.InputModalities...),
 		OutputModalities:          append([]string(nil), input.OutputModalities...),
 	}
-	if _, err := EffectiveConfiguredModelForProjectGrant(apiFormat, configuredModel, grant); err != nil {
+	return validateProjectModelGrantWrite(apiFormat, configuredModel, grant)
+}
+
+// validateProjectModelGrantWrite adds the rule that a grant restricting
+// reasoning efforts needs a default. Resolution skips it so that grants saved
+// before the rule, or whose configured model later drops its default, keep working.
+func validateProjectModelGrantWrite(
+	apiFormat modelprotocol.APIFormat,
+	configuredModel ConfiguredModelRecord,
+	grant ProjectModelGrantRecord,
+) error {
+	effective, err := EffectiveConfiguredModelForProjectGrant(apiFormat, configuredModel, grant)
+	if err != nil {
 		return err
+	}
+	if len(grant.SupportedReasoningEfforts) > 0 && strings.TrimSpace(effective.DefaultReasoningEffort) == "" {
+		return fmt.Errorf(
+			"project model grant supported_reasoning_efforts requires default_reasoning_effort "+
+				"on the grant or the configured model: %w",
+			storeerr.ErrInvalidModelProviderConfig,
+		)
 	}
 	return nil
 }

@@ -140,8 +140,13 @@ func (c *Client) Subscribe(
 		return nil, fmt.Errorf("redis client is closed")
 	}
 	pubsub := c.client.Subscribe(ctx, channel)
-	if _, err := pubsub.Receive(ctx); err != nil {
+	stop := context.AfterFunc(ctx, func() { _ = pubsub.Close() })
+	_, err := pubsub.ReceiveTimeout(ctx, connectTimeout)
+	if !stop() || err != nil {
 		_ = pubsub.Close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, err
 	}
 	subCtx, cancel := context.WithCancel(context.Background())

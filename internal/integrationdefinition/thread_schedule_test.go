@@ -60,7 +60,7 @@ func TestThreadSchedulesPublishAndValidateTheirInputs(t *testing.T) {
 			}
 			fields["agent_profile_id"] = profile
 			for _, invalid := range []string{
-				"", strings.Repeat("🚀", 2001), `{{printf "%1024s" "a"}}{{printf "%1024s" "b"}}`, "Daily\x00",
+				"", strings.Repeat("🚀", 2001), "{{if .trigger.name}}Daily{{end}}", "Daily\x00",
 			} {
 				fields["opening_message_template"] = invalid
 				_, err := ValidateScheduleSettings(integration, encode())
@@ -78,10 +78,13 @@ func TestOpeningMessageBounds(t *testing.T) {
 	require.NoError(t, err)
 	_, err = renderThreadOpening(strings.Repeat("🚀", 2001), data)
 	require.Error(t, err)
-	_, err = renderThreadOpening(`{{printf "%1024s" "a"}}{{printf "%1024s" "b"}}`, data)
+	longName := cronschedule.MessageData(strings.Repeat("🚀", 2001), time.Now(), nil)
+	_, err = renderThreadOpening("{{.trigger.name}}", longName)
 	require.Error(t, err)
 	_, err = renderThreadOpening("   ", data)
 	require.Error(t, err)
-	_, err = renderThreadOpening(`{{if false}}heading{{end}}`, data)
+	_, err = renderThreadOpening("{{.trigger.last_fired_at}}", data)
 	require.Error(t, err)
+	_, err = renderThreadOpening("{{.trigger.missing}}", data)
+	require.ErrorContains(t, err, "opening message: ")
 }

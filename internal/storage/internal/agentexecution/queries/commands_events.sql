@@ -1,4 +1,4 @@
--- name: AppendExecutionEvent :one
+-- name: AppendExecutionEvent :batchone
 WITH payload AS MATERIALIZED (
  SELECT agent_payload_created_at(sqlc.arg(project_id),sqlc.arg(agent_id),CASE WHEN sqlc.narg(result_id)::uuid IS NOT NULL THEN 'tool_call_result' ELSE sqlc.arg(kind) END,
  coalesce(sqlc.narg(input_id)::uuid,sqlc.narg(output_id)::uuid,sqlc.narg(checkpoint_id)::uuid,sqlc.narg(result_id)::uuid),true) AS created_at
@@ -13,17 +13,24 @@ SELECT sqlc.arg(id),sqlc.arg(agent_id),sqlc.narg(turn_id),sequence,sqlc.arg(kind
  sqlc.narg(idempotency_key) FROM allocated CROSS JOIN payload
 RETURNING id,sequence,created_at;
 
--- name: OpenExecutionTurn :exec
-INSERT INTO agent_turns(id,agent_id,turn_sequence,latest_event_id,latest_semantic_event_id)
-SELECT sqlc.arg(id),sqlc.arg(agent_id),coalesce((SELECT max(turn_sequence)+1 FROM agent_turns
- WHERE agent_id=sqlc.arg(agent_id)),1),sqlc.arg(event_id),sqlc.arg(event_id);
+-- name: OpenExecutionTurn :batchone
+WITH opened AS (
+ INSERT INTO agent_turns(id,agent_id,turn_sequence,latest_event_id,latest_semantic_event_id)
+ SELECT sqlc.arg(id),sqlc.arg(agent_id),coalesce((SELECT max(turn_sequence)+1 FROM agent_turns
+  WHERE agent_id=sqlc.arg(agent_id)),1),sqlc.arg(event_id),sqlc.arg(event_id)
+ RETURNING turn_sequence
+)
+SELECT o.turn_sequence,a.current_config_id,a.interaction_target_id,
+ coalesce(a.interaction_handler_key,'')::text AS handler_key,a.interaction_auto_select
+FROM opened o JOIN agents a ON a.id=sqlc.arg(agent_id);
 
--- name: AdvanceExecutionTurn :execrows
+-- name: AdvanceExecutionTurn :batchone
 UPDATE agent_turns SET latest_event_id=sqlc.arg(event_id),
  latest_semantic_event_id=CASE WHEN sqlc.arg(semantic)::boolean THEN sqlc.arg(event_id) ELSE latest_semantic_event_id END
-WHERE agent_id=sqlc.arg(agent_id) AND id=sqlc.arg(turn_id);
+WHERE agent_id=sqlc.arg(agent_id) AND id=sqlc.arg(turn_id)
+RETURNING id;
 
--- name: InsertExecutionContent :exec
+-- name: InsertExecutionContent :batchexec
 WITH payload AS MATERIALIZED (
  SELECT agent_payload_created_at(sqlc.arg(project_id),sqlc.arg(agent_id),sqlc.arg(owner_kind),
  coalesce(sqlc.narg(input_id)::uuid,sqlc.narg(output_id)::uuid,sqlc.narg(result_id)::uuid),false) AS created_at

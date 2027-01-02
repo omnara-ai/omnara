@@ -21,7 +21,8 @@ WITH saturated_orgs AS MATERIALIZED (
     GROUP BY org_id
     HAVING count(*) >= $1::bigint
 ), candidate AS (
-    SELECT delivery.id
+    SELECT delivery.id,
+           greatest(delivery.next_attempt_at, delivery.claim_expires_at) AS due_at
     FROM event_webhook_deliveries delivery
     WHERE delivery.next_attempt_at <= statement_timestamp()
       AND delivery.created_at > statement_timestamp()
@@ -40,7 +41,8 @@ FROM candidate
 WHERE delivery.id = candidate.id
 RETURNING delivery.id, delivery.webhook_id, delivery.agent_id, delivery.org_id, delivery.event_sequence, delivery.tool_call_id,
     delivery.tool_state, delivery.interaction_update, delivery.attempt_count, delivery.claim_token, delivery.created_at,
-    delivery.next_attempt_at
+    delivery.next_attempt_at,
+    greatest(extract(epoch FROM statement_timestamp() - candidate.due_at), 0)::double precision AS queue_wait_seconds
 `
 
 type ClaimEventWebhookDeliveryParams struct {
@@ -61,6 +63,7 @@ type ClaimEventWebhookDeliveryRow struct {
 	ClaimToken        *uuid.UUID
 	CreatedAt         time.Time
 	NextAttemptAt     time.Time
+	QueueWaitSeconds  float64
 }
 
 func (q *Queries) ClaimEventWebhookDelivery(ctx context.Context, arg ClaimEventWebhookDeliveryParams) (ClaimEventWebhookDeliveryRow, error) {
@@ -79,6 +82,7 @@ func (q *Queries) ClaimEventWebhookDelivery(ctx context.Context, arg ClaimEventW
 		&i.ClaimToken,
 		&i.CreatedAt,
 		&i.NextAttemptAt,
+		&i.QueueWaitSeconds,
 	)
 	return i, err
 }
@@ -172,47 +176,6 @@ func (q *Queries) DeleteExpiredEventWebhookDeliveries(ctx context.Context, arg D
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const enqueueMatchingEventWebhooks = `-- name: EnqueueMatchingEventWebhooks :exec
-WITH deliveries AS MATERIALIZED (
-    SELECT position, (item->>'agent_id')::uuid AS agent_id, item->>'event_type' AS event_type,
-           (item->>'event_sequence')::bigint AS event_sequence, (item->>'tool_call_id')::uuid AS tool_call_id,
-           item->>'tool_state' AS tool_state, item->'interaction_update' AS interaction_update
-    FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS delivery(item, position)
-), matched AS (
-    SELECT DISTINCT ON (agent.id, webhook.url, webhook.signing_secret_id, event_type)
-        agent.id AS agent_id, webhook.id, webhook.org_id, event_type
-    FROM agents agent
-    JOIN projects project ON project.id = agent.project_id
-    JOIN orgs org ON org.id = project.org_id
-    JOIN event_webhooks webhook ON webhook.org_id = agent.org_id AND webhook.project_id = agent.project_id AND (
-        (webhook.agent_profile_id IS NULL AND webhook.agent_id IS NULL) OR
-        webhook.agent_profile_id = agent.agent_profile_id OR
-        (webhook.agent_profile_id IS NULL AND webhook.agent_id = agent.id)
-    )
-    CROSS JOIN LATERAL unnest(webhook.event_types) AS types(event_type)
-    WHERE agent.id IN (SELECT agent_id FROM deliveries)
-      AND webhook.deleted_at IS NULL
-      AND project.deleted_at IS NULL
-      AND org.deleted_at IS NULL
-    ORDER BY agent.id, webhook.url, webhook.signing_secret_id, event_type, webhook.id
-)
-INSERT INTO event_webhook_deliveries
-    (org_id, webhook_id, agent_id, event_sequence, tool_call_id, tool_state, interaction_update)
-SELECT m.org_id, m.id, d.agent_id, d.event_sequence, d.tool_call_id, d.tool_state, d.interaction_update
-FROM deliveries d
-JOIN matched m ON m.agent_id = d.agent_id AND m.event_type = d.event_type
-ORDER BY d.position, m.id
-`
-
-type EnqueueMatchingEventWebhooksParams struct {
-	Deliveries json.RawMessage
-}
-
-func (q *Queries) EnqueueMatchingEventWebhooks(ctx context.Context, arg EnqueueMatchingEventWebhooksParams) error {
-	_, err := q.db.Exec(ctx, enqueueMatchingEventWebhooks, arg.Deliveries)
-	return err
 }
 
 const getEventWebhook = `-- name: GetEventWebhook :one

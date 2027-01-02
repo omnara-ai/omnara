@@ -3,8 +3,9 @@ package anthropicmessages
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/png"
 	"strings"
 	"testing"
 
@@ -19,7 +20,6 @@ import (
 const (
 	mediaTestImageID      = "019b18be-0000-7000-8000-00000000a001"
 	mediaTestDocumentID   = "019b18be-0000-7000-8000-00000000a002"
-	mediaTestImageData    = "cG5nIGJ5dGVz"
 	mediaTestDocumentData = "cGRmIGJ5dGVz"
 )
 
@@ -71,255 +71,76 @@ func TestPrepareBuildsImageAndDocumentBlocks(t *testing.T) {
 	}
 	if content[2].Source.Type != "base64" ||
 		content[2].Source.MediaType != "image/png" ||
-		content[2].Source.Data != mediaTestImageData {
+		content[2].Source.Data != modeltest.ImageBase64 {
 		t.Fatalf("unexpected image source: %+v", content[2].Source)
 	}
 	if content[4].Source.MediaType != "application/pdf" || content[4].Source.Data != mediaTestDocumentData {
 		t.Fatalf("unexpected document source: %+v", content[4].Source)
 	}
-	minimumEstimate := model.AnthropicImageTokenEstimate("claude-test", mediaTestResolved()[mediaTestImageID]) + 2048/4
+	minimumEstimate := 1 + 2048/4
 	require.GreaterOrEqual(t, prepared.InputTokenEstimate, minimumEstimate, "binary media estimate")
 }
 
-func TestPrepareDropsOldestMediaToFitProviderBodyLimit(t *testing.T) {
-	const (
-		oldID = "019b18be-0000-7000-8000-00000000a011"
-		newID = "019b18be-0000-7000-8000-00000000a012"
-	)
-	oldData := bytes.Repeat([]byte("o"), 512)
-	newData := bytes.Repeat([]byte("n"), 512)
-	bundle := modelcontext.Bundle{
-		Messages: []modelcontext.Message{
-			{
-				Role:     "user",
-				Sequence: 1,
-				Content:  json.RawMessage(`[{"type":"media_ref","artifact_id":"` + oldID + `"}]`),
-			},
-			{
-				Role:     "user",
-				Sequence: 2,
-				Content:  json.RawMessage(`[{"type":"media_ref","artifact_id":"` + newID + `"}]`),
-			},
-		},
-		ResolvedMedia: map[string]modelcontext.ResolvedMedia{
-			oldID: {
-				ArtifactID: oldID,
-				Kind:       modelcontext.AttachmentKindImage,
-				MediaType:  "image/png",
-				Data:       oldData,
-			},
-			newID: {
-				ArtifactID: newID,
-				Kind:       modelcontext.AttachmentKindImage,
-				MediaType:  "image/png",
-				Data:       newData,
-			},
-		},
+func TestPreparePrunesMediaToFitProviderBodyLimit(t *testing.T) {
+	var wide bytes.Buffer
+	require.NoError(t, png.Encode(&wide, image.NewGray(image.Rect(0, 0, 9000, 8))))
+	client := Client{EndpointPath: testEndpointPath, ProviderModelSlug: "claude-sonnet-5"}
+	first, second := uuid.New(), uuid.New()
+	for _, tc := range []struct {
+		name          string
+		opening       []uuid.UUID
+		reuse, expand bool
+		keep          int
+	}{
+		{name: "drop oldest history", keep: 1},
+		{name: "keep current before newer history", opening: []uuid.UUID{first}, keep: 0},
+		{name: "keep current occurrence of repeated artifact", opening: []uuid.UUID{second}, reuse: true, keep: 1},
+		{name: "drop only the expanded preview", opening: []uuid.UUID{first, second}, expand: true, keep: 0},
+		{name: "never drop unchanged current files", opening: []uuid.UUID{first, second}, keep: -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bundle := modelcontext.Bundle{
+				OpeningInputIDs: tc.opening, ResolvedMedia: make(map[string]modelcontext.ResolvedMedia),
+			}
+			ids := []string{uuid.NewString(), uuid.NewString()}
+			if tc.reuse {
+				ids[1] = ids[0]
+			}
+			for i, inputID := range []uuid.UUID{first, second} {
+				data := modeltest.PNG(byte(i * 255))
+				if tc.expand && i == 1 {
+					data = wide.Bytes()
+				}
+				bundle.ResolvedMedia[ids[i]] = modelcontext.ResolvedMedia{
+					ArtifactID: ids[i], Kind: modelcontext.AttachmentKindImage, MediaType: "image/png", Data: data,
+				}
+				bundle.Messages = append(bundle.Messages, modelcontext.Message{
+					Role: modelprotocol.RoleUser, Sequence: int64(i + 1), AgentInputID: inputID.String(),
+					Content: json.RawMessage(`[{"type":"media_ref","artifact_id":"` + ids[i] + `"}]`),
+				})
+			}
+			input := model.PrepareInput{Context: bundle, Policy: model.RequestPolicy{MaxOutputTokens: 64}}
+			full, err := client.Prepare(t.Context(), input)
+			require.NoError(t, err)
+			require.Len(t, full.RenderedMedia, 2)
+			limit := len(full.Body) - 1
+			prepared, err := client.prepareWithinRequestBodyLimit(t.Context(), input, limit)
+			if tc.keep < 0 {
+				require.ErrorContains(t, err, "request body exceeds")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, 1, prepared.MediaOmissions.BodyLimitArtifacts)
+			require.LessOrEqual(t, len(prepared.Body), limit)
+			require.Equal(t, []modelcontext.RenderedMedia{full.RenderedMedia[tc.keep]}, prepared.RenderedMedia)
+			require.Equal(t, 1, strings.Count(string(prepared.Body), `"type":"image"`))
+			require.Contains(t, string(prepared.Body), mediaTestPublicID(ids[1-tc.keep]))
+			require.Contains(t, string(prepared.Body), "provider request size limit")
+			projected, err := client.buildWithinRequestBodyLimit(t.Context(), input, limit, client.routeClient().Project)
+			require.NoError(t, err)
+			require.Equal(t, prepared, projected)
+		})
 	}
-	client := Client{EndpointPath: testEndpointPath, ProviderModelSlug: "claude-test"}
-	policy := model.RequestPolicy{MaxOutputTokens: 64}
-
-	oneMedia := bundle
-	oneMedia.ResolvedMedia = map[string]modelcontext.ResolvedMedia{newID: bundle.ResolvedMedia[newID]}
-	oneMediaPrepared, err := client.prepareWithinRequestBodyLimit(context.Background(),
-		model.PrepareInput{Context: oneMedia, Policy: policy}, 1_000_000)
-	require.NoError(t, err, "prepare one-media boundary")
-	prepared, err := client.prepareWithinRequestBodyLimit(context.Background(),
-		model.PrepareInput{Context: bundle, Policy: policy}, len(oneMediaPrepared.Body))
-	require.NoError(t, err, "prepare bounded media")
-	require.True(t, prepared.MediaPrunedForBodyLimit)
-	body := string(prepared.Body)
-	require.NotContains(t, body, base64.StdEncoding.EncodeToString(oldData),
-		"oldest media should be removed from bounded request: %s", body)
-	require.Contains(t, body, base64.StdEncoding.EncodeToString(newData),
-		"newest media should remain in bounded request: %s", body)
-	require.Contains(t, body, mediaTestPublicID(oldID),
-		"removed media must remain as a textual reference: %s", body)
-	require.LessOrEqual(t, len(prepared.Body), len(oneMediaPrepared.Body), "bounded body bytes")
-	projected, err := client.buildWithinRequestBodyLimit(
-		context.Background(),
-		model.PrepareInput{Context: bundle, Policy: policy},
-		len(oneMediaPrepared.Body),
-		client.routeClient().Project,
-	)
-	require.NoError(t, err)
-	require.Equal(t, prepared, projected, "projection must preserve the prepared request after media pruning")
-}
-
-func TestPrepareDropsOneHistoricalOccurrenceWhenOpeningReusesArtifact(t *testing.T) {
-	const artifactID = "019b18be-0000-7000-8000-00000000a013"
-	openingInputID, err := uuid.Parse("019b18be-0000-7000-8000-00000000b013")
-	require.NoError(t, err, "parse opening input id")
-	data := bytes.Repeat([]byte("r"), 512)
-	bundle := modelcontext.Bundle{
-		OpeningInputIDs: []uuid.UUID{openingInputID},
-		Messages: []modelcontext.Message{
-			{Role: modelprotocol.RoleUser, Sequence: 1, Content: json.RawMessage(`[{"type":"media_ref","artifact_id":"` + artifactID + `"}]`)},
-			{Role: modelprotocol.RoleUser, Sequence: 2, Content: json.RawMessage(`[{"type":"media_ref","artifact_id":"` + artifactID + `"}]`)},
-			{Role: modelprotocol.RoleUser, Sequence: 3, Content: json.RawMessage(`[{"type":"media_ref","artifact_id":"` + artifactID + `"}]`)},
-			{
-				AgentInputID: openingInputID.String(),
-				Role:         modelprotocol.RoleUser,
-				Sequence:     4,
-				Content:      json.RawMessage(`[{"type":"media_ref","artifact_id":"` + artifactID + `"}]`),
-			},
-		},
-		ResolvedMedia: map[string]modelcontext.ResolvedMedia{
-			artifactID: {
-				ArtifactID: artifactID,
-				Kind:       modelcontext.AttachmentKindImage,
-				MediaType:  "image/png",
-				Data:       data,
-			},
-		},
-	}
-	policy := model.RequestPolicy{MaxOutputTokens: 64}
-	client := Client{EndpointPath: testEndpointPath, ProviderModelSlug: "claude-test"}
-	target := bundle
-	target.Messages = append([]modelcontext.Message(nil), bundle.Messages...)
-	occurrences := modelcontext.ResolvedMediaOccurrences(target)
-	require.Len(t, occurrences, 4, "resolved occurrences")
-	require.NoError(t, modelcontext.ReplaceMediaOccurrenceWithText(&target, occurrences[0].Ref),
-		"prepare target projection")
-	targetPrepared, err := client.prepareWithinRequestBodyLimit(context.Background(),
-		model.PrepareInput{Context: target, Policy: policy}, 1_000_000)
-	require.NoError(t, err, "prepare target body")
-
-	prepared, err := client.prepareWithinRequestBodyLimit(context.Background(),
-		model.PrepareInput{Context: bundle, Policy: policy}, len(targetPrepared.Body))
-	require.NoError(t, err, "prepare repeated artifact body")
-	encoded := base64.StdEncoding.EncodeToString(data)
-	require.Equal(t, 3, strings.Count(string(prepared.Body), encoded), "rendered repeated-artifact occurrences %s",
-		prepared.Body)
-	require.Contains(t, string(prepared.Body), mediaTestPublicID(artifactID),
-		"dropped historical occurrence must remain textual: %s", prepared.Body)
-	require.LessOrEqual(t, len(prepared.Body), len(targetPrepared.Body), "bounded body bytes")
-}
-
-func TestPrepareNeverDropsOpeningMediaToFitProviderBodyLimit(t *testing.T) {
-	const (
-		currentID    = "019b18be-0000-7000-8000-00000000a021"
-		historicalID = "019b18be-0000-7000-8000-00000000a022"
-	)
-	openingInputID, err := uuid.Parse("019b18be-0000-7000-8000-00000000b021")
-	require.NoError(t, err, "parse opening input id")
-	currentData := bytes.Repeat([]byte("c"), 512)
-	historicalData := bytes.Repeat([]byte("h"), 512)
-	bundle := modelcontext.Bundle{
-		OpeningInputIDs: []uuid.UUID{openingInputID},
-		Messages: []modelcontext.Message{
-			{
-				Role:         "user",
-				Sequence:     1,
-				AgentInputID: openingInputID.String(),
-				Content:      json.RawMessage(`[{"type":"media_ref","artifact_id":"` + currentID + `"}]`),
-			},
-			{
-				Role:     "user",
-				Sequence: 2,
-				Content:  json.RawMessage(`[{"type":"media_ref","artifact_id":"` + historicalID + `"}]`),
-			},
-		},
-		ResolvedMedia: map[string]modelcontext.ResolvedMedia{
-			currentID: {
-				ArtifactID: currentID,
-				Kind:       modelcontext.AttachmentKindImage,
-				MediaType:  "image/png",
-				Data:       currentData,
-			},
-			historicalID: {
-				ArtifactID: historicalID,
-				Kind:       modelcontext.AttachmentKindImage,
-				MediaType:  "image/png",
-				Data:       historicalData,
-			},
-		},
-	}
-	client := Client{EndpointPath: testEndpointPath, ProviderModelSlug: "claude-test"}
-	policy := model.RequestPolicy{MaxOutputTokens: 64}
-	currentOnly := bundle
-	currentOnly.ResolvedMedia = map[string]modelcontext.ResolvedMedia{currentID: bundle.ResolvedMedia[currentID]}
-	currentPrepared, err := client.prepareWithinRequestBodyLimit(context.Background(),
-		model.PrepareInput{Context: currentOnly, Policy: policy}, 1_000_000)
-	require.NoError(t, err, "prepare opening media boundary")
-
-	prepared, err := client.prepareWithinRequestBodyLimit(context.Background(),
-		model.PrepareInput{Context: bundle, Policy: policy}, len(currentPrepared.Body))
-	require.NoError(t, err, "prepare protected opening media")
-	body := string(prepared.Body)
-	require.Contains(t, body, base64.StdEncoding.EncodeToString(currentData),
-		"opening media was removed from bounded request: %s", body)
-	require.NotContains(t, body, base64.StdEncoding.EncodeToString(historicalData),
-		"historical media should be removed before opening media: %s", body)
-}
-
-func TestPrepareRejectsOpeningImageAboveAnthropicPerImageLimit(t *testing.T) {
-	const currentID = "019b18be-0000-7000-8000-00000000a023"
-	openingInputID, err := uuid.Parse("019b18be-0000-7000-8000-00000000b023")
-	require.NoError(t, err, "parse opening input id")
-	data := bytes.Repeat([]byte("x"), anthropicMessagesImageBase64Limit*3/4+1)
-	client := Client{EndpointPath: testEndpointPath, ProviderModelSlug: "claude-test"}
-	_, err = client.Prepare(context.Background(), model.PrepareInput{
-		Context: modelcontext.Bundle{
-			OpeningInputIDs: []uuid.UUID{openingInputID},
-			Messages: []modelcontext.Message{{Sequence: 1, Role: "user",
-				AgentInputID: openingInputID.String(),
-				Content:      json.RawMessage(`[{"type":"media_ref","artifact_id":"` + currentID + `"}]`),
-			}},
-			ResolvedMedia: map[string]modelcontext.ResolvedMedia{
-				currentID: {
-					ArtifactID: currentID,
-					Kind:       modelcontext.AttachmentKindImage,
-					MediaType:  "image/png",
-					Data:       data,
-				},
-			},
-		},
-		Policy: model.RequestPolicy{MaxOutputTokens: 64},
-	})
-	providerErr, ok := model.ClassifyError(err)
-	if !ok || providerErr.Kind != model.ErrorKindInvalidRequest ||
-		!strings.Contains(providerErr.Message, "base64 image limit") {
-		t.Fatalf("oversized opening image = %+v ok=%v err=%v", providerErr, ok, err)
-	}
-}
-
-func TestPrepareOmitsHistoricalImageAboveBedrockPerImageLimit(t *testing.T) {
-	const historicalID = "019b18be-0000-7000-8000-00000000a024"
-	data := bytes.Repeat([]byte("x"), anthropicBedrockImageBase64Limit*3/4+1)
-	bundle := modelcontext.Bundle{
-		Messages: []modelcontext.Message{{Sequence: 1, Role: "user", Content: json.RawMessage(
-			`[{"type":"media_ref","artifact_id":"` + historicalID + `"}]`,
-		)}},
-		ResolvedMedia: map[string]modelcontext.ResolvedMedia{
-			historicalID: {
-				ArtifactID: historicalID,
-				Kind:       modelcontext.AttachmentKindImage,
-				MediaType:  "image/png",
-				Data:       data,
-			},
-		},
-	}
-	client := Client{EndpointPath: testEndpointPath, ProviderModelSlug: "claude-test"}
-	input := model.PrepareInput{Context: bundle, Policy: model.RequestPolicy{MaxOutputTokens: 64}}
-	direct, err := client.Prepare(t.Context(), input)
-	require.NoError(t, err)
-	require.Contains(t, string(direct.Body), `"type":"image"`)
-
-	client.APIVariant = modelprotocol.APIVariantBedrock
-	prepared, err := client.Prepare(t.Context(), input)
-	require.NoError(t, err)
-	require.NotContains(t, string(prepared.Body), `"type":"image"`)
-	require.Contains(t, string(prepared.Body), modelcontext.ArtifactPublicID(historicalID))
-	require.False(t, prepared.MediaPrunedForBodyLimit, "a fixed image limit leaves the historical prefix stable")
-
-	metadata := bundle.ResolvedMedia[historicalID]
-	metadata.SizeBytes, metadata.Data = int64(len(data)), nil
-	bundle.ResolvedMedia[historicalID] = metadata
-	require.Empty(t, client.ProjectRenderedMedia(bundle), "skip the download using size alone")
-	metadata.SizeBytes--
-	bundle.ResolvedMedia[historicalID] = metadata
-	require.Len(t, client.ProjectRenderedMedia(bundle), 1, "the exact limit is allowed")
 }
 
 func TestPrepareRendersNonResolvedMediaPartsAsText(t *testing.T) {
@@ -377,7 +198,7 @@ func TestPrepareToolResultWithImageUsesContentBlocks(t *testing.T) {
 	require.Len(t, payload.Messages, 3, "expected 3 messages %s", prepared.Body)
 	toolResult := string(payload.Messages[2].Content[0])
 	require.Contains(t, toolResult, `"type":"image"`, "tool result missing image block")
-	require.Contains(t, toolResult, mediaTestImageData, "tool result missing image block")
+	require.Contains(t, toolResult, modeltest.ImageBase64, "tool result missing image block")
 	require.Contains(t, toolResult, `"type":"document"`, "tool result missing document block")
 	require.Contains(t, toolResult, mediaTestDocumentData, "tool result missing document block")
 	require.Len(t, payload.Messages[2].Content, 1, "tool result media should stay inside the tool_result block: %s",

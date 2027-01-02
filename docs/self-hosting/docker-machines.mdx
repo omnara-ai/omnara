@@ -52,7 +52,7 @@ Other providers run machines on infrastructure they manage. Docker machines are 
   <Step title="Create the pool">
     Docker pools are off by default. Set `OMNARA_DOCKER_POOLS_ENABLED=1` on the API service. If the Docker host has a private address, also add it with the port to `OMNARA_PRIVATE_ENDPOINT_CIDRS` on the API, worker, and maintenance services, for example `10.0.5.21:2376`. Restart the services after changing these.
 
-    Machines can't reach `localhost`. If `OMNARA_PUBLIC_URL` is on `localhost`, also set `OMNARA_PUBLIC_API_URL` on those services to the host's IP address, for example `http://10.0.5.21:8000/api/v1`. This needs `OMNARA_ALLOW_INSECURE_DEV_DEFAULTS=1`, which compose sets by default.
+    Machines can't reach `localhost`, and they only connect to Omnara over HTTPS. If `OMNARA_PUBLIC_URL` is an `http://` address, first [give Omnara an HTTPS address](/self-hosting/deployment#exposing-the-deployment-publicly), for example with a Cloudflare Tunnel.
 
     On the **Machines** page, click **New pool** and choose **Docker**. Enter the Docker API URL, the credential, image, CPU and memory, and capacity limits. To set `runtime` or `allowed_images`, or to use the API instead, call [Create a pool](/machines/pools#create-a-pool) with the fields under [API fields](#api-fields).
   </Step>

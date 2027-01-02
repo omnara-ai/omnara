@@ -16,7 +16,6 @@ const (
 	testModelProviderConfigID = "00000000-0000-4000-8000-000000000001"
 	mediaTestImageID          = "019b18be-0000-7000-8000-00000000c001"
 	mediaTestDocumentID       = "019b18be-0000-7000-8000-00000000c002"
-	mediaTestImageData        = "cG5nIGJ5dGVz"
 )
 
 func testProviderReplayIdentity(

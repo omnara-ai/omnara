@@ -526,7 +526,7 @@ func TestProcessToolMachineSelectionFailureKeepsStructuredPayload(t *testing.T) 
 	require.NoError(t, err, "provider response")
 	_, records, err := store.Execution().RecordToolCallSourceAndCompleteContext(
 		ctx,
-		executionstore.RecordToolCallSourceAndCompleteContextInput{
+		executionstore.RecordModelOutputAndCompleteContextInput{
 			ProjectID:          toolsTestProjectID,
 			AgentID:            agent.ID,
 			RuntimeLockID:      lock.ID,
@@ -993,7 +993,7 @@ func TestApprovedMachineDeletionCanBeReconciled(t *testing.T) {
 	require.NoError(t, err, "build delete provider response")
 	_, records, err := store.Execution().RecordToolCallSourceAndCompleteContext(
 		ctx,
-		executionstore.RecordToolCallSourceAndCompleteContextInput{
+		executionstore.RecordModelOutputAndCompleteContextInput{
 			ProjectID:          toolsTestProjectID,
 			AgentID:            launch.Agent.ID,
 			RuntimeLockID:      lock.ID,
@@ -1154,7 +1154,7 @@ func TestReadProcessAfterTerminalWakesAsleepMachine(t *testing.T) {
 	require.NoError(t, err, "run provider response")
 	_, runRecords, err := store.Execution().RecordToolCallSourceAndCompleteContext(
 		ctx,
-		executionstore.RecordToolCallSourceAndCompleteContextInput{
+		executionstore.RecordModelOutputAndCompleteContextInput{
 			ProjectID:          toolsTestProjectID,
 			AgentID:            agent.ID,
 			RuntimeLockID:      lock.ID,
@@ -1268,7 +1268,7 @@ func TestReadProcessAfterTerminalWakesAsleepMachine(t *testing.T) {
 	require.NoError(t, err, "read provider response")
 	_, readRecords, err := store.Execution().RecordToolCallSourceAndCompleteContext(
 		ctx,
-		executionstore.RecordToolCallSourceAndCompleteContextInput{
+		executionstore.RecordModelOutputAndCompleteContextInput{
 			ProjectID:          toolsTestProjectID,
 			AgentID:            agent.ID,
 			RuntimeLockID:      lock.ID,
@@ -1744,7 +1744,7 @@ func recordMachineToolCallsForDirectStoreTest(
 	}
 	_, records, err := store.Execution().RecordToolCallSourceAndCompleteContext(
 		ctx,
-		executionstore.RecordToolCallSourceAndCompleteContextInput{
+		executionstore.RecordModelOutputAndCompleteContextInput{
 			ProjectID:          toolsTestProjectID,
 			AgentID:            agentID,
 			RuntimeLockID:      lock.ID,

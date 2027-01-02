@@ -4,6 +4,7 @@ package executionstore_test
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/resourcemeta"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
+	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
 	"github.com/stretchr/testify/require"
@@ -28,6 +30,84 @@ func traceAgentWrites(t *testing.T, pool *pgxpool.Pool) (*executionstore.Store, 
 	require.NoError(t, err)
 	t.Cleanup(traced.Close)
 	return newIntegrationStore(traced).Execution(), trace
+}
+
+func TestClaimAndPrepareModelQueries(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newProcessDaemonFixture(t, ctx, t.Name())
+	first := ownedInput(t, ctx, f, executionstore.DeliveryModeSteering, "first")
+	second := ownedInput(t, ctx, f, executionstore.DeliveryModeSteering, "second")
+	require.NoError(t, f.Store.Execution().ReleaseAgentRuntimeLock(ctx, testProjectID, f.AgentID, f.Lock.ID))
+	store, trace := traceAgentWrites(t, f.Store.pool)
+	calls := make(map[string]int)
+	trace.OnQuery = func(sql string) {
+		if fields := strings.Fields(sql); len(fields) > 2 && fields[1] == "name:" {
+			calls[fields[2]]++
+		}
+	}
+	work, found, err := store.ClaimNextAgentWork(ctx, testClaimNextAgentWorkInput())
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, testOrgID, work.OrgID)
+	require.Equal(t, 2, calls["ResolveExecutionInput"])
+	require.Equal(t, 1, calls["EnqueueMatchingEventWebhooks"])
+	for _, name := range []string{"GetAgentInProject", "GetAgentRuntimeLockForRelease", "GetAgentTurn", "GetAgentInput"} {
+		require.Zero(t, calls[name], name)
+	}
+	runtime, err := f.Store.q.GetAgentRuntimeLockForRelease(ctx, dbsqlc.GetAgentRuntimeLockForReleaseParams{
+		ProjectID: testProjectID, AgentID: f.AgentID, ID: work.RuntimeLock.ID,
+	})
+	require.NoError(t, err)
+	require.Equal(t, executionstore.AgentRuntimeLockRecord(runtime), work.RuntimeLock)
+	admitted := work.Model.AdmittedInputTurn
+	turnsPage, err := f.Store.Execution().ListAgentTurnsForRead(
+		ctx, testProjectID, f.AgentID, 0, executionstore.HistoryPageRequest{Limit: 1},
+	)
+	require.NoError(t, err)
+	require.Len(t, turnsPage.Turns, 1)
+	require.Equal(t, turnsPage.Turns[0].AgentTurnRecord, admitted.Turn)
+	require.Len(t, admitted.Events, 2)
+	require.Len(t, admitted.Inputs, 2)
+	for i, want := range []executionstore.AgentInputRecord{first, second} {
+		event := admitted.Events[i]
+		want.State = "resolved"
+		want.AdmittedEventID = event.ID
+		want.AdmittedAt = &event.At
+		want.ResolvedAt = &event.At
+		require.Equal(t, want, admitted.Inputs[i])
+	}
+	prepare := executionstore.PrepareNormalModelCallInput{
+		ProjectID: testProjectID, AgentID: f.AgentID, RuntimeLockID: work.RuntimeLock.ID,
+		OpeningInputIDs: work.Model.InputIDs,
+	}
+	clear(calls)
+	prepared, err := store.PrepareNormalModelCall(ctx, prepare)
+	require.NoError(t, err)
+	require.True(t, prepared.Claim.Claimed)
+	require.Equal(t, 1, calls["FenceExecutionRuntime"])
+	require.Equal(t, 1, calls["CreateExecutionAttempt"])
+	require.Zero(t, calls["GetModelCallContext"])
+	require.Zero(t, calls["GetAgentConfig"])
+	require.True(t, prepared.Snapshot.NoCheckpoints(f.AgentID))
+	require.True(t, prepared.Snapshot.NoToolResults(f.AgentID))
+	require.False(t, prepared.Snapshot.NoCheckpoints(uuid.New()))
+	require.False(t, prepared.Snapshot.NoToolResults(uuid.New()))
+	later := prepared.Snapshot
+	later.InputEventSequence++
+	require.False(t, later.NoCheckpoints(f.AgentID))
+	require.False(t, later.NoToolResults(f.AgentID))
+
+	clear(calls)
+	replay, err := store.PrepareNormalModelCall(ctx, prepare)
+	require.NoError(t, err)
+	require.False(t, replay.Claim.Claimed)
+	require.Equal(t, 1, calls["FenceExecutionRuntime"])
+	require.Equal(t, 1, calls["GetModelCallContext"])
+	require.Equal(t, 1, calls["GetAgentConfig"])
+	require.Equal(t, prepared.Claim.Context, replay.Claim.Context)
+	require.Equal(t, prepared.Snapshot.AgentConfig, replay.Snapshot.AgentConfig)
+	require.Equal(t, prepared.Snapshot.InputEventSequence, replay.Snapshot.InputEventSequence)
 }
 
 func TestAgentInputWriteQueries(t *testing.T) {

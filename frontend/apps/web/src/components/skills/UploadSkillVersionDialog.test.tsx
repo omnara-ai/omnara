@@ -2,15 +2,18 @@
 
 import { OmnaraClientProvider } from '@omnara/react'
 import { createOmnaraClient, type Skill } from '@omnara/sdk'
+import { getSkillQueryKey } from '@omnara/sdk/tanstack'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { BlobWriter, TextReader, ZipWriter } from '@zip.js/zip.js'
 import { act } from 'react'
 import { expect, it, vi } from 'vitest'
 
+import { SkillView } from '@/components/skills/SkillView'
 import { UploadSkillVersionDialog } from '@/components/skills/UploadSkillVersionDialog'
 import { bundleSource, type SkillSource } from '@/lib/skill-bundles'
-import { jsonResponse } from '@/test/fake-api'
+import { fakeApi, jsonResponse } from '@/test/fake-api'
 import { fakeId } from '@/test/fixtures'
+import { renderIntegration } from '@/test/integration-render'
 import { setupTestRoot } from '@/test/react-act'
 import { button, field } from '@/test/secret-editor'
 
@@ -140,4 +143,33 @@ it('rejects an upload containing more than one skill', async () => {
   )
   expect(alert()).toBe('set.zip contains 2 skills. Choose a single skill.')
   expect(button('Upload').disabled).toBe(true)
+})
+
+it('keeps instructions readable and offers a replacement for an invalid archive', () => {
+  const warning = 'Invalid archive. Upload a new archive.'
+  const instructions = skillMd(current.name) + '\n# Instructions'
+  const { cache, client, rerender } = renderIntegration(dom.root, fakeApi([]), null)
+  cache.setQueryData(getSkillQueryKey({ client, path: { orgID: orgId, skillID: current.id } }), {
+    ...current,
+    skill_md: instructions,
+    archive_error: warning,
+  })
+  rerender(
+    <SkillView
+      orgId={orgId}
+      skillId={current.id}
+      permissions={() => ({ canManage: true, canGrant: false })}
+      backLink={null}
+      onRemoved={vi.fn()}
+    />,
+  )
+  expect(alert()).toBe(warning)
+  expect(field('SKILL.md')).toMatchObject({ readOnly: true, value: instructions })
+  expect(() => button('Save')).toThrow()
+  act(() => {
+    button('Upload new version').click()
+  })
+  expect(document.querySelector('[role="dialog"] input[type="file"]')).toMatchObject({
+    disabled: false,
+  })
 })

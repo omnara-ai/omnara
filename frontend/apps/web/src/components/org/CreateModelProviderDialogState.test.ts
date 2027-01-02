@@ -9,6 +9,15 @@ import {
   parseBedrockEndpoint,
 } from './CreateModelProviderDialogState'
 
+describe('modelProviderEndpointDefaults', () => {
+  it('uses the GA Gemini Interactions endpoint', () => {
+    expect(modelProviderEndpointDefaults('gemini')).toMatchObject({
+      baseUrl: 'https://generativelanguage.googleapis.com/v1',
+      apiFormat: 'gemini-interactions',
+    })
+  })
+})
+
 describe('createModelProviderFormValid', () => {
   const custom = {
     ...createModelProviderFormDefaults,

@@ -1,0 +1,166 @@
+---
+title: Kubernetes machines
+description: Run each machine as a Pod in a Kubernetes cluster you operate
+icon: "kubernetes"
+iconType: "brands"
+---
+
+On a self-hosted deployment, a Kubernetes pool runs each machine as a Pod in a [Kubernetes](https://kubernetes.io) cluster you operate. Omnara connects to the cluster's API server over HTTPS, with a token that can only manage Pods and Secrets in one namespace. Omnara itself doesn't need to run in the cluster.
+
+<Warning>
+  By default, machines are containers that share their node's kernel, so code that escapes one can get root on the node. To run code you don't trust, install [gVisor](https://gvisor.dev/docs/user_guide/containerd/quick_start/) on the nodes and set `runtime_class_name` to its [RuntimeClass](https://kubernetes.io/docs/concepts/containers/runtime-class/).
+</Warning>
+
+## How Kubernetes machines differ
+
+Unlike machines from a hosted provider, Kubernetes machines are Pods on your own nodes, so:
+
+- **Machines share their node's disk.** The setup below limits each machine to 10 GiB unless you set `disk_size_gb`. Kubernetes ends a machine that goes over, and its files are lost. To stop one machine from starting too many processes, set [`podPidsLimit`](https://kubernetes.io/docs/concepts/policy/pid-limiting/#pod-pid-limits) on the nodes.
+- **Machines can reach your network unless you block it,** including other Pods and the cloud metadata service. The [NetworkPolicy](https://kubernetes.io/docs/concepts/services-networking/network-policies/) below requires a cluster that enforces it. On [EKS with the Amazon VPC CNI](https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy-configure.html), enable network policies. In standard mode, new Pods can send and receive traffic while policies load.
+- **Machines wait about a minute for space.** If no node has room by then, the machine fails. A new node can take longer than that to start, so if your cluster adds nodes on demand, keep some spare capacity.
+- **A machine ends when its node does.** Kubernetes doesn't move it to another node, and `kubectl drain` needs `--force` to remove it. If you use [Karpenter](https://karpenter.sh/docs/concepts/disruption/), it won't remove a node to save money while a machine is on it, so you keep paying for that node until the machine is deleted. Spot interruptions and node repair can still end the machine.
+- **Deletion can take time.** If a node is unreachable or Kubernetes is [waiting for cleanup](https://kubernetes.io/docs/concepts/overview/working-with-objects/finalizers/), the machine still counts against pool capacity while Omnara retries.
+
+## Set up a Kubernetes pool
+
+<Steps>
+  <Step title="Prepare the cluster">
+    Save this as `omnara-machines.yaml` and run `kubectl apply -f omnara-machines.yaml`. It creates a namespace for the machines, a token for Omnara, and the network and disk limits:
+
+    ```yaml
+    apiVersion: v1
+    kind: Namespace
+    metadata:
+      name: omnara-machines
+    ---
+    apiVersion: v1
+    kind: ServiceAccount
+    metadata:
+      name: omnara
+      namespace: omnara-machines
+    ---
+    apiVersion: v1
+    kind: Secret
+    type: kubernetes.io/service-account-token
+    metadata:
+      name: omnara-token
+      namespace: omnara-machines
+      annotations:
+        kubernetes.io/service-account.name: omnara
+    ---
+    apiVersion: rbac.authorization.k8s.io/v1
+    kind: Role
+    metadata:
+      name: omnara
+      namespace: omnara-machines
+    rules:
+      - apiGroups: [""]
+        resources: [pods]
+        verbs: [get, list, create, delete]
+      - apiGroups: [""]
+        resources: [secrets]
+        verbs: [get, create, patch, delete]
+    ---
+    apiVersion: rbac.authorization.k8s.io/v1
+    kind: RoleBinding
+    metadata:
+      name: omnara
+      namespace: omnara-machines
+    subjects:
+      - kind: ServiceAccount
+        name: omnara
+    roleRef:
+      apiGroup: rbac.authorization.k8s.io
+      kind: Role
+      name: omnara
+    ---
+    apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata:
+      name: machines
+      namespace: omnara-machines
+    spec:
+      podSelector: {}
+      policyTypes: [Egress]
+      egress:
+        - ports:
+            - { protocol: UDP, port: 53 }
+            - { protocol: TCP, port: 53 }
+        - to:
+            - ipBlock:
+                cidr: 0.0.0.0/0
+                except: [10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16]
+    ---
+    apiVersion: v1
+    kind: LimitRange
+    metadata:
+      name: machines
+      namespace: omnara-machines
+    spec:
+      limits:
+        - type: Container
+          defaultRequest: { ephemeral-storage: 1Gi }
+          default: { ephemeral-storage: 10Gi }
+    ```
+
+    The NetworkPolicy allows public IPv4 addresses, and DNS to any address. If the Omnara API has a private address, add it under `egress`, for example `- to: [{ ipBlock: { cidr: 10.0.5.20/32 } }]`. If your Pods, Services, or nodes use addresses outside the ranges under `except`, add them there. Don't enforce the `restricted` [Pod Security level](https://kubernetes.io/docs/concepts/security/pod-security-standards/) on the namespace, because it rejects machines.
+
+    Store the cluster's CA certificate and the token as an org-owned [secret](/organization/secrets) whose value is a JSON object. This command prints it:
+
+    ```bash
+    kubectl -n omnara-machines get secret omnara-token -o json | jq '{ca: .data["ca.crt"] | @base64d, token: .data.token | @base64d}'
+    ```
+
+    The token doesn't expire. To revoke it, delete the `omnara-token` Secret from the cluster.
+
+    Omnara stores each machine's environment in a separate Kubernetes Secret. Its [1 MiB limit](https://kubernetes.io/docs/concepts/configuration/secret/#size-limit) includes resolved secret values, the daemon token, the bootstrap script, and any startup script. Leave room for the scripts, which Omnara encodes in base64.
+
+    Keep the machine Pod as the only owner of its environment Secret. If another controller adds an owner reference, Omnara refuses to reuse or delete the Secret. It can retain credentials after the Pod is gone.
+  </Step>
+  <Step title="Choose an image">
+    Pick an image with a versioned tag that meets the [custom image requirements](/machines/providers/overview#custom-image-requirements). The nodes pull it the first time a machine needs it.
+
+    On Debian and Ubuntu images, only environment variables whose names use letters, digits, and underscores, and don't start with a digit, reach the startup script.
+
+    For private images, [add the registry's pull secret](https://kubernetes.io/docs/tasks/configure-pod-container/configure-service-account/#add-imagepullsecrets-to-a-service-account) to the `default` ServiceAccount in `omnara-machines`. If an image takes more than a couple of minutes to download, pull it onto the nodes beforehand.
+  </Step>
+  <Step title="Create the pool">
+    Kubernetes pools are off by default. Set `OMNARA_KUBERNETES_POOLS_ENABLED=1` on the API service. If the cluster's API server has a private address, also add it with the port to `OMNARA_PRIVATE_ENDPOINT_CIDRS` on the API, worker, and maintenance services, for example `10.0.5.21:6443`. Restart the services after changing these.
+
+    Machines can't reach `localhost`, and they only connect to Omnara over HTTPS. If `OMNARA_PUBLIC_URL` is an `http://` address, first [give Omnara an HTTPS address](/self-hosting/deployment#exposing-the-deployment-publicly), for example with a Cloudflare Tunnel.
+
+    On the **Machines** page, click **New pool** and choose **Kubernetes**. Enter the Kubernetes API URL, which `kubectl cluster-info` prints, then the credential, image, CPU and memory, and capacity limits. If that URL is on `127.0.0.1`, use an address Omnara can reach instead. To set the disk size or other optional fields, or to use the API instead, call [Create a pool](/machines/pools#create-a-pool) with the fields under [API fields](#api-fields).
+  </Step>
+</Steps>
+
+## API fields
+
+When you create a pool through the API, send these fields in the [Create a pool](/machines/pools#create-a-pool) request. `provider_config` applies to the whole pool, and `default_machine_provider_options` sets the options for each new machine, which project grants and agent configs can override. For example:
+
+```jsonc
+{
+  "name": "kubernetes-pool",
+  "provider": "kubernetes",
+  "provider_auth_secret_id": "sec_hcyd5n6a2bfgik7mv4qtrwz3je",
+  "provider_config": {
+    "api_base_url": "https://10.0.5.21:6443"
+  },
+  "default_machine_provider_options": {
+    "image": "buildpack-deps:24.04-curl"
+  },
+  "default_machine_cpu": 2,
+  "default_machine_memory_mb": 4096,
+  "max_machine_cpu": 4,
+  "max_machine_memory_mb": 8192,
+  "max_total_cpu": 16,
+  "max_total_memory_mb": 32768,
+  "max_total_machines": 8
+}
+```
+
+- `api_base_url` is the API server's HTTPS address. Its certificate must include that host name or IP address and be signed by the CA in the credential.
+- `image` is a public registry image, or any image the cluster's nodes can pull.
+- CPU is in vCPU. Kubernetes reserves each machine's CPU and memory on its node, and memory is a hard limit.
+- Optional: `disk_size_gb` in `default_machine_provider_options` sets the disk limit in GiB, excluding the image. Kubernetes reserves that amount on the node. Omit it to use the namespace defaults. To cap overrides from project grants and agent configs, add a maximum to the LimitRange, for example `max: { ephemeral-storage: 100Gi }`.
+- Optional: `namespace` in `provider_config` is where machines run, `omnara-machines` by default. If you use another, change it throughout the YAML above. `runtime_class_name` runs machines under a RuntimeClass, such as `gvisor`. `startup_script` in `default_machine_provider_options` runs on each new machine before the daemon starts. `allowed_images` in `provider_config` is an [allowlist](/machines/providers/overview#allowlists).
+- Don't switch a pool to another cluster or namespace while it has machines, because Omnara can't remove the old ones.

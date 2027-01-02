@@ -316,6 +316,14 @@ func (s *Server) mcpOAuthCallbackRoute(w http.ResponseWriter, r *http.Request) {
 		apierror.Write(w, openapi.ErrorCodeInternalError)
 		return
 	}
+	if err := s.store.Secrets().AuthorizeSecretOwnerManage(r.Context(), flowData.OrgID, secretstore.SecretOwner{
+		Kind:      flowData.OwnerKind,
+		ProjectID: flowData.OwnerProjectID,
+		UserID:    flowData.OwnerUserID,
+	}, identitystore.NewUserPrincipal(flowData.CreatedByUserID)); err != nil {
+		apierror.WriteError(w, secretAPIError(r.Context(), err))
+		return
+	}
 	if errorCode := query.Get("error"); errorCode != "" {
 		s.redirectOAuthOutcome(w, r, flowData.ReturnTo, url.Values{"mcp_oauth_error": {errorCode}})
 		return

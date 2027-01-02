@@ -76,13 +76,15 @@ func (u *Unit) Commit(ctx context.Context, operation string) (err error) {
 			u.aborted = true
 		}
 	}()
-	if err := u.publishExecution(ctx); err != nil {
+	writes := newPipeline(u.DB())
+	if err := u.queuePublication(ctx, writes); err != nil {
 		return err
 	}
-	if err := u.enqueueWebhooks(ctx); err != nil {
+	if err := u.queueWebhooks(ctx, writes); err != nil {
 		return err
 	}
-	if err := u.enqueueOtelExports(ctx); err != nil {
+	u.queueOtelExports(ctx, writes)
+	if err := writes.send(ctx); err != nil {
 		return err
 	}
 	if err := resourceguard.CheckCreations(ctx, u.DB(), u.creations); err != nil {

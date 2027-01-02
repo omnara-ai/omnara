@@ -16,6 +16,7 @@ type RecordModelOutputAndCompleteContextInput struct {
 	ModelCallContextID uuid.UUID
 	ProviderRequestID  string
 	ProviderResponse   modelenvelope.ResponseEnvelope
+	ToolCallBindings   []ToolCallBindingInput
 }
 
 type ToolCallBindingInput struct {
@@ -25,22 +26,9 @@ type ToolCallBindingInput struct {
 	TimeoutSeconds *int
 }
 
-type RecordToolCallSourceAndCompleteContextInput struct {
-	ProjectID          uuid.UUID
-	AgentID            uuid.UUID
-	RuntimeLockID      uuid.UUID
-	ModelCallContextID uuid.UUID
-	ProviderRequestID  string
-	ProviderResponse   modelenvelope.ResponseEnvelope
-	ToolCallBindings   []ToolCallBindingInput
-}
-
-func executionOutput(
-	input RecordModelOutputAndCompleteContextInput,
-	bindings []ToolCallBindingInput,
-) agentexecution.AcceptOutputInput {
-	tools := make([]agentexecution.ToolProposal, len(bindings))
-	for i, b := range bindings {
+func executionOutput(input RecordModelOutputAndCompleteContextInput) agentexecution.AcceptOutputInput {
+	tools := make([]agentexecution.ToolProposal, len(input.ToolCallBindings))
+	for i, b := range input.ToolCallBindings {
 		tools[i] = agentexecution.ToolProposal{ID: b.ID, ProviderCallID: b.ProviderCallID, Type: b.Type}
 		if b.TimeoutSeconds != nil {
 			tools[i].TimeoutSeconds = new(int32(*b.TimeoutSeconds))
@@ -73,7 +61,7 @@ func (s *Store) RecordModelOutputAndCompleteContext(
 				return events.Event{}, err
 			}
 			defer func() { _ = unit.Rollback(ctx) }()
-			result, err := h.AcceptOutput(ctx, executionOutput(input, nil))
+			result, err := h.AcceptOutput(ctx, executionOutput(input))
 			if err != nil {
 				return events.Event{}, err
 			}
@@ -82,46 +70,4 @@ func (s *Store) RecordModelOutputAndCompleteContext(
 			}
 			return executionEvent(input.AgentID, result.Event, events.KindModelOutput), nil
 		})
-}
-
-func (s *Store) RecordToolCallSourceAndCompleteContext(
-	ctx context.Context,
-	input RecordToolCallSourceAndCompleteContextInput,
-) (events.Event, []ToolCallRecord, error) {
-	type executionResult struct {
-		event events.Event
-		tools []ToolCallRecord
-	}
-	result,
-		err := agentexecution.Retry(ctx,
-		"record_tool_call_source_and_complete_context",
-		func(ctx context.Context) (executionResult,
-			error) {
-			unit, h, err := beginExecution(ctx, s, input.ProjectID, input.AgentID,
-				agentexecution.ParentEffectKind(input.ProviderResponse) != "", input.RuntimeLockID)
-			if err != nil {
-				return executionResult{events.Event{}, nil}, err
-			}
-			defer func() { _ = unit.Rollback(ctx) }()
-			result, err := h.AcceptOutput(ctx, executionOutput(RecordModelOutputAndCompleteContextInput{
-				ProjectID: input.ProjectID, AgentID: input.AgentID, RuntimeLockID: input.RuntimeLockID,
-				ModelCallContextID: input.ModelCallContextID, ProviderRequestID: input.ProviderRequestID,
-				ProviderResponse: input.ProviderResponse}, input.ToolCallBindings))
-			if err != nil {
-				return executionResult{events.Event{}, nil}, err
-			}
-			records := make([]ToolCallRecord, 0, len(result.Tools))
-			for _, call := range result.Tools {
-				record, loadErr := getToolCallTx(ctx, unit.DB(), input.ProjectID, input.AgentID, call.ID)
-				if loadErr != nil {
-					return executionResult{events.Event{}, nil}, loadErr
-				}
-				records = append(records, record)
-			}
-			if err = unit.Commit(ctx, "accept model tool output"); err != nil {
-				return executionResult{events.Event{}, nil}, err
-			}
-			return executionResult{executionEvent(input.AgentID, result.Event, events.KindModelOutput), records}, nil
-		})
-	return result.event, result.tools, err
 }

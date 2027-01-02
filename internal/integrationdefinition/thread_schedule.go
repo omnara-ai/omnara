@@ -96,7 +96,7 @@ func PrepareThreadSchedule(
 	return prepareThreadSchedule(raw, data)
 }
 
-func prepareThreadSchedule(raw json.RawMessage, data map[string]any) (ScheduledThreadLaunch, error) {
+func prepareThreadSchedule(raw json.RawMessage, data map[string]string) (ScheduledThreadLaunch, error) {
 	settings, profileID, err := parseThreadScheduleSettings(raw)
 	if err != nil {
 		return ScheduledThreadLaunch{}, err
@@ -178,13 +178,13 @@ func validateThreadSchedulePlan(provider Provider, plan SchedulePlan) error {
 
 const maxThreadOpeningCodepoints = 2000
 
-func renderThreadOpening(source string, data map[string]any) (string, error) {
+func renderThreadOpening(source string, data map[string]string) (string, error) {
 	if strings.TrimSpace(source) == "" || utf8.RuneCountInString(source) > maxThreadOpeningCodepoints {
 		return "", fmt.Errorf("opening message template must contain 1 to %d codepoints", maxThreadOpeningCodepoints)
 	}
 	rendered, err := cronschedule.RenderMessage(source, data)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("opening message: %w", err)
 	}
 	if strings.TrimSpace(rendered) == "" || utf8.RuneCountInString(rendered) > maxThreadOpeningCodepoints {
 		return "", fmt.Errorf("rendered opening message must contain 1 to %d codepoints", maxThreadOpeningCodepoints)

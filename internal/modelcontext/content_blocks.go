@@ -35,7 +35,7 @@ func (b ContentBlock) VisibleText() string {
 	case BlockReasoning, BlockToolCall:
 		return ""
 	case BlockMediaRef:
-		return mediaRefText(b.ArtifactID, "")
+		return mediaRefText(b.ArtifactID, "", "")
 	case BlockStructuredData:
 		return StructuredDataText(b.Value)
 	case BlockText, BlockError:
