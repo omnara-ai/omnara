@@ -416,7 +416,9 @@ func TestReceiptRetriesOnlyTheReadAndPublishesOnce(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			require.Equal(t, []notifications.PostCommitIntent{notifications.DaemonWorkCommitted{MachineID: machineID}}, collector.intents)
+			require.Equal(t, []notifications.PostCommitIntent{
+				notifications.DaemonWorkCommitted{MachineID: machineID},
+			}, collector.intents)
 		})
 	}
 }

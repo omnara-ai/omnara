@@ -582,13 +582,17 @@ func TestDeferredQueueDoesNotRegainOldPosition(t *testing.T) {
 	u, h := f.handle(t, agent)
 	receiveCommand(t, h, "queued", "first")
 	require.NoError(t, u.Commit(ctx, "queue first input"))
-	_, err := f.pool.Exec(ctx, `UPDATE agent_wakeups SET ready_at=statement_timestamp()+interval '1 hour' WHERE agent_id=$1`, agent)
+	_, err := f.pool.Exec(ctx,
+		`UPDATE agent_wakeups SET ready_at=statement_timestamp()+interval '1 hour' WHERE agent_id=$1`, agent)
 	require.NoError(t, err)
 	u, h = f.handle(t, agent)
 	next := receiveCommand(t, h, "queued", "after deferral")
 	require.NoError(t, u.Commit(ctx, "queue following input"))
 	var ready, observed time.Time
-	require.NoError(t, f.pool.QueryRow(ctx, `SELECT ready_at,statement_timestamp() FROM agent_wakeups WHERE agent_id=$1`, agent).Scan(&ready, &observed))
+	require.NoError(t,
+		f.pool.QueryRow(ctx,
+			`SELECT ready_at,statement_timestamp() FROM agent_wakeups WHERE agent_id=$1`, agent).
+			Scan(&ready, &observed))
 	require.False(t, ready.Before(next.QueuedAt), "a new arrival cannot restore a position from before the deferral")
 	require.False(t, ready.After(observed), "the new arrival wakes the agent")
 }
@@ -649,7 +653,8 @@ hour',statement_timestamp())`, a)
 	require.NoError(t, err)
 	require.True(t, released)
 	require.NoError(t, u.Commit(t.Context(), "release queued input"))
-	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT ready_at FROM agent_wakeups WHERE agent_id=$1`, a).Scan(&later))
+	require.NoError(t,
+		f.pool.QueryRow(t.Context(), `SELECT ready_at FROM agent_wakeups WHERE agent_id=$1`, a).Scan(&later))
 	require.True(t, ready.Equal(later))
 
 	u, h = f.handle(t, a)

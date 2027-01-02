@@ -263,7 +263,8 @@ WHERE e.agent_id=$1 AND e.event_kind='tool_result' AND r.id=$2 AND c.id=$3 AND c
 		claim.AgentID, claim.RuntimeLock.ID, attempt.ID).Scan(&watermark))
 	require.Equal(t, watermark, attempt.InputEventSequence)
 	require.Equal(t, watermark, claim.Model.Prepared.Snapshot.InputEventSequence)
-	require.False(t, claim.Model.Prepared.Snapshot.NoToolResults(claim.AgentID), "the completed batch must be visible at the preparation boundary")
+	require.False(t, claim.Model.Prepared.Snapshot.NoToolResults(claim.AgentID),
+		"the completed batch must be visible at the preparation boundary")
 }
 
 func databaseToolClaimFixture(t *testing.T, calls []model.ToolCall, extra string) (kernelFixture, uuid.UUID) {

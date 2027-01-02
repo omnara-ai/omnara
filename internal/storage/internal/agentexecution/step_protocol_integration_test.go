@@ -350,7 +350,9 @@ func TestPostToolAnswerPublishesOnlyWaitingInputs(t *testing.T) {
 			tx, err := f.pool.Begin(t.Context())
 			require.NoError(t, err)
 			defer func() { _ = tx.Rollback(t.Context()) }()
-			diff, err := agentexecution.CompareExecutionHead(t.Context(), tx, agentexecution.AgentRoute{AgentID: a, ProjectID: f.project, RootAgentID: a})
+			diff, err := agentexecution.CompareExecutionHead(t.Context(), tx, agentexecution.AgentRoute{
+				AgentID: a, ProjectID: f.project, RootAgentID: a,
+			})
 			require.NoError(t, err)
 			require.Empty(t, diff)
 			require.NoError(t, tx.Rollback(t.Context()))

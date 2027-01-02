@@ -84,7 +84,9 @@ func TestToolBatchRetainsDeferredAndAsyncOwnership(t *testing.T) {
 	require.NoError(t, u.Rollback(t.Context()))
 }
 
-func finishSingleTool(t *testing.T, f executionFixture, a uuid.UUID) (agentexecution.ToolCompletion, agentexecution.CompletedTool) {
+func finishSingleTool(
+	t *testing.T, f executionFixture, a uuid.UUID,
+) (agentexecution.ToolCompletion, agentexecution.CompletedTool) {
 	t.Helper()
 	u, _, work, prepared := claimPreparedStep(t, f)
 	require.NoError(t, u.Commit(t.Context(), "claim model"))
