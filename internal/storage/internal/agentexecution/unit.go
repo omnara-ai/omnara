@@ -113,7 +113,10 @@ func (u *Unit) Commit(ctx context.Context, operation string) (err error) {
 // CommitWithReceipt resolves a lost acknowledgement using a read-only
 // check of an identity unique to this transaction. Only a positive match
 // permits the same post-commit notifications as an acknowledged commit.
-func (u *Unit) CommitWithReceipt(ctx context.Context, operation string, confirm func(context.Context) (bool, error)) error {
+func (u *Unit) CommitWithReceipt(
+	ctx context.Context, operation string,
+	confirm func(context.Context) (bool, error),
+) error {
 	commitErr := u.Commit(ctx, operation)
 	if !errors.Is(commitErr, storeerr.ErrCommitOutcomeUnknown) {
 		return commitErr

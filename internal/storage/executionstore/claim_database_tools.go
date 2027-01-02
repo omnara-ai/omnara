@@ -94,7 +94,8 @@ func (s *Store) completeClaimedDatabaseTools(
 		return nil
 	}
 	if prepared.wholeBatch {
-		next, err := h.CompleteClaimedToolBatch(ctx, agentexecution.RuntimeRecord(claim.RuntimeLock), claim.Tool.ModelOutputID,
+		next, err := h.CompleteClaimedToolBatch(ctx,
+			agentexecution.RuntimeRecord(claim.RuntimeLock), claim.Tool.ModelOutputID,
 			prepared.databaseRows, complete)
 		if err != nil {
 			return nil, nil, err

@@ -53,7 +53,10 @@ func executionClaim(
 		return ModelCallClaim{}, nil
 	}
 	if prepared.Record != nil {
-		return ModelCallClaim{Context: modelCallContextRecordFromSQLC(*prepared.Record), Claimed: prepared.Claimed, Created: prepared.Created}, nil
+		return ModelCallClaim{
+			Context: modelCallContextRecordFromSQLC(*prepared.Record),
+			Claimed: prepared.Claimed, Created: prepared.Created,
+		}, nil
 	}
 	record, err := loadModelCallContextByID(
 		ctx,

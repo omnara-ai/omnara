@@ -535,5 +535,8 @@ func (h *Handle) queueCloseToolInteractions(ctx context.Context, batch *pipeline
 			AgentID: h.route.AgentID, ToolID: toolID,
 		}})
 
-	queueLists(batch, interactions, func(_ int, rows []executiondb.CloseExecutionToolInteractionsRow) error { *closed = rows; return nil })
+	queueLists(batch, interactions, func(_ int, rows []executiondb.CloseExecutionToolInteractionsRow) error {
+		*closed = rows
+		return nil
+	})
 }

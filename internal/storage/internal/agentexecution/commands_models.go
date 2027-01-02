@@ -408,7 +408,9 @@ func (h *Handle) ResumeModel(ctx context.Context, runtimeID, predecessorID uuid.
 		}
 		latest := predecessor
 		if id != predecessor.ID {
-			latest, err = q.ReadExecutionAttempt(ctx, h.unit.DB(), executiondb.ReadExecutionAttemptParams{AgentID: h.route.AgentID, ID: id})
+			latest, err = q.ReadExecutionAttempt(ctx, h.unit.DB(), executiondb.ReadExecutionAttemptParams{
+				AgentID: h.route.AgentID, ID: id,
+			})
 			if err != nil {
 				return PreparedModel{}, err
 			}

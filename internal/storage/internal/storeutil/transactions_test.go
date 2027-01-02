@@ -179,7 +179,9 @@ func TestRetryTransactionLogsOneBoundedSummary(t *testing.T) {
 }
 
 func TestUnknownCommitIsNotRetriedOnReceiptConflict(t *testing.T) {
-	for _, cause := range []error{&pgconn.PgError{Code: "40001"}, &pgconn.PgError{Code: "40P01"}, storeutil.ErrRetryTransaction} {
+	for _, cause := range []error{
+		&pgconn.PgError{Code: "40001"}, &pgconn.PgError{Code: "40P01"}, storeutil.ErrRetryTransaction,
+	} {
 		require.Empty(t, storeutil.RetryableTransactionSQLState(errors.Join(storeerr.ErrCommitOutcomeUnknown, cause)))
 	}
 }

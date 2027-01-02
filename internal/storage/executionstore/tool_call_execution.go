@@ -244,7 +244,9 @@ func (s *Store) executeToolCallCommand(
 	finish := input.Completion.Begin(ctx, step != StepRetained)
 	finished := false
 	defer func() { finish(finished) }()
-	if err := s.commitToolWork(ctx, unit, "execute tool call", input.ProjectID, input.AgentID, toolTx.resolveCommitted); err != nil {
+	if err := s.commitToolWork(
+		ctx, unit, "execute tool call", input.ProjectID, input.AgentID, toolTx.resolveCommitted,
+	); err != nil {
 		return ExecuteToolCallResult{}, err
 	}
 	finished = step != StepRetained
@@ -264,7 +266,9 @@ func (s *Store) commitToolWork(ctx context.Context, unit *agentexecution.Unit, o
 		// COMMIT can still be in flight. Wait for its agent lock in a standalone
 		// statement. The immutable receipt must be read in a later snapshot,
 		// after the original writer is known to have committed or aborted.
-		if _, err := s.q.LockAgentInProject(ctx, dbsqlc.LockAgentInProjectParams{ProjectID: projectID, ID: agentID}); err != nil {
+		if _, err := s.q.LockAgentInProject(ctx, dbsqlc.LockAgentInProjectParams{
+			ProjectID: projectID, ID: agentID,
+		}); err != nil {
 			return false, err
 		}
 		return confirm(ctx)

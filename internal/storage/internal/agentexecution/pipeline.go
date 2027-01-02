@@ -137,12 +137,6 @@ func queueExec(p *pipeline, results batchExecs, action string) {
 	})
 }
 
-func sendRow[T any](ctx context.Context, p *pipeline, results batchRows[T]) (T, error) {
-	row := queueRow(p, results)
-	err := p.send(ctx)
-	return *row, err
-}
-
 type executionFacts struct {
 	scope       executiondb.LoadExecutionFactsRow
 	contexts    []executiondb.LoadExecutionContextsRow
@@ -150,7 +144,10 @@ type executionFacts struct {
 	checkpoints []executiondb.LoadExecutionPendingCheckpointRow
 }
 
-func (p *pipeline) queueFacts(ctx context.Context, route AgentRoute, head ExecutionHead, known ...executiondb.LoadExecutionContextsRow) *executionFacts {
+func (p *pipeline) queueFacts(
+	ctx context.Context, route AgentRoute, head ExecutionHead,
+	known ...executiondb.LoadExecutionContextsRow,
+) *executionFacts {
 	facts := &executionFacts{}
 	q := executiondb.New()
 	queueRows(p, q.LoadExecutionFacts(ctx, p, []executiondb.LoadExecutionFactsParams{{AgentID: route.AgentID,

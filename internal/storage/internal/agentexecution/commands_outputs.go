@@ -355,7 +355,10 @@ func (h *Handle) replayOutput(ctx context.Context, contextID uuid.UUID, tools []
 		{AgentID: h.route.AgentID, ContextID: contextID},
 	})
 	queueRows(batch, outputs, func(_ int, row executiondb.FindExecutionOutputRow) error { output = row; return nil })
-	queueLists(batch, proposals, func(_ int, rows []executiondb.ReadExecutionProposalsRow) error { stored = rows; return nil })
+	queueLists(batch, proposals, func(_ int, rows []executiondb.ReadExecutionProposalsRow) error {
+		stored = rows
+		return nil
+	})
 	if err := batch.send(ctx); err != nil {
 		return AcceptedOutput{}, err
 	}

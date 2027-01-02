@@ -126,7 +126,9 @@ func (h *Handle) Claim(
 			if boundary == nil {
 				return ClaimedWork{}, ErrInvalidState
 			}
-			prepared, err := h.prepareFencedModel(ctx, m, *boundary, PrepareModelInput{RuntimeLockID: acquired.ID, Selected: *result.Selection.Model})
+			prepared, err := h.prepareFencedModel(ctx, m, *boundary, PrepareModelInput{
+				RuntimeLockID: acquired.ID, Selected: *result.Selection.Model,
+			})
 			if err != nil {
 				return ClaimedWork{}, err
 			}

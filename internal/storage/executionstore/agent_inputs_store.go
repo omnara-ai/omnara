@@ -144,7 +144,9 @@ func (s *Store) claimNextAgentWork(
 				return executionResult{ClaimedAgentWork{}, false}, err
 			}
 			started := time.Now() //nolint:omnaralint // Monotonic lease budget.
-			work, err := h.Claim(ctx, agentexecution.ClaimInput{WorkerID: input.WorkerProcessID, LeaseDuration: input.LeaseDuration, PrepareModel: prepare})
+			work, err := h.Claim(ctx, agentexecution.ClaimInput{
+				WorkerID: input.WorkerProcessID, LeaseDuration: input.LeaseDuration, PrepareModel: prepare,
+			})
 			if err != nil {
 				return executionResult{ClaimedAgentWork{}, false}, err
 			}
@@ -182,7 +184,7 @@ func (s *Store) claimNextAgentWork(
 			// Completed tool results identify this commit. They cannot establish
 			// ownership of a model lease, which still follows ordinary recovery.
 			if claim.StepDisposition == StepFinished && len(completed) > 0 {
-				err = s.commitToolWork(ctx, unit, "claim agent work", route.ProjectID, route.AgentID, func(ctx context.Context) (bool, error) {
+				confirm := func(ctx context.Context) (bool, error) {
 					for _, tool := range completed {
 						ok, err := tool.resolveCommitted(ctx)
 						if err != nil || !ok {
@@ -190,7 +192,8 @@ func (s *Store) claimNextAgentWork(
 						}
 					}
 					return true, nil
-				})
+				}
+				err = s.commitToolWork(ctx, unit, "claim agent work", route.ProjectID, route.AgentID, confirm)
 			} else {
 				err = unit.Commit(ctx, "claim agent work")
 			}

@@ -242,7 +242,10 @@ func (s *Store) CompleteToolCall(
 			if !completed.Changed {
 				return record, nil
 			}
-			if err := s.commitToolWork(ctx, unit, "complete tool call", record.ProjectID, record.AgentID, s.toolReceipt(record, completed.ResultID)); err != nil {
+			if err := s.commitToolWork(
+				ctx, unit, "complete tool call", record.ProjectID, record.AgentID,
+				s.toolReceipt(record, completed.ResultID),
+			); err != nil {
 				return ToolCallRecord{}, err
 			}
 			return record, nil
@@ -374,7 +377,10 @@ func (s *Store) CompleteCustomToolCall(
 			if err != nil {
 				return CompleteCustomToolCallResult{}, err
 			}
-			if err := s.commitToolWork(ctx, unit, "complete custom tool call", result.ToolCall.ProjectID, result.ToolCall.AgentID, s.toolReceipt(result.ToolCall, result.resultID)); err != nil {
+			if err := s.commitToolWork(
+				ctx, unit, "complete custom tool call", result.ToolCall.ProjectID, result.ToolCall.AgentID,
+				s.toolReceipt(result.ToolCall, result.resultID),
+			); err != nil {
 				return CompleteCustomToolCallResult{}, err
 			}
 			if timedOut {
