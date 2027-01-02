@@ -475,7 +475,7 @@ func (t *toolCallTransaction) replayResult(ctx context.Context, commandResult an
 		if err != nil {
 			return ExecuteToolCallResult{}, err
 		}
-		finished, transferred, err := h.ResolveToolBatch(ctx, t.input.BatchOutputID)
+		finished, transferred, err := h.ResolveToolBatch(ctx, t.input.RuntimeLockID, t.input.BatchOutputID)
 		if err != nil {
 			return ExecuteToolCallResult{}, err
 		}

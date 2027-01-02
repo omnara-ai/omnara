@@ -518,8 +518,17 @@ func (h *Handle) FinishToolBatch(ctx context.Context, runtimeID, outputID uuid.U
 	return r.finished, r.transferred, err
 }
 
-func (h *Handle) ResolveToolBatch(ctx context.Context, outputID uuid.UUID) (bool, bool, error) {
-	ownership, err := executiondb.New().ExecutionToolBatchOwnership(
+func (h *Handle) ResolveToolBatch(ctx context.Context, runtimeID, outputID uuid.UUID) (bool, bool, error) {
+	// Cancellation can complete the last tool while leaving this worker responsible
+	// for release. Only a replay needs to check the original lease independently.
+	q := executiondb.New()
+	_, err := q.ReadExecutionRuntime(ctx, h.unit.DB(), executiondb.ReadExecutionRuntimeParams{
+		AgentID: h.route.AgentID, ID: &runtimeID,
+	})
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return false, false, err
+	}
+	ownership, err := q.ExecutionToolBatchOwnership(
 		ctx, h.unit.DB(), executiondb.ExecutionToolBatchOwnershipParams{AgentID: h.route.AgentID, OutputID: &outputID},
 	)
 	if err != nil {
