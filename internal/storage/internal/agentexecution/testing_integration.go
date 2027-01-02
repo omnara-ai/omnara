@@ -4,10 +4,10 @@ package agentexecution
 
 import (
 	"context"
-	"github.com/jackc/pgx/v5"
 	"io"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/omnara-ai/omnara/internal/storage/internal/lifecyclelock"
 )
 

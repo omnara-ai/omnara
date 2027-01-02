@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/omnara-ai/omnara/internal/webaccess"
 	"io"
 	"sort"
 	"strconv"
@@ -39,6 +38,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/testutil/storagefixture"
 	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
 	"github.com/omnara-ai/omnara/internal/toolpermission"
+	"github.com/omnara-ai/omnara/internal/webaccess"
 	"github.com/stretchr/testify/require"
 )
 

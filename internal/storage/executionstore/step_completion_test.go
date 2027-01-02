@@ -2,11 +2,12 @@ package executionstore
 
 import (
 	"context"
-	"github.com/stretchr/testify/require"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestStepCompletionCoordinatesLeaseLoss(t *testing.T) {
