@@ -92,6 +92,7 @@ func TestCreditRefusalRetriesWithAffordableOutputTokens(t *testing.T) {
 				providerModelSlug:           "affordable",
 				capabilities:                model.Capabilities{ContextWindowTokens: 1_000_000, MaxOutputTokens: new(128_000)},
 				bodyIncludesMaxOutputTokens: true,
+				mayReportAffordableOutput:   true,
 				errs: []error{model.ProviderError{
 					Kind: model.ErrorKindBillingAccount, Source: "fixture", Message: "requires more credits",
 					AffordableOutputTokens: new(test.affordable),
@@ -163,6 +164,10 @@ func TestCreditRefusalRetriesWithAffordableOutputTokens(t *testing.T) {
 				maxOutputTokens = append(maxOutputTokens, responded.Policy.MaxOutputTokens)
 			}
 			require.Equal(t, test.wantMaxOutputTokens, maxOutputTokens)
+			if len(client.responded) == 2 {
+				require.NotEmpty(t, client.responded[0].Bundle.Messages)
+				require.Equal(t, client.responded[0].Bundle, client.responded[1].Bundle)
+			}
 			var succeeded, total int
 			require.NoError(t, f.Pool.QueryRow(ctx, `
 				SELECT count(*) FILTER (WHERE state = 'succeeded'), count(*)

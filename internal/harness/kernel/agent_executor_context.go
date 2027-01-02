@@ -37,7 +37,7 @@ const (
 type modelStep struct {
 	State               modelStepState
 	Context             executionstore.ModelCallContextRecord
-	Bundle              modelcontext.Bundle
+	ToolSpecs           []modelcontext.ToolSpec
 	Envelope            modelenvelope.ResponseEnvelope
 	Response            model.Response
 	Resolved            model.ResolvedClient
@@ -286,6 +286,14 @@ func (e AgentExecutor) executeModelStep(
 		}
 		return e.enterContextMaintenance(ctx, input, claim, resolved, trigger, false, model.Response{})
 	}
+	// Only routes that report an affordable limit need the original input
+	// for a possible resend. Otherwise release the transcript during inference.
+	var retryInput *model.PrepareForSendInput
+	if prepared.MayReportAffordableOutput {
+		retryInput = &prepare
+	}
+	toolSpecs := bundle.ToolSpecs
+	fingerprint, omissions := prepared.InputFingerprint, prepared.MediaOmissions
 	request := model.Request{
 		ProviderRequest: prepared.Body,
 		SaveGenerationID: func(ctx context.Context, generationID string) error {
@@ -298,7 +306,7 @@ func (e AgentExecutor) executeModelStep(
 				ctx, input.AgentID, input.RuntimeLockID, claim.Context.ID,
 			)
 		},
-		ResendsWithAffordableOutput: true,
+		ResendsWithAffordableOutput: retryInput != nil,
 	}
 	var streamSink *harnessStreamSink
 	if claim.Context.AttemptNumber == 1 {
@@ -325,16 +333,18 @@ func (e AgentExecutor) executeModelStep(
 	response, err := client.Respond(callCtx, request)
 	resent := false
 	published := heldErrors != nil && heldErrors.output
-	if affordableOutputTokens, ok := model.AffordableOutputTokens(err); ok && !published && !response.Billed() {
-		prepare.Policy.MaxOutputTokens = affordableOutputTokens
-		if retry, retryErr := model.PrepareForSend(ctx, client, prepare); retryErr == nil {
+	if affordableOutputTokens, ok := model.AffordableOutputTokens(err); ok && retryInput != nil &&
+		!published && !response.Billed() {
+		retryInput.Policy.MaxOutputTokens = affordableOutputTokens
+		if retry, retryErr := model.PrepareForSend(ctx, client, *retryInput); retryErr == nil {
 			callOpen, clearErr := request.ClearGenerationID(ctx)
 			if clearErr != nil {
 				heldErrors.release(ctx)
 				return modelStep{}, clearErr
 			}
 			if callOpen {
-				prepared, request.ProviderRequest = retry, retry.Body
+				fingerprint, omissions = retry.InputFingerprint, retry.MediaOmissions
+				request.ProviderRequest = retry.Body
 				request.ResendsWithAffordableOutput = false
 				if heldErrors != nil {
 					request.DeltaSink = heldErrors.next
@@ -344,7 +354,7 @@ func (e AgentExecutor) executeModelStep(
 			}
 		}
 	}
-	prepared.MediaOmissions.Log(callCtx)
+	omissions.Log(callCtx)
 	if !resent {
 		heldErrors.release(ctx)
 	}
@@ -383,12 +393,12 @@ func (e AgentExecutor) executeModelStep(
 		)
 	}
 	if !response.InputTokensCumulative {
-		envelope.InputFingerprint = prepared.InputFingerprint
+		envelope.InputFingerprint = fingerprint
 	}
 	envelope.ProviderBaseURL = resolved.BaseURL
 	step := modelStep{
 		Context:             claim.Context,
-		Bundle:              bundle,
+		ToolSpecs:           toolSpecs,
 		Envelope:            envelope,
 		Response:            response,
 		Resolved:            resolved,

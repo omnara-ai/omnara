@@ -771,6 +771,7 @@ type sequenceKernelModel struct {
 	afterRespond                         func(model.Response)
 	streamEvents                         []model.StreamEvent
 	bodyIncludesMaxOutputTokens          bool
+	mayReportAffordableOutput            bool
 }
 
 type modelcontextSnapshot struct {
@@ -874,7 +875,9 @@ func (m *sequenceKernelModel) Prepare(_ context.Context, input model.PrepareInpu
 	if estimate <= 0 {
 		estimate = modelcontext.EstimateSerializedTextTokens(body)
 	}
-	return model.PreparedRequest{Body: body, InputTokenEstimate: estimate}, nil
+	return model.PreparedRequest{
+		Body: body, InputTokenEstimate: estimate, MayReportAffordableOutput: m.mayReportAffordableOutput,
+	}, nil
 }
 
 func isCompactionRequestBundle(bundle modelcontext.Bundle) bool {

@@ -198,6 +198,10 @@ type PreparedRequest struct {
 	RenderedMedia          []modelcontext.RenderedMedia
 	MediaOmissions         MediaOmissions
 	UsesProviderInputUsage bool
+
+	// MayReportAffordableOutput lets the caller retain the exact input for a
+	// smaller resend only when the route can return AffordableOutputTokens.
+	MayReportAffordableOutput bool
 }
 
 type PrepareForSendInput struct {

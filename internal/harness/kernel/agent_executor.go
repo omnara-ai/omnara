@@ -98,7 +98,7 @@ func (e AgentExecutor) ExecuteModelWork(ctx context.Context, input ModelWorkExec
 			step.Context,
 			step.Response.ProviderRequestID,
 			step.Envelope,
-			step.Bundle.ToolSpecs,
+			step.ToolSpecs,
 			step.StreamedToolCallIDs,
 		); err != nil {
 			return fmt.Errorf("record tool-call source event: %w", err)
