@@ -21,7 +21,7 @@ export function CreateAgentForm() {
   const linkedTemplate = agentTemplates.find((template) => template.id === search.template)
 
   if (toolCatalog.isPending) return <FullPageSpinner />
-  if (toolCatalog.isError)
+  if (toolCatalog.isLoadingError)
     throw new Error('Failed to load tool catalog', { cause: toolCatalog.error })
   if (!templatesReady) return <FullPageSpinner />
 

@@ -1,0 +1,613 @@
+package geminiinteractions
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+
+	"github.com/omnara-ai/omnara/internal/jsoncanonical"
+	"github.com/omnara-ai/omnara/internal/model"
+	"github.com/omnara-ai/omnara/internal/model/apivariantbody"
+	"github.com/omnara-ai/omnara/internal/model/geminioptions"
+	"github.com/omnara-ai/omnara/internal/modelcontext"
+	"github.com/omnara-ai/omnara/internal/modelenvelope"
+	"github.com/omnara-ai/omnara/internal/modelprotocol"
+	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+)
+
+var toolNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.:-]{0,63}$`)
+
+func (p protocol) BuildPayload(input model.PrepareInput) (any, error) {
+	c := p.client
+	providerModelSlug := normalizedModelSlug(c.RequestedProviderModelSlug())
+	if providerModelSlug == "" {
+		return nil, errors.New("gemini-interactions provider model slug is required")
+	}
+	supportsTools := c.ModelCapabilities.SupportsTools
+	if input.Policy.SupportsTools != nil {
+		supportsTools = input.Policy.SupportsTools
+	}
+	if supportsTools != nil && !*supportsTools && len(input.Context.ToolSpecs) > 0 {
+		return nil, errors.New("gemini-interactions model does not support tools")
+	}
+	if err := validateToolNames(input.Context.ToolSpecs); err != nil {
+		return nil, err
+	}
+	options, err := geminioptions.DecodeAPIVariantOptions(c.APIVariantOptions)
+	if err != nil {
+		return nil, err
+	}
+	supportsReasoning := c.ModelCapabilities.SupportsReasoning
+	if input.Policy.SupportsReasoning != nil {
+		supportsReasoning = *input.Policy.SupportsReasoning
+	}
+	steps, err := buildInputSteps(
+		input,
+		model.ProviderReplayIdentityForClient(c.ModelProviderConfigID, c),
+	)
+	if err != nil {
+		return nil, err
+	}
+	payload := interactionRequest{
+		Model:             providerModelSlug,
+		Store:             false,
+		Stream:            true,
+		SystemInstruction: strings.TrimSpace(modelcontext.ProjectedSystemPrompt(input.Context)),
+		Input:             steps,
+		Tools:             buildTools(input.Context.ToolSpecs),
+	}
+	generationConfig, err := buildGenerationConfig(
+		options["generation_config"],
+		input.Policy,
+		supportsReasoning,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if len(generationConfig) > 0 {
+		payload.GenerationConfig = generationConfig
+	}
+	payload.Options = options
+	payload.Options.Exclude("model", "store", "stream", "system_instruction", "input", "tools", "generation_config")
+	return payload, nil
+}
+
+type interactionRequest struct {
+	Options           apivariantbody.Options     `json:",embed"`
+	Model             string                     `json:"model"`
+	Store             bool                       `json:"store"`
+	Stream            bool                       `json:"stream"`
+	SystemInstruction string                     `json:"system_instruction,omitempty"`
+	Input             []any                      `json:"input"`
+	Tools             []interactionTool          `json:"tools,omitempty"`
+	GenerationConfig  map[string]json.RawMessage `json:"generation_config,omitempty"`
+}
+
+type interactionTool struct {
+	Type        string          `json:"type"`
+	Name        string          `json:"name"`
+	Description string          `json:"description,omitempty"`
+	Parameters  json.RawMessage `json:"parameters"`
+}
+
+type userInputStep struct {
+	Type    string `json:"type"`
+	Content []any  `json:"content"`
+}
+
+type modelOutputStep struct {
+	Type    string `json:"type"`
+	Content []any  `json:"content"`
+}
+
+type functionCallStep struct {
+	Type      string          `json:"type"`
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments"`
+}
+
+type thoughtStep struct {
+	Type      string `json:"type"`
+	Signature string `json:"signature"`
+}
+
+type functionResultStep struct {
+	Type    string `json:"type"`
+	CallID  string `json:"call_id"`
+	Name    string `json:"name,omitempty"`
+	IsError bool   `json:"is_error,omitempty"`
+	Result  any    `json:"result"`
+}
+
+func validateToolNames(specs []modelcontext.ToolSpec) error {
+	for _, spec := range specs {
+		if !toolNamePattern.MatchString(spec.Name) {
+			return fmt.Errorf("tool name %q is invalid for gemini-interactions", spec.Name)
+		}
+	}
+	return nil
+}
+
+func buildTools(specs []modelcontext.ToolSpec) []interactionTool {
+	loaded := modelcontext.LoadedToolSpecs(specs)
+	deferred := modelcontext.DeferredToolSpecs(specs)
+	capacity := len(loaded)
+	if len(deferred) > 0 {
+		capacity++
+	}
+	if capacity == 0 {
+		return nil
+	}
+	tools := make([]interactionTool, 0, capacity)
+	for _, spec := range loaded {
+		tools = append(tools, interactionTool{
+			Type:        "function",
+			Name:        spec.Name,
+			Description: spec.Description,
+			Parameters:  toolInputSchema(spec),
+		})
+	}
+	if len(deferred) > 0 {
+		tools = append(tools, callDeferredToolDefinition())
+	}
+	return tools
+}
+
+func toolInputSchema(spec modelcontext.ToolSpec) json.RawMessage {
+	if len(bytes.TrimSpace(spec.InputSchema)) == 0 {
+		return json.RawMessage(`{"type":"object","properties":{}}`)
+	}
+	return spec.InputSchema
+}
+
+func buildGenerationConfig(
+	rawExisting json.RawMessage,
+	policy model.RequestPolicy,
+	supportsReasoning bool,
+) (map[string]json.RawMessage, error) {
+	config, err := geminioptions.DecodeGenerationConfig(rawExisting)
+	if err != nil {
+		return nil, err
+	}
+	if policy.MaxOutputTokens > 0 {
+		encoded, err := json.Marshal(policy.MaxOutputTokens)
+		if err != nil {
+			return nil, err
+		}
+		config["max_output_tokens"] = encoded
+	} else {
+		delete(config, "max_output_tokens")
+	}
+	if !supportsReasoning {
+		delete(config, "thinking_level")
+		delete(config, "thinking_summaries")
+		return config, nil
+	}
+	effort := strings.ToLower(strings.TrimSpace(policy.ReasoningEffort))
+	if effort == "" {
+		if _, hasSummaries := config["thinking_summaries"]; !hasSummaries {
+			config["thinking_summaries"] = json.RawMessage(`"auto"`)
+		}
+		return config, nil
+	}
+	encodedLevel, err := json.Marshal(effort)
+	if err != nil {
+		return nil, err
+	}
+	config["thinking_level"] = encodedLevel
+	if effort == "none" {
+		config["thinking_summaries"] = json.RawMessage(`"none"`)
+	} else {
+		config["thinking_summaries"] = json.RawMessage(`"auto"`)
+	}
+	return config, nil
+}
+
+type toolCallRef struct {
+	id   string
+	name string
+}
+
+func buildInputSteps(
+	input model.PrepareInput,
+	replayIdentity modelenvelope.ProviderReplayIdentity,
+) ([]any, error) {
+	bundle, policy := input.Context, input.Policy
+	history, err := input.History()
+	if err != nil {
+		return nil, fmt.Errorf("build gemini-interactions history: %w", err)
+	}
+	deferredNames := deferredToolNames(bundle.ToolSpecs)
+
+	capacity := len(bundle.Messages) + len(bundle.ToolResults)*2
+	if bundle.ContextCheckpoint != nil {
+		capacity++
+	}
+	steps := make([]any, 0, capacity)
+	if checkpoint := bundle.ContextCheckpoint; checkpoint != nil {
+		steps = append(steps, userInputStep{
+			Type:    "user_input",
+			Content: []any{textContent{Type: "text", Text: modelcontext.ProjectedCheckpointContent(*checkpoint)}},
+		})
+	}
+	for _, entry := range history {
+		if entry.Message.Role == modelprotocol.RoleAssistant {
+			modelSteps, callRefs, buildErr := modelStepsForEntry(
+				entry.Message,
+				entry.AssistantContent,
+				entry.ToolResults,
+				replayIdentity,
+				policy,
+				deferredNames,
+			)
+			if buildErr != nil {
+				return nil, buildErr
+			}
+			steps = append(steps, modelSteps...)
+			for _, result := range entry.ToolResults {
+				ref, ok := callRefs[result.ProviderCallID]
+				if !ok {
+					name := result.Name
+					if deferredNames[name] {
+						name = callDeferredToolName()
+					}
+					ref = toolCallRef{id: result.ProviderCallID, name: name}
+				}
+				step, buildErr := buildFunctionResultStep(result, ref)
+				if buildErr != nil {
+					return nil, buildErr
+				}
+				steps = append(steps, step)
+			}
+			continue
+		}
+		userContent := renderContentBlocks(entry.UserContent)
+		if len(userContent) > 0 {
+			steps = append(steps, userInputStep{
+				Type:    "user_input",
+				Content: userContent,
+			})
+		}
+	}
+	if len(steps) == 0 {
+		steps = append(steps, userInputStep{
+			Type:    "user_input",
+			Content: []any{textContent{Type: "text", Text: "Continue."}},
+		})
+	}
+	return steps, nil
+}
+
+func renderContentBlocks(parts []modelcontext.ContentBlock) []any {
+	out := make([]any, 0, len(parts))
+	for _, part := range parts {
+		if part.Media != nil {
+			if rendered, ok := interactionMediaContent(*part.Media); ok {
+				if ref := modelcontext.ArtifactPublicID(part.ArtifactID); ref != "" {
+					out = append(out, textContent{Type: "text", Text: "artifact_id: " + ref})
+				}
+				out = append(out, rendered)
+				continue
+			}
+		}
+		if text := part.VisibleText(); text != "" {
+			out = append(out, textContent{Type: "text", Text: text})
+		}
+	}
+	return out
+}
+
+func buildFunctionResultStep(
+	result modelcontext.HistoryToolResult,
+	ref toolCallRef,
+) (functionResultStep, error) {
+	step := functionResultStep{
+		Type:    "function_result",
+		CallID:  ref.id,
+		Name:    ref.name,
+		IsError: result.Outcome == executionstore.ToolResultOutcomeFailed,
+	}
+	if result.ToolSearch != nil {
+		// Encoded as a string because Gemini reads $ref in a structured result as a media reference.
+		encoded, err := json.Marshal(result.ToolSearch)
+		if err != nil {
+			return functionResultStep{}, err
+		}
+		step.Result = string(encoded)
+		return step, nil
+	}
+	blocks := renderContentBlocks(result.Blocks)
+	texts := make([]string, 0, len(blocks))
+	for _, block := range blocks {
+		if text, ok := block.(textContent); ok {
+			texts = append(texts, text.Text)
+		}
+	}
+	switch {
+	case len(blocks) == 0 && step.IsError:
+		step.Result = "Tool execution failed."
+	case len(texts) == len(blocks):
+		step.Result = strings.Join(texts, "\n")
+	default:
+		step.Result = blocks
+	}
+	return step, nil
+}
+
+func modelStepsForEntry(
+	source modelcontext.Message,
+	entries []modelcontext.AssistantContentEntry,
+	results []modelcontext.HistoryToolResult,
+	replayIdentity modelenvelope.ProviderReplayIdentity,
+	policy model.RequestPolicy,
+	deferredNames map[string]bool,
+) ([]any, map[string]toolCallRef, error) {
+	if policy.AllowsProviderReplay(source.Sequence) {
+		if steps, callRefs, ok := completeInteractionsReplay(
+			source,
+			entries,
+			replayIdentity,
+		); ok {
+			return steps, callRefs, nil
+		}
+	}
+	steps := make([]any, 0, len(entries)+1)
+	callRefs := make(map[string]toolCallRef, len(results))
+	for _, entry := range entries {
+		if _, ok := entry.(modelcontext.AssistantToolCallEntry); ok {
+			steps = append(steps, thoughtStep{Type: "thought", Signature: model.GeminiSkipThoughtSignature})
+			break
+		}
+	}
+	var pendingOutput []any
+	flushModelOutput := func() {
+		if len(pendingOutput) == 0 {
+			return
+		}
+		steps = append(steps, modelOutputStep{
+			Type:    "model_output",
+			Content: pendingOutput,
+		})
+		pendingOutput = nil
+	}
+	for _, entry := range entries {
+		switch entry := entry.(type) {
+		case modelcontext.AssistantToolCallEntry:
+			flushModelOutput()
+			wireName := entry.ToolCall.Name
+			wireArgs := entry.ToolCall.Input
+			if deferredNames[wireName] {
+				wrapped, err := wrapDeferredToolCall(wireName, wireArgs)
+				if err != nil {
+					return nil, nil, err
+				}
+				wireName = callDeferredToolName()
+				wireArgs = wrapped
+			}
+			if len(bytes.TrimSpace(wireArgs)) == 0 {
+				wireArgs = json.RawMessage(`{}`)
+			}
+			steps = append(steps, functionCallStep{
+				Type:      "function_call",
+				ID:        entry.ToolCall.ProviderCallID,
+				Name:      wireName,
+				Arguments: wireArgs,
+			})
+			callRefs[entry.ToolCall.ProviderCallID] = toolCallRef{
+				id:   entry.ToolCall.ProviderCallID,
+				name: wireName,
+			}
+		case modelcontext.AssistantBlockEntry:
+			pendingOutput = append(pendingOutput, renderContentBlocks([]modelcontext.ContentBlock{entry.ContentBlock})...)
+		default:
+			return nil, nil, fmt.Errorf("unsupported assistant content entry %T", entry)
+		}
+	}
+	flushModelOutput()
+	return steps, callRefs, nil
+}
+
+func callDeferredToolName() string {
+	return callDeferredToolDefinition().Name
+}
+
+type interactionReplaySemantic struct {
+	kind       string
+	text       string
+	callID     string
+	name       string
+	wireCallID string
+	wireName   string
+	input      json.RawMessage
+}
+
+func completeInteractionsReplay(
+	source modelcontext.Message,
+	entries []modelcontext.AssistantContentEntry,
+	target modelenvelope.ProviderReplayIdentity,
+) ([]any, map[string]toolCallRef, bool) {
+	if !interactionsReplayCompatible(source.ProviderReplaySource, target) {
+		return nil, nil, false
+	}
+	var rawSteps []json.RawMessage
+	if err := json.Unmarshal(source.ProviderReplay, &rawSteps); err != nil || len(rawSteps) == 0 {
+		return nil, nil, false
+	}
+	replayed, hasReasoning, ok := interactionReplaySemantics(rawSteps)
+	if !ok {
+		return nil, nil, false
+	}
+	canonical, ok := canonicalInteractionSemantics(entries)
+	if !ok || !sameInteractionSemantics(replayed, canonical) {
+		return nil, nil, false
+	}
+	replayTokens := 0
+	if hasReasoning && source.ProviderReplaySource.Matches(target) {
+		replayTokens = modelcontext.ReplayOutput(source.Usage)
+	}
+	measured := replayTokens > 0
+	steps := make([]any, 0, len(rawSteps))
+	for _, raw := range rawSteps {
+		if !measured {
+			steps = append(steps, raw)
+			continue
+		}
+		// The first step carries the measured output of the whole response.
+		steps = append(steps, modelcontext.AccountedValue{Value: raw, Tokens: replayTokens})
+		replayTokens = 0
+	}
+	callRefs := make(map[string]toolCallRef)
+	for index := range canonical {
+		if canonical[index].kind == "tool_call" {
+			callRefs[canonical[index].callID] = toolCallRef{
+				id:   replayed[index].wireCallID,
+				name: replayed[index].wireName,
+			}
+		}
+	}
+	return steps, callRefs, true
+}
+
+func interactionsReplayCompatible(source, target modelenvelope.ProviderReplayIdentity) bool {
+	if source.Matches(target) {
+		return true
+	}
+	sameModel := target
+	sameModel.RequestedProviderModelSlug = source.RequestedProviderModelSlug
+	return source.Matches(sameModel) && model.ProviderReplaySlugsCompatible(
+		source.APIFormat,
+		source.RequestedProviderModelSlug,
+		target.RequestedProviderModelSlug,
+	)
+}
+
+func interactionReplaySemantics(
+	rawSteps []json.RawMessage,
+) (semantics []interactionReplaySemantic, hasReasoning, ok bool) {
+	semantics = make([]interactionReplaySemantic, 0, len(rawSteps))
+	appendTextSemantic := func(kind, text string) {
+		if len(semantics) > 0 && semantics[len(semantics)-1].kind == kind {
+			semantics[len(semantics)-1].text += text
+			return
+		}
+		semantics = append(semantics, interactionReplaySemantic{kind: kind, text: text})
+	}
+	for _, raw := range rawSteps {
+		var obj map[string]json.RawMessage
+		if json.Unmarshal(raw, &obj) != nil || len(obj) == 0 {
+			return nil, false, false
+		}
+		var step responseStep
+		if json.Unmarshal(raw, &step) != nil {
+			return nil, false, false
+		}
+		signed := step.Signature != "" && step.Signature != model.GeminiSkipThoughtSignature
+		switch step.Type {
+		case "function_call":
+			if strings.TrimSpace(step.Name) == "" {
+				return nil, false, false
+			}
+			args := step.Arguments
+			if len(bytes.TrimSpace(args)) == 0 {
+				args = json.RawMessage(`{}`)
+			}
+			if modelenvelope.ValidateToolInput(args) != nil {
+				return nil, false, false
+			}
+			name, input, _ := unwrapDeferredToolCall(step.Name, args)
+			if modelenvelope.ValidateToolInput(input) != nil {
+				return nil, false, false
+			}
+			hasReasoning = hasReasoning || signed
+			semantics = append(semantics, interactionReplaySemantic{
+				kind:       "tool_call",
+				callID:     step.ID,
+				name:       name,
+				wireCallID: step.ID,
+				wireName:   step.Name,
+				input:      input,
+			})
+		case "thought":
+			summary := thoughtSummaryText(step.Summary)
+			if summary != "" {
+				appendTextSemantic("reasoning", summary)
+			}
+			hasReasoning = hasReasoning || signed || summary != ""
+		case "model_output":
+			for _, block := range step.Content {
+				if block.Type == "text" && block.Text != "" {
+					appendTextSemantic("text", block.Text)
+				}
+			}
+		default:
+			return nil, false, false
+		}
+	}
+	filtered := semantics[:0]
+	for _, entry := range semantics {
+		if entry.kind == "text" && strings.TrimSpace(entry.text) == "" {
+			continue
+		}
+		filtered = append(filtered, entry)
+	}
+	return filtered, hasReasoning, true
+}
+
+func canonicalInteractionSemantics(
+	entries []modelcontext.AssistantContentEntry,
+) ([]interactionReplaySemantic, bool) {
+	semantics := make([]interactionReplaySemantic, 0, len(entries))
+	for _, entry := range entries {
+		switch entry := entry.(type) {
+		case modelcontext.AssistantToolCallEntry:
+			input := entry.ToolCall.Input
+			if modelenvelope.ValidateToolInput(input) != nil {
+				return nil, false
+			}
+			semantics = append(semantics, interactionReplaySemantic{
+				kind:   "tool_call",
+				callID: entry.ToolCall.ProviderCallID,
+				name:   entry.ToolCall.Name,
+				input:  input,
+			})
+		case modelcontext.AssistantBlockEntry:
+			switch entry.Type {
+			case modelcontext.BlockText:
+				semantics = append(semantics, interactionReplaySemantic{kind: "text", text: entry.Text})
+			case modelcontext.BlockReasoning:
+				semantics = append(semantics, interactionReplaySemantic{kind: "reasoning", text: entry.Text})
+			default:
+				return nil, false
+			}
+		default:
+			return nil, false
+		}
+	}
+	return semantics, true
+}
+
+func sameInteractionSemantics(replayed, canonical []interactionReplaySemantic) bool {
+	if len(replayed) != len(canonical) {
+		return false
+	}
+	for index := range replayed {
+		if replayed[index].kind != canonical[index].kind ||
+			replayed[index].text != canonical[index].text ||
+			replayed[index].name != canonical[index].name {
+			return false
+		}
+		if replayed[index].kind == "tool_call" {
+			if replayed[index].callID != "" && replayed[index].callID != canonical[index].callID {
+				return false
+			}
+			if !jsoncanonical.Equal(replayed[index].input, canonical[index].input) {
+				return false
+			}
+		}
+	}
+	return true
+}

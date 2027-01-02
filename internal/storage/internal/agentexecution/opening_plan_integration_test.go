@@ -51,7 +51,7 @@ func TestCaptureOpeningPlanWithStaleInputStatistics(t *testing.T) {
 	require.NoError(t, err)
 	query := strings.NewReplacer(
 		"sqlc.arg(agent_id)", "$1::uuid",
-		"sqlc.arg(watermark)", "$2::bigint",
+		"sqlc.narg(watermark)", "$2::bigint",
 		"sqlc.arg(stop_sequence)", "$3::bigint",
 		"sqlc.arg(turn_id)", "$4::uuid",
 		"sqlc.arg(project_id)", "$5::uuid",

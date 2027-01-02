@@ -9,7 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution/internal/executiondb"
-	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
+
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 )
 
@@ -32,11 +32,10 @@ type AcceptOutputInput struct {
 }
 
 type AcceptedOutput struct {
-	Projections map[uuid.UUID]dbsqlc.GetToolCallRow
-	ID          uuid.UUID
-	Event       ExecutionEvent
-	Tools       []ToolProposal
-	Created     bool
+	ID      uuid.UUID
+	Event   ExecutionEvent
+	Tools   []ToolProposal
+	Created bool
 }
 
 type outputProposal struct {
@@ -214,9 +213,9 @@ func (h *Handle) AcceptOutput(ctx context.Context, input AcceptOutputInput) (Acc
 		}
 		outputID := uuid.New()
 		result := AcceptedOutput{ID: outputID, Event: ExecutionEvent{ID: uuid.New(), TurnID: source.TurnID},
-			Created: true, Projections: make(map[uuid.UUID]dbsqlc.GetToolCallRow)}
-		batch := factsBatch{DBTX: h.unit.DB()}
-		h.queueOutput(ctx, &batch, outputID, input, replay)
+			Created: true}
+		batch := newPipeline(h.unit.DB())
+		h.queueOutput(ctx, batch, outputID, input, replay)
 		writes := make([]executiondb.CreateExecutionToolProposalParams, len(proposals))
 		for i, call := range proposals {
 			writes[i] = executiondb.CreateExecutionToolProposalParams{
@@ -225,42 +224,31 @@ func (h *Handle) AcceptOutput(ctx context.Context, input AcceptOutputInput) (Acc
 				ProviderCallID: call.ProviderCallID, Name: call.Name, Input: call.Input, Type: call.Type}
 		}
 		if len(writes) > 0 {
-			inserted := q.CreateExecutionToolProposal(ctx, &batch, writes)
-			batch.readers = append(batch.readers, func() {
-				inserted.QueryRow(func(i int, proposal executiondb.CreateExecutionToolProposalRow, queryErr error) {
-					if queryErr != nil {
-						err = errors.Join(err, queryErr)
-						return
-					}
-					call := proposals[i]
-					if call.Error == "" {
-						result.Projections[call.ID] = dbsqlc.GetToolCallRow{ID: proposal.ID,
-							ProjectID: h.route.ProjectID, AgentID: h.route.AgentID,
-							TurnID: source.TurnID, SourceEventID: result.Event.ID, ModelCallContextID: source.ID,
-							ProviderCallID: call.ProviderCallID, Caller: "model", TimeoutSeconds: call.TimeoutSeconds,
-							Name: call.Name, Input: call.Input, Type: call.Type,
-							CreatedAt: proposal.CreatedAt, State: proposal.State, ResultContentParts: []byte(`[]`)}
-					}
-					h.unit.Notifications().AddToolCallUpdate(h.route.AgentID, call.ID, "awaiting_authorization", nil)
-					result.Tools = append(result.Tools, call.ToolProposal)
-				})
-				batch.err = errors.Join(batch.err, err, inserted.Close())
+			inserted := q.CreateExecutionToolProposal(ctx, batch, writes)
+			queueRows(batch, inserted, func(i int, proposal uuid.UUID) error {
+				call := proposals[i]
+				if proposal != call.ID {
+					return ErrInvalidState
+				}
+				h.unit.Notifications().AddToolCallUpdate(h.route.AgentID, call.ID, "awaiting_authorization", nil)
+				result.Tools = append(result.Tools, call.ToolProposal)
+				return nil
 			})
 		}
-		h.queueResultEvent(ctx, &batch, &result.Event, input.prepared.content,
+		h.queueResultEvent(ctx, batch, &result.Event, input.prepared.content,
 			executiondb.QueueExecutionEventParams{Kind: "model_output", OutputID: &outputID})
-		h.queueTurnAdvance(ctx, &batch, result.Event, len(proposals) == 0)
+		h.queueAdvanceTurn(ctx, batch, result.Event, len(proposals) == 0)
 		if pipelined {
-			if err = h.queueOutputSuccess(ctx, &batch, source, evidence); err != nil {
+			if err = h.queueOutputSuccess(ctx, batch, source, evidence); err != nil {
 				return AcceptedOutput{}, err
 			}
 			if released {
-				if err = h.queueOutputRelease(ctx, &batch, input.RuntimeLockID); err != nil {
+				if err = h.queueOutputRelease(ctx, batch, input.RuntimeLockID); err != nil {
 					return AcceptedOutput{}, err
 				}
 			}
 		}
-		if err = batch.read(ctx); err != nil {
+		if err = batch.send(ctx); err != nil {
 			return AcceptedOutput{}, err
 		}
 		if publishTools {
@@ -340,29 +328,18 @@ func (m *executionMutation) canPublishNewTools(source executiondb.ReadExecutionA
 
 func (h *Handle) replayOutput(ctx context.Context, contextID uuid.UUID, tools []ToolProposal) (AcceptedOutput, error) {
 	q := executiondb.New()
-	batch := factsBatch{DBTX: h.unit.DB()}
+	batch := newPipeline(h.unit.DB())
 	var output executiondb.FindExecutionOutputRow
 	var stored []executiondb.ReadExecutionProposalsRow
-	outputs := q.FindExecutionOutput(ctx, &batch, []executiondb.FindExecutionOutputParams{
+	outputs := q.FindExecutionOutput(ctx, batch, []executiondb.FindExecutionOutputParams{
 		{AgentID: h.route.AgentID, ContextID: contextID},
 	})
-	proposals := q.ReadExecutionProposals(ctx, &batch, []executiondb.ReadExecutionProposalsParams{
+	proposals := q.ReadExecutionProposals(ctx, batch, []executiondb.ReadExecutionProposalsParams{
 		{AgentID: h.route.AgentID, ContextID: contextID},
 	})
-	batch.readers = append(batch.readers, func() {
-		outputs.QueryRow(func(_ int, row executiondb.FindExecutionOutputRow, err error) {
-			output = row
-			batch.err = errors.Join(batch.err, err)
-		})
-		batch.err = errors.Join(batch.err, outputs.Close())
-	}, func() {
-		proposals.Query(func(_ int, rows []executiondb.ReadExecutionProposalsRow, err error) {
-			stored = rows
-			batch.err = errors.Join(batch.err, err)
-		})
-		batch.err = errors.Join(batch.err, proposals.Close())
-	})
-	if err := batch.read(ctx); err != nil {
+	queueRows(batch, outputs, func(_ int, row executiondb.FindExecutionOutputRow) error { output = row; return nil })
+	queueLists(batch, proposals, func(_ int, rows []executiondb.ReadExecutionProposalsRow) error { stored = rows; return nil })
+	if err := batch.send(ctx); err != nil {
 		return AcceptedOutput{}, err
 	}
 	bindings := make([]ToolProposal, len(stored))

@@ -160,7 +160,7 @@ func TestAcceptOutputPublishesRunnableToolsWithInterveningInputs(t *testing.T) {
 	require.NoError(t, u.Rollback(ctx))
 }
 
-func TestAcceptOutputProjectsCustomToolTimeout(t *testing.T) {
+func TestAcceptOutputPersistsCustomToolTimeout(t *testing.T) {
 	ctx := t.Context()
 	f, agent := stepFixture(t)
 	u, _, work, prepared := claimPreparedStep(t, f)
@@ -173,12 +173,13 @@ func TestAcceptOutputProjectsCustomToolTimeout(t *testing.T) {
 	output, err := h.AcceptOutput(ctx, input)
 	require.NoError(t, err)
 	require.NoError(t, u.Commit(ctx, "publish custom tool"))
-	projection := output.Projections[input.Tools[0].ID]
+	require.Len(t, output.Tools, 1)
+	require.Equal(t, input.Tools[0].ID, output.Tools[0].ID)
 	var caller string
 	var timeout *int32
 	require.NoError(t, f.pool.QueryRow(ctx,
 		"SELECT caller, timeout_seconds FROM tool_calls WHERE agent_id=$1 AND id=$2",
 		agent, input.Tools[0].ID).Scan(&caller, &timeout))
-	require.Equal(t, caller, projection.Caller)
-	require.Equal(t, timeout, projection.TimeoutSeconds)
+	require.Equal(t, "model", caller)
+	require.Equal(t, input.Tools[0].TimeoutSeconds, timeout)
 }

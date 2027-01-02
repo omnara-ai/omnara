@@ -337,6 +337,51 @@ func TestEventWebhookFiltersBeforeEnqueue(t *testing.T) {
 	}
 }
 
+func TestEventWebhookEnqueueWakesSendersOnlyAfterCommittedInserts(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []struct {
+		name       string
+		eventTypes []string
+		noWebhook  bool
+		rollback   bool
+		wakeups    int
+	}{
+		{name: "matching", eventTypes: nil, wakeups: 1},
+		{name: "filtered", eventTypes: []string{"context_checkpoint"}},
+		{name: "no webhook", noWebhook: true},
+		{name: "rolled back", eventTypes: nil, rollback: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			fixture := newProcessDaemonFixture(t, ctx, "webhook_wakeup")
+			if !scenario.noWebhook {
+				createAgentEventWebhook(t, fixture, scenario.eventTypes)
+			}
+			_, err := fixture.Store.pool.Exec(ctx, "DELETE FROM event_webhook_deliveries WHERE agent_id = $1", fixture.AgentID)
+			require.NoError(t, err)
+			publisher := &recordingPostCommitPublisher{}
+			store := newIntegrationStore(fixture.Store.pool, storage.WithPostCommitPublisher(publisher))
+			unit, err := store.Execution().IntegrationBeginUnit(ctx)
+			require.NoError(t, err)
+			defer func() { _ = unit.Rollback(ctx) }()
+			unit.Notifications().AddAgentEvent(fixture.AgentID, 1, "agent_input")
+			unit.Notifications().AddAgentEvent(fixture.AgentID, 2, "model_output")
+			unit.Notifications().AddToolCallUpdate(fixture.AgentID, uuid.New(), "ready", nil)
+			if scenario.rollback {
+				require.NoError(t, unit.Rollback(ctx))
+			} else {
+				require.NoError(t, unit.Commit(ctx, "webhook wakeup test"))
+			}
+			var queued int
+			require.NoError(t, fixture.Store.pool.QueryRow(ctx,
+				"SELECT count(*) FROM event_webhook_deliveries WHERE agent_id = $1", fixture.AgentID).Scan(&queued))
+			require.Equal(t, scenario.wakeups > 0, queued > 0, "a wakeup accompanies exactly the queued deliveries")
+			require.Equal(t, scenario.wakeups, publisher.eventWebhookWakeups())
+		})
+	}
+}
+
 func TestEventWebhookClaimsRecoverAndExpire(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -370,11 +415,16 @@ func TestEventWebhookClaimsRecoverAndExpire(t *testing.T) {
 	require.Equal(t, "ready", *first.ToolState)
 	require.Equal(t, &interaction, first.InteractionUpdate)
 	require.Equal(t, int32(1), first.AttemptCount)
+	require.GreaterOrEqual(t, first.QueueWait, time.Duration(0))
+	require.Less(t, first.QueueWait, 10*time.Second)
 	_, err = fixture.Store.Execution().ClaimEventWebhookDelivery(ctx, 128)
 	require.ErrorIs(t, err, storeerr.ErrNotFound)
 	_, err = fixture.Store.pool.Exec(
 		ctx,
-		"UPDATE event_webhook_deliveries SET claim_expires_at = statement_timestamp() - interval '1 second' WHERE id = $1",
+		`UPDATE event_webhook_deliveries
+		 SET next_attempt_at = statement_timestamp() - interval '1 minute',
+		     claim_expires_at = statement_timestamp() - interval '1 second'
+		 WHERE id = $1`,
 		first.ID,
 	)
 	require.NoError(t, err)
@@ -383,6 +433,8 @@ func TestEventWebhookClaimsRecoverAndExpire(t *testing.T) {
 	require.Equal(t, first.ID, second.ID)
 	require.NotEqual(t, first.ClaimToken, second.ClaimToken)
 	require.Equal(t, int32(2), second.AttemptCount)
+	require.GreaterOrEqual(t, second.QueueWait, 500*time.Millisecond)
+	require.Less(t, second.QueueWait, 10*time.Second)
 	require.NoError(t, fixture.Store.Execution().CompleteEventWebhookDelivery(ctx, first.ID, first.ClaimToken))
 	_, err = fixture.Store.Execution().RetryEventWebhookDelivery(ctx, first.ID, first.ClaimToken, time.Minute)
 	require.ErrorIs(t, err, storeerr.ErrNotFound)
@@ -406,6 +458,8 @@ func TestEventWebhookClaimsRecoverAndExpire(t *testing.T) {
 	require.Equal(t, first.ID, third.ID)
 	require.Equal(t, first.InteractionUpdate, third.InteractionUpdate)
 	require.Equal(t, int32(3), third.AttemptCount)
+	require.GreaterOrEqual(t, third.QueueWait, 500*time.Millisecond)
+	require.Less(t, third.QueueWait, 10*time.Second)
 	_, err = fixture.Store.pool.Exec(ctx,
 		"UPDATE event_webhook_deliveries SET created_at = statement_timestamp() - interval '9 minutes 30 seconds' WHERE id = $1",
 		third.ID,
@@ -588,6 +642,7 @@ func TestEventWebhookEnqueueFailureRollsBackTransaction(t *testing.T) {
 	_, err = fixture.Store.Execution().MarkToolCallReady(ctx, input)
 	require.NoError(t, err)
 	assertWebhookToolStates(t, fixture, toolID, []string{"awaiting_authorization", "ready"})
+	require.Equal(t, 1, publisher.eventWebhookWakeups(), "the committed retry wakes webhook senders")
 }
 
 func TestEventWebhookCleanupIsBoundedAndPreservesUnexpiredDeliveries(t *testing.T) {

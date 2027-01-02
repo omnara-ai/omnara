@@ -7,11 +7,9 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"math"
-	"slices"
 	"strconv"
 	"strings"
 
-	"github.com/omnara-ai/omnara/internal/modelcontext"
 	_ "golang.org/x/image/webp"
 )
 
@@ -22,6 +20,12 @@ const (
 	anthropicHighMaxImageEdge       = 2_576
 	anthropicHighMaxImageTokens     = 4_784
 	openAIUnknownImageTokens        = 25_501
+	geminiSmallImageMaxEdge         = 384
+	geminiImageTileEdge             = 768
+	geminiImageTokensPerTile        = 258
+	geminiUnknownImageTokens        = 2_064
+	gemini3DefaultImageTokens       = 1_120
+	gemini3SmallImageTokens         = 560
 )
 
 type imageResolutionLimits struct {
@@ -29,41 +33,11 @@ type imageResolutionLimits struct {
 	maxTokens int
 }
 
-type ImageModels struct {
-	slugs           []string
-	nativeAnthropic bool
-}
-
-func (m ImageModels) IncludesClaude() bool {
-	return slices.ContainsFunc(m.slugs, IsClaudeFamilyModelSlug)
-}
-
-func (m ImageModels) RenderImage(occurrence modelcontext.ResolvedMediaOccurrence) modelcontext.RenderedMedia {
-	image := modelcontext.RenderedMedia{
-		Occurrence: occurrence.Ref, Media: occurrence.Media, Representation: modelcontext.MediaRepresentationInline,
-	}
-	if m.nativeAnthropic {
-		image.TokenEstimate = AnthropicImageTokenEstimate(m.slugs[0], image.Media)
-	} else {
-		image.TokenEstimate = OpenAIImageTokenEstimateForModels(m.slugs, image.Media)
-		image.MultiModelEstimate = len(m.slugs) > 1
-	}
-	return image
-}
-
-// AnthropicImageTokenEstimate follows https://platform.claude.com/docs/en/build-with-claude/vision.
-func AnthropicImageTokenEstimate(
-	providerModelSlug string,
-	media modelcontext.ResolvedMedia,
-) int {
-	width, height, ok := imageDimensions(media.Data)
-	if !ok {
+// https://platform.claude.com/docs/en/build-with-claude/vision
+func anthropicImageTokenEstimateForDimensions(providerModelSlug string, width, height int) int {
+	if width <= 0 || height <= 0 {
 		return anthropicImageResolutionLimits(providerModelSlug).maxTokens
 	}
-	return anthropicImageTokenEstimateForDimensions(providerModelSlug, width, height)
-}
-
-func anthropicImageTokenEstimateForDimensions(providerModelSlug string, width, height int) int {
 	return resizedImagePatchTokens(
 		width,
 		height,
@@ -143,27 +117,10 @@ func resizedImagePatchTokens(
 	return ceilDiv(low, patchSize) * ceilDiv(resizedHeight, patchSize)
 }
 
-// OpenAIImageTokenEstimate follows https://developers.openai.com/api/docs/guides/images-vision.
-func OpenAIImageTokenEstimate(providerModelSlug string, media modelcontext.ResolvedMedia) int {
-	return OpenAIImageTokenEstimateForModels([]string{providerModelSlug}, media)
-}
-
-func OpenAIImageTokenEstimateForModels(
-	providerModelSlugs []string,
-	media modelcontext.ResolvedMedia,
-) int {
-	width, height, ok := imageDimensions(media.Data)
+func imageTokensForModels(providerModelSlugs []string, size image.Point) int {
 	largest := 0
-	for _, providerModelSlug := range providerModelSlugs {
-		var estimate int
-		if ok {
-			estimate = openAIImageTokenEstimateForDimensions(providerModelSlug, width, height)
-		} else if IsClaudeFamilyModelSlug(providerModelSlug) {
-			estimate = anthropicImageResolutionLimits(providerModelSlug).maxTokens
-		} else {
-			estimate = openAIUnknownImageTokens
-		}
-		largest = max(largest, estimate)
+	for _, slug := range providerModelSlugs {
+		largest = max(largest, imageTokenEstimateForDimensions(slug, size.X, size.Y))
 	}
 	if largest == 0 {
 		return openAIUnknownImageTokens
@@ -171,10 +128,14 @@ func OpenAIImageTokenEstimateForModels(
 	return largest
 }
 
-func openAIImageTokenEstimateForDimensions(providerModelSlug string, width, height int) int {
+// https://developers.openai.com/api/docs/guides/images-vision
+func imageTokenEstimateForDimensions(providerModelSlug string, width, height int) int {
 	name := normalizedProviderModelName(providerModelSlug)
 	if IsClaudeFamilyModelSlug(name) {
 		return anthropicImageTokenEstimateForDimensions(providerModelSlug, width, height)
+	}
+	if width <= 0 || height <= 0 {
+		return openAIUnknownImageTokens
 	}
 	patches := ceilDiv(width, 32) * ceilDiv(height, 32)
 
@@ -293,12 +254,12 @@ func isGPT5TileModel(name string) bool {
 		strings.HasPrefix(name, "gpt-5.1-20") || name == "gpt-5.1-chat-latest"
 }
 
-func imageDimensions(data []byte) (int, int, bool) {
+func imageDimensions(data []byte) image.Point {
 	config, _, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil || config.Width <= 0 || config.Height <= 0 {
-		return 0, 0, false
+	if err != nil {
+		return image.Point{}
 	}
-	return config.Width, config.Height, true
+	return image.Pt(config.Width, config.Height)
 }
 
 func normalizedProviderModelName(slug string) string {
@@ -338,6 +299,26 @@ func tileImageTokens(width, height, base, perTile int) int {
 	}
 	tiles := int(math.Ceil(w/512) * math.Ceil(h/512))
 	return base + tiles*perTile
+}
+
+func geminiImageTokenEstimateForDimensions(providerModelSlug string, width, height int) int {
+	known := width > 0 && height > 0
+	small := known && width <= geminiSmallImageMaxEdge && height <= geminiSmallImageMaxEdge
+	name := normalizedProviderModelName(providerModelSlug)
+	if strings.HasPrefix(name, "gemini-3") || strings.HasPrefix(name, "gemini-4") {
+		if small {
+			return gemini3SmallImageTokens
+		}
+		return gemini3DefaultImageTokens
+	}
+	switch {
+	case !known:
+		return geminiUnknownImageTokens
+	case small:
+		return geminiImageTokensPerTile
+	default:
+		return ceilDiv(width, geminiImageTileEdge) * ceilDiv(height, geminiImageTileEdge) * geminiImageTokensPerTile
+	}
 }
 
 func ceilDiv(value, divisor int) int {

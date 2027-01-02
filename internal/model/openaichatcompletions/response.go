@@ -163,8 +163,8 @@ func (p protocol) chatResponseEvidence(
 		ServedProviderModelSlug: response.Model,
 		Usage:                   usageFromResponse(response.Usage),
 	}
-	out.ProviderMetadata.OpenAI.ServiceTier = string(response.ServiceTier)
-	out.ProviderMetadata.OpenAI.InputAudioTokens = response.Usage.PromptTokensDetails.AudioTokens.count
+	out.ProviderMetadata.ServiceTier = string(response.ServiceTier)
+	out.ProviderMetadata.InputAudioTokens = response.Usage.PromptTokensDetails.AudioTokens.count
 	if p.client.compat().reportsServedProviderAndCost {
 		out.ProviderMetadata.OpenRouter.Provider = string(response.Provider)
 		cost, issue := openRouterReportedCost(response.Usage)

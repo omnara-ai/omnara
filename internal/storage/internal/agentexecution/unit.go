@@ -78,15 +78,15 @@ func (u *Unit) Commit(ctx context.Context, operation string) (err error) {
 	}()
 	// The execution head and delivery rows are ordered writes. Validate every
 	// result before checking resource limits or attempting COMMIT.
-	batch := factsBatch{DBTX: u.DB()}
-	if err := u.queueExecution(ctx, &batch); err != nil {
+	batch := newPipeline(u.DB())
+	if err := u.queueExecution(ctx, batch); err != nil {
 		return err
 	}
-	if err := u.queueWebhooks(ctx, &batch); err != nil {
+	if err := u.queueWebhooks(ctx, batch); err != nil {
 		return err
 	}
-	u.queueOtelExports(ctx, &batch)
-	if err := batch.read(ctx); err != nil {
+	u.queueOtelExports(ctx, batch)
+	if err := batch.send(ctx); err != nil {
 		return err
 	}
 	if err := resourceguard.CheckCreations(ctx, u.DB(), u.creations); err != nil {

@@ -6,25 +6,22 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 )
 
-const (
-	claudeImageBase64Limit = 5_000_000
-	minAudioTokenEstimate  = 256
-)
+const minAudioTokenEstimate = 256
 
-func (p protocol) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontext.RenderedMedia {
+func (p protocol) ProjectMedia(bundle modelcontext.Bundle) ([]modelcontext.RenderedMedia, model.ImageModels) {
 	var rendered []modelcontext.RenderedMedia
 	occurrences := modelcontext.ResolvedMediaOccurrences(bundle)
 	if len(occurrences) == 0 {
-		return nil
+		return nil, model.ImageModels{}
 	}
 	route := p.client.providerRoute()
 	compat := compatFor(route)
 	models := route.ImageModels(p.client.APIVariantOptions)
-	servesClaude := models.IncludesClaude()
 	for _, occurrence := range occurrences {
 		if occurrence.MessageRole != modelprotocol.RoleUser && !occurrence.IsToolResult() {
 			continue
@@ -38,11 +35,6 @@ func (p protocol) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontex
 		routeParsed := compat.parsesPDFDocuments && item.MediaType == "application/pdf"
 		switch item.Kind {
 		case modelcontext.AttachmentKindImage:
-			if servesClaude && !occurrence.Opening && item.ExceedsBase64Limit(claudeImageBase64Limit) {
-				continue
-			}
-			rendered = append(rendered, models.RenderImage(occurrence))
-			continue
 		case modelcontext.AttachmentKindDocument:
 			if !occurrence.Opening && item.MediaType == "application/pdf" && !routeParsed &&
 				!p.client.ModelCapabilities.AllowsInputModality(modelcontext.InputModalityFile) {
@@ -64,13 +56,14 @@ func (p protocol) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontex
 		}
 		rendered = append(rendered, modelcontext.RenderedMedia{
 			Occurrence:     occurrence.Ref,
+			Opening:        occurrence.Opening,
 			Media:          item,
 			Representation: representation,
 			RouteParsed:    routeParsed,
 			TokenEstimate:  tokenEstimate,
 		})
 	}
-	return rendered
+	return rendered, models
 }
 
 // Audio is sent as input_audio only when the model declares audio input and

@@ -248,6 +248,11 @@ func (q *Queries) FenceExecutionRuntime(ctx context.Context, db DBTX, arg FenceE
 
 const fenceModelPreparation = `-- name: FenceModelPreparation :one
 SELECT a.current_config_id,(a.next_event_sequence-1)::bigint AS watermark,statement_timestamp()::timestamptz AS database_now,
+ -- Each context read requires its own event. Probe the partial indexes independently in the watermark snapshot.
+ (NOT EXISTS(SELECT 1 FROM agent_events e WHERE e.agent_id=a.id AND e.context_checkpoint_id IS NOT NULL))::boolean
+ AS no_checkpoints,
+ (NOT EXISTS(SELECT 1 FROM agent_events e WHERE e.agent_id=a.id AND e.tool_call_result_id IS NOT NULL))::boolean
+ AS no_tool_results,
  EXISTS(SELECT 1 FROM model_call_contexts c WHERE c.agent_id=a.id AND c.state='started') AS started
 FROM agent_runtime_locks r JOIN agents a ON a.id=r.agent_id
 WHERE a.project_id=$1 AND a.id=$2 AND a.state='active'
@@ -264,6 +269,8 @@ type FenceModelPreparationRow struct {
 	CurrentConfigID uuid.UUID
 	Watermark       int64
 	DatabaseNow     time.Time
+	NoCheckpoints   bool
+	NoToolResults   bool
 	Started         bool
 }
 
@@ -276,6 +283,8 @@ func (q *Queries) FenceModelPreparation(ctx context.Context, db DBTX, arg FenceM
 		&i.CurrentConfigID,
 		&i.Watermark,
 		&i.DatabaseNow,
+		&i.NoCheckpoints,
+		&i.NoToolResults,
 		&i.Started,
 	)
 	return i, err

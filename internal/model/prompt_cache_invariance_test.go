@@ -10,6 +10,7 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/model/anthropicmessages"
+	"github.com/omnara-ai/omnara/internal/model/geminiinteractions"
 	"github.com/omnara-ai/omnara/internal/model/openaichatcompletions"
 	"github.com/omnara-ai/omnara/internal/model/openairesponses"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
@@ -46,6 +47,10 @@ func promptCacheRoutes() []promptCacheRoute {
 		{
 			name:   "openai responses",
 			client: openairesponses.Client{EndpointPath: "/responses", ProviderModelSlug: "gpt-test"},
+		},
+		{
+			name:   "gemini",
+			client: geminiinteractions.Client{EndpointPath: "/interactions", ProviderModelSlug: "gemini-3.5-flash"},
 		},
 	}
 }

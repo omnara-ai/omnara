@@ -8,7 +8,6 @@ import (
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution"
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
-	"github.com/omnara-ai/omnara/internal/storage/internal/storeutil"
 )
 
 func applyAdmissionDestination(
@@ -23,16 +22,14 @@ func applyAdmissionDestination(
 	tx := unit.DB()
 	inputs := admission.Inputs
 	q := dbsqlc.New(tx)
-	row, err := q.GetInteractionSelection(ctx, dbsqlc.GetInteractionSelectionParams{
-		ProjectID: projectID, AgentID: agentID,
-	})
+	row, err := admissionSelection(ctx, q, projectID, agentID, admission)
 	if err != nil || !row.InteractionAutoSelect {
 		return err
 	}
 	if row.InteractionTargetID == nil {
 		hasOrigin := false
 		for _, input := range inputs {
-			if input.IntegrationTargetID != nil {
+			if input.IntegrationTargetID != uuid.Nil {
 				hasOrigin = true
 				break
 			}
@@ -45,12 +42,12 @@ func applyAdmissionDestination(
 	seen := map[uuid.UUID]bool{}
 	for i := len(inputs) - 1; i >= 0; i-- {
 		input := inputs[i]
-		if input.IntegrationTargetID != nil || input.ActorID == nil {
+		if input.IntegrationTargetID != uuid.Nil || input.ActorID == uuid.Nil {
 			break
 		}
-		if !seen[*input.ActorID] {
-			actorIDs = append(actorIDs, *input.ActorID)
-			seen[*input.ActorID] = true
+		if !seen[input.ActorID] {
+			actorIDs = append(actorIDs, input.ActorID)
+			seen[input.ActorID] = true
 		}
 	}
 	preserves := map[uuid.UUID]bool{}
@@ -70,11 +67,11 @@ func applyAdmissionDestination(
 	}
 	for i := len(inputs) - 1; i >= 0; i-- {
 		input := inputs[i]
-		if input.IntegrationTargetID == nil && preserves[storeutil.ValueOrZero(input.ActorID)] {
+		if input.IntegrationTargetID == uuid.Nil && preserves[input.ActorID] {
 			continue
 		}
 		selection, err := interactionSelectionForOrigin(
-			ctx, tx, projectID, agentID, row.CurrentConfigID, storeutil.ValueOrZero(input.IntegrationTargetID),
+			ctx, tx, projectID, agentID, row.CurrentConfigID, input.IntegrationTargetID,
 		)
 		if err != nil || selection == interactionSelectionFromRow(row) {
 			return err
@@ -92,6 +89,20 @@ func applyAdmissionDestination(
 		return err
 	}
 	return nil
+}
+
+func admissionSelection(
+	ctx context.Context, q *dbsqlc.Queries, projectID, agentID uuid.UUID, admission agentexecution.InputAdmission,
+) (dbsqlc.GetInteractionSelectionRow, error) {
+	if selection := admission.Selection; selection != nil {
+		return dbsqlc.GetInteractionSelectionRow{
+			CurrentConfigID:       selection.ConfigID,
+			InteractionTargetID:   selection.IntegrationTargetID,
+			HandlerKey:            selection.HandlerKey,
+			InteractionAutoSelect: selection.AutoSelect,
+		}, nil
+	}
+	return q.GetInteractionSelection(ctx, dbsqlc.GetInteractionSelectionParams{ProjectID: projectID, AgentID: agentID})
 }
 
 func internalInputPreservesInteractionSelection(provider ActorProvider, userID string) bool {

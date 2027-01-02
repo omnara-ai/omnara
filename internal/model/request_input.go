@@ -62,7 +62,7 @@ func (m inputMeasurement) guaranteedFit(window modelcontext.ModelWindow, maxOutp
 }
 
 func (m inputMeasurement) apply(ctx context.Context, prepared *PreparedRequest, client Client, input PrepareInput) {
-	if m.source == nil || prepared.MediaPrunedForBodyLimit {
+	if m.source == nil || prepared.MediaOmissions.PrunedForBudget() {
 		return
 	}
 	source, measuredTokens := m.source, m.tokens
@@ -133,6 +133,7 @@ func RequestInputFingerprint(body json.RawMessage, endpoint string) (string, err
 			return "", err
 		}
 		name := key.String()
+		valueStart := d.InputOffset() + 1
 		if err := d.SkipValue(); err != nil {
 			return "", err
 		}
@@ -140,13 +141,43 @@ func RequestInputFingerprint(body json.RawMessage, endpoint string) (string, err
 		case "max_tokens", "max_output_tokens", "max_completion_tokens":
 			continue
 		}
+		field := bytes.TrimPrefix(canonical[start:d.InputOffset()], []byte{','})
+		if name == "generation_config" {
+			config, err := withoutOutputLimit(canonical[valueStart:d.InputOffset()])
+			if err != nil {
+				return "", err
+			}
+			if config == nil {
+				continue
+			}
+			field = append([]byte(`"generation_config":`), config...)
+		}
 		if !first {
 			digest.Write([]byte{','})
 		}
 		first = false
-		field := canonical[start:d.InputOffset()]
-		digest.Write(bytes.TrimPrefix(field, []byte{','}))
+		digest.Write(field)
 	}
 	digest.Write([]byte{'}'})
 	return hex.EncodeToString(digest.Sum(nil)), nil
+}
+
+// withoutOutputLimit removes the output allowance that Gemini nests in
+// generation_config. It returns nil when the config holds nothing else.
+func withoutOutputLimit(raw json.RawMessage) (json.RawMessage, error) {
+	if !bytes.HasPrefix(raw, []byte("{")) {
+		return raw, nil
+	}
+	var config map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &config); err != nil {
+		return nil, err
+	}
+	if _, found := config["max_output_tokens"]; !found {
+		return raw, nil
+	}
+	delete(config, "max_output_tokens")
+	if len(config) == 0 {
+		return nil, nil
+	}
+	return json.Marshal(config)
 }

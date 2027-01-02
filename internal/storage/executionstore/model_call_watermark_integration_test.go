@@ -42,6 +42,8 @@ func TestPreparedModelCallTranscriptIgnoresLaterEvents(t *testing.T) {
 	prepared := work.Model.Prepared
 	require.NotNil(t, prepared)
 	require.True(t, prepared.Claim.Claimed)
+	require.True(t, prepared.Snapshot.NoCheckpoints(f.AgentID))
+	require.False(t, prepared.Snapshot.NoToolResults(f.AgentID))
 	watermark := prepared.Claim.Context.InputEventSequence
 	read := func() ([]executionstore.ContextEventRecord, []executionstore.ToolCallRecord) {
 		events, err := f.Store.Execution().ListContextEvents(ctx, testProjectID, f.AgentID, 0, watermark, 500)

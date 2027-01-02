@@ -38,9 +38,9 @@ func loadExecutionFacts(ctx context.Context,
 	route AgentRoute,
 	head ExecutionHead, known ...executiondb.LoadExecutionContextsRow) (ExecutionSnapshot,
 	error) {
-	batch := factsBatch{DBTX: db}
-	facts := batch.queue(ctx, route, head, known...)
-	if err := batch.read(ctx); err != nil {
+	batch := newPipeline(db)
+	facts := batch.queueFacts(ctx, route, head, known...)
+	if err := batch.send(ctx); err != nil {
 		return ExecutionSnapshot{}, err
 	}
 	return executionSnapshot(route, head, *facts)

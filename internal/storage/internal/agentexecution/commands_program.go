@@ -616,9 +616,9 @@ func (h *Handle) completeProgramTool(
 		return ProgramTool{}, err
 	}
 	var closed []executiondb.CloseExecutionToolInteractionsRow
-	batch := factsBatch{DBTX: h.unit.DB()}
-	h.queueCloseToolInteractions(ctx, &batch, row.ID, &closed)
-	if err := batch.read(ctx); err != nil {
+	batch := newPipeline(h.unit.DB())
+	h.queueCloseToolInteractions(ctx, batch, row.ID, &closed)
+	if err := batch.send(ctx); err != nil {
 		return ProgramTool{}, err
 	}
 	for _, i := range closed {

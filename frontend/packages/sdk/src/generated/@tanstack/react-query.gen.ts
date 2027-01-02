@@ -1660,7 +1660,7 @@ export const listSkillsInfiniteOptions = (options: Options<ListSkillsData>): Omi
 /**
  * Create skill
  *
- * Uploads a skill archive. If a skill with the archive's name already exists for the requested owner, the upload becomes the skill's next revision. The owner is immutable after creation.
+ * Creates a skill or adds a revision if the owner already has a skill with the `name` from `SKILL.md`. The owner cannot change.
  */
 export const createSkillMutation = (options?: Partial<Options<CreateSkillData>>): UseMutationOptions<CreateSkillResponse, CreateSkillError, Options<CreateSkillData>> => {
     const mutationOptions: UseMutationOptions<CreateSkillResponse, CreateSkillError, Options<CreateSkillData>> = {
@@ -1700,7 +1700,7 @@ export const getSkillQueryKey = (options: Options<GetSkillData>) => createQueryK
 /**
  * Get skill through ownership authority
  *
- * Returns one skill with its latest SKILL.md text and file listing.
+ * Returns the latest `skill_md` and either `files` or `archive_error`.
  */
 export const getSkillOptions = (options: Options<GetSkillData>): UnusedSkipTokenOptions<GetSkillResponse, GetSkillError, GetSkillResponse, ReturnType<typeof getSkillQueryKey>> & { queryKey: DataTag<ReturnType<typeof getSkillQueryKey>, GetSkillResponse, GetSkillError> } => queryOptions<GetSkillResponse, GetSkillError, GetSkillResponse, ReturnType<typeof getSkillQueryKey>>({
     queryFn: async ({ queryKey, signal }) => {
@@ -1718,7 +1718,7 @@ export const getSkillOptions = (options: Options<GetSkillData>): UnusedSkipToken
 /**
  * Update skill by uploading a new revision
  *
- * Creates the skill's next revision from either a replacement archive or replacement SKILL.md content (which keeps every other file from the current revision). The SKILL.md frontmatter `name` must match the skill's existing name.
+ * Provide exactly one of `archive` or `skill_md`. The `name` in `SKILL.md` must match the skill name. The `createSkill` upload rules apply. If `getSkill` returns `archive_error`, `skill_md` updates return 409.
  */
 export const updateSkillMutation = (options?: Partial<Options<UpdateSkillData>>): UseMutationOptions<UpdateSkillResponse, UpdateSkillError, Options<UpdateSkillData>> => {
     const mutationOptions: UseMutationOptions<UpdateSkillResponse, UpdateSkillError, Options<UpdateSkillData>> = {

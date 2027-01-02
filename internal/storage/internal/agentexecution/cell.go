@@ -70,12 +70,17 @@ func (c *AgentCell) DeferClaim(ctx context.Context, agentID uuid.UUID) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := executiondb.New().DeferExecutionClaim(ctx, tx, executiondb.DeferExecutionClaimParams{
-		AgentID: agentID, DelaySeconds: int64(executionpolicy.ClaimFailureDelay / time.Second),
-	}); err != nil {
+	if _, err := deferExecutionClaim(ctx, tx, agentID); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+func deferExecutionClaim(ctx context.Context, db executiondb.DBTX, agentID uuid.UUID) (bool, error) {
+	n, err := executiondb.New().DeferExecutionClaim(ctx, db, executiondb.DeferExecutionClaimParams{
+		AgentID: agentID, DelaySeconds: int64(executionpolicy.ClaimFailureDelay / time.Second),
+	})
+	return n > 0, err
 }
 
 type executionPool struct {

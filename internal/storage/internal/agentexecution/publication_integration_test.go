@@ -210,6 +210,7 @@ func TestUnchangedToolReadinessPreservesNotificationsAndWebhooks(t *testing.T) {
 	}
 	require.Equal(t, []notifications.PostCommitIntent{
 		notifications.ToolCallUpdatedCommitted{AgentID: a, ToolCallID: output.Tools[0].ID, State: "ready"},
+		notifications.EventWebhookDeliveriesCommitted{},
 	}, collector.intents)
 	require.NoError(t, f.pool.QueryRow(t.Context(),
 		`SELECT to_jsonb(h) FROM agent_execution_state h WHERE agent_id=$1`, a).Scan(&after))

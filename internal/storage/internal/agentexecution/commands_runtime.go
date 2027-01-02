@@ -35,6 +35,9 @@ func (h *Handle) Claim(
 			return ClaimedWork{}, err
 		}
 		q := executiondb.New()
+		if h.lockedRuntimeID != uuid.Nil {
+			return ClaimedWork{}, storeerr.ErrAgentNotAdvanceable
+		}
 		if !h.claimUnleased {
 			_, err := q.ReadExecutionRuntime(ctx, h.unit.DB(), executiondb.ReadExecutionRuntimeParams{AgentID: h.route.AgentID})
 			if err == nil {
@@ -53,8 +56,15 @@ func (h *Handle) Claim(
 			return ClaimedWork{Selection: snapshot.Selection}, nil
 		}
 		result := ClaimedWork{}
+		acquire := executiondb.AcquireExecutionRuntimeParams{
+			AgentID: h.route.AgentID, ID: uuid.New(),
+			WorkerID: workerID, LeaseMicroseconds: leaseDuration.Microseconds(),
+		}
+		var acquired *executiondb.AgentRuntimeLock
 		if snapshot.Selection.Work == WorkInput {
-			result.Admission, err = h.admitInputs(ctx, m, snapshot.Selection.Admission)
+			result.Admission, err = h.admitInputs(ctx, m, snapshot.Selection.Admission, func(p *pipeline) {
+				acquired = queueRow(p, q.AcquireExecutionRuntime(ctx, p, []executiondb.AcquireExecutionRuntimeParams{acquire}))
+			})
 			if err != nil {
 				return ClaimedWork{}, err
 			}
@@ -65,24 +75,31 @@ func (h *Handle) Claim(
 		}
 		result.Selection = snapshot.Selection
 		if result.Selection.Work == WorkNone {
+			if acquired != nil {
+				n, err := q.DeleteExecutionRuntime(ctx, h.unit.DB(), executiondb.DeleteExecutionRuntimeParams{
+					AgentID: h.route.AgentID, ID: acquired.ID,
+				})
+				if err != nil {
+					return ClaimedWork{}, err
+				}
+				if n != 1 {
+					return ClaimedWork{}, ErrInvalidState
+				}
+			}
 			return result, nil
 		}
-		runtime, err := q.AcquireExecutionRuntime(
-			ctx,
-			h.unit.DB(),
-			executiondb.AcquireExecutionRuntimeParams{
-				AgentID:  h.route.AgentID,
-				ID:       uuid.New(),
-				WorkerID: workerID, LeaseMicroseconds: leaseDuration.Microseconds(),
-			},
-		)
-		if err != nil {
-			return ClaimedWork{}, err
+		if acquired == nil {
+			p := newPipeline(h.unit.DB())
+			row, err := sendRow(ctx, p, q.AcquireExecutionRuntime(ctx, p, []executiondb.AcquireExecutionRuntimeParams{acquire}))
+			if err != nil {
+				return ClaimedWork{}, err
+			}
+			acquired = &row
 		}
-		result.RuntimeID = runtime.ID
-		result.Runtime = RuntimeRecord(runtime)
+		result.RuntimeID = acquired.ID
+		result.Runtime = RuntimeRecord(*acquired)
 		h.unit.runtimeLocked = true
-		h.lockedRuntimeID = result.RuntimeID
+		h.lockedRuntimeID = result.Runtime.ID
 		h.claimUnleased = false
 		return result, nil
 	})
@@ -136,6 +153,19 @@ func (h *Handle) Release(ctx context.Context, id uuid.UUID) error {
 		return true, h.releaseRuntime(ctx, m, runtime, false)
 	})
 	return err
+}
+
+// DeferToolClaim delays the wakeup only while the failed tool batch is still
+// the selected work, so work that arrived after the claim rolled back stays due.
+func (h *Handle) DeferToolClaim(ctx context.Context, toolOutputID uuid.UUID) (bool, error) {
+	snapshot, err := h.LoadExecution(ctx)
+	if err != nil {
+		return false, err
+	}
+	if snapshot.Selection.Tool == nil || snapshot.Selection.Tool.OutputID != toolOutputID {
+		return false, nil
+	}
+	return deferExecutionClaim(ctx, h.unit.DB(), h.route.AgentID)
 }
 
 func (h *Handle) Reap(ctx context.Context, id uuid.UUID) (bool, error) {

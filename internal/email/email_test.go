@@ -366,12 +366,22 @@ func TestSendGridSenderDoesNotFollowRedirects(t *testing.T) {
 }
 
 func TestSendGridSenderValidatesAddresses(t *testing.T) {
-	sender := SendGridSender{APIKey: "sg-secret", From: "noreply@example.com"}
-	err := sender.SendInvite(context.Background(), "bad <", "Acme")
-	require.Error(t, err, "recipient error")
-	require.Contains(t, err.Error(), "parse email recipient", "recipient error")
+	sender := SendGridSender{
+		APIKey: "sg-secret", From: "noreply@example.com",
+		HTTPClient: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, errors.New("invalid address reached SendGrid")
+		})},
+	}
+	for _, recipient := range []string{
+		"bad <",
+		"User\n <user@example.com>",
+		"=?UTF-8?Q?User=0D=0ABcc=3A_other?= <user@example.com>",
+	} {
+		err := sender.SendInvite(t.Context(), recipient, "Acme")
+		require.ErrorContains(t, err, "parse email recipient", recipient)
+	}
 	sender.From = "bad <"
-	err = sender.SendInvite(context.Background(), "user@example.com", "Acme")
+	err := sender.SendInvite(t.Context(), "user@example.com", "Acme")
 	require.Error(t, err, "from error")
 	require.Contains(t, err.Error(), "parse email from address", "from error")
 }
@@ -435,11 +445,16 @@ func TestMultipartAlternativeMessageBuildsMIMEMessage(t *testing.T) {
 	}
 }
 
-func TestMultipartAlternativeMessageRejectsSubjectNewline(t *testing.T) {
+func TestMultipartAlternativeMessageRejectsHeaderNewlines(t *testing.T) {
 	from, _ := mail.ParseAddress("noreply@example.com")
 	to, _ := mail.ParseAddress("user@example.com")
 	_, err := multipartAlternativeMessage(from, to, "bad\r\nsubject", "text", "<p>html</p>", time.Now())
 	require.Error(t, err, "expected subject newline error")
+	invalid := &mail.Address{Address: "user@example.com\r\nBcc: other@example.com"}
+	_, err = multipartAlternativeMessage(from, invalid, "Subject", "", "", time.Now())
+	require.ErrorContains(t, err, "newlines")
+	_, err = multipartAlternativeMessage(invalid, to, "Subject", "", "", time.Now())
+	require.ErrorContains(t, err, "newlines")
 }
 
 func TestSMTPSenderRequiresSTARTTLSWhenConfigured(t *testing.T) {

@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	apiBaseURL   = "https://api.tenki.cloud"
+	apiBaseURL   = "https://api.luxor.ai"
 	servicePath  = "/tenki.sandbox.v1.SandboxService/"
 	listPageSize = 100
 )

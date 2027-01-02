@@ -26,9 +26,9 @@ func (e AgentExecutor) recordToolCallSourceEvent(
 	finished := false
 	defer func() { finish(finished) }()
 	bindings := toolCallBindings(envelope, specs, streamedToolCallIDs)
-	event, _, err := e.Store.Execution().RecordToolCallSourceAndCompleteContext(
+	event, err := e.Store.Execution().RecordModelOutputAndCompleteContext(
 		ctx,
-		executionstore.RecordToolCallSourceAndCompleteContextInput{
+		executionstore.RecordModelOutputAndCompleteContextInput{
 			RootAgentID: input.RootAgentID, FinishClaim: input.finishClaim,
 			ProjectID:          input.ProjectID,
 			AgentID:            input.AgentID,

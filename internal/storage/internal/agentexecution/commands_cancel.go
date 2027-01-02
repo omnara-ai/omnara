@@ -119,25 +119,17 @@ func (h *Handle) Cancel(ctx context.Context, input CancelInput) (CanceledExecuti
 		if err != nil {
 			return result, err
 		}
-		result.Event, err = h.appendEvent(ctx, turn, "agent_input", id, uuid.Nil, uuid.Nil, false)
-		if err != nil {
-			return result, err
-		}
-		_, err = h.resolveInput(
-			ctx,
-			executiondb.ResolveExecutionInputParams{
-				AgentID: h.route.AgentID,
-				ID:      id,
-				EventID: &result.Event.ID,
-			},
-		)
-		if err != nil {
-			return result, err
-		}
+		writes := newPipeline(h.unit.DB())
+		event := h.queueEvent(ctx, writes, turn, "agent_input", id, uuid.Nil, uuid.Nil, false)
+		h.queueResolveInput(ctx, writes, id, event.ID, Opening{})
 		if turn != uuid.Nil {
-			if err = h.advanceTurn(ctx, result.Event, false); err != nil {
-				return result, err
-			}
+			h.queueAdvanceTurn(ctx, writes, *event, false)
+		}
+		if err = writes.send(ctx); err != nil {
+			return result, err
+		}
+		result.Event = *event
+		if turn != uuid.Nil {
 			interactions, err := h.cancelInteractionRows(ctx, turn, id, input.Reason)
 			if err != nil {
 				return result, err

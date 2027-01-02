@@ -3,71 +3,57 @@ package agentexecution
 import (
 	"context"
 	"encoding/json"
-	"errors"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
+
 	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution/internal/executiondb"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 )
 
 // The output and its event have client-assigned IDs. Dependent writes can use
 // those IDs in the same batch, but the event boundary is valid only after read.
-func (h *Handle) queueOutput(ctx context.Context, batch *factsBatch, id uuid.UUID,
+func (h *Handle) queueOutput(ctx context.Context, batch *pipeline, id uuid.UUID,
 	input AcceptOutputInput, replay *json.RawMessage) {
 	q := executiondb.New()
 	output := q.QueueExecutionOutput(ctx, batch, []executiondb.QueueExecutionOutputParams{{
 		ID: id, AgentID: h.route.AgentID, ContextID: input.ContextID, ServedModel: input.Response.ServedProviderModelSlug,
 		StopReason: string(input.Response.Normalized.StopReason), Replay: replay,
 	}})
-	batch.readers = append(batch.readers, func() {
-		output.QueryRow(func(_ int, row executiondb.QueueExecutionOutputRow, err error) {
-			if err == nil && row.ID != id {
-				err = ErrInvalidState
-			}
-			batch.err = errors.Join(batch.err, err)
-		})
-		batch.err = errors.Join(batch.err, output.Close())
+	queueRows(batch, output, func(_ int, row executiondb.QueueExecutionOutputRow) error {
+		if row.ID != id {
+			return ErrInvalidState
+		}
+		return nil
 	})
 }
 
-func queueToolCompletion(ctx context.Context, batch *factsBatch, params executiondb.CompleteExecutionToolParams) {
+func queueToolCompletion(ctx context.Context, batch *pipeline, params executiondb.CompleteExecutionToolParams) {
 	rows := executiondb.New().CompleteExecutionTool(ctx, batch, []executiondb.CompleteExecutionToolParams{params})
-	batch.readers = append(batch.readers, func() {
-		rows.QueryRow(func(_ int, id uuid.UUID, err error) {
-			if errors.Is(err, pgx.ErrNoRows) {
-				err = storeerr.ErrStateTransitionConflict
-			} else if err == nil && id != params.ResultID {
-				err = ErrInvalidState
-			}
-			batch.err = errors.Join(batch.err, err)
-		})
-		batch.err = errors.Join(batch.err, rows.Close())
+	queueRowsOr(batch, rows, storeerr.ErrStateTransitionConflict, func(_ int, id uuid.UUID) error {
+		if id != params.ResultID {
+			return ErrInvalidState
+		}
+		return nil
 	})
 }
 
-func (h *Handle) queueResultEvent(ctx context.Context, batch *factsBatch, event *ExecutionEvent,
+func (h *Handle) queueResultEvent(ctx context.Context, batch *pipeline, event *ExecutionEvent,
 	parts PreparedContent, params executiondb.QueueExecutionEventParams) {
 	params.Parts = parts.data
 	params.ID, params.TurnID = event.ID, event.TurnID
 	params.ProjectID, params.AgentID = h.route.ProjectID, h.route.AgentID
 	appended := executiondb.New().QueueExecutionEvent(ctx, batch, []executiondb.QueueExecutionEventParams{params})
-	batch.readers = append(batch.readers, func() {
-		appended.QueryRow(func(_ int, row executiondb.QueueExecutionEventRow, err error) {
-			if err == nil && (row.ID != event.ID || row.BlockCount != parts.count) {
-				err = ErrInvalidState
-			}
-			event.EventBoundary = EventBoundary{Sequence: row.Sequence, Time: row.CreatedAt}
-			batch.err = errors.Join(batch.err, err)
-		})
-		batch.err = errors.Join(batch.err, appended.Close())
-		if batch.err == nil {
-			h.unit.Notifications().AddAgentEvent(h.route.AgentID, event.Sequence, params.Kind)
+	queueRows(batch, appended, func(_ int, row executiondb.QueueExecutionEventRow) error {
+		if row.ID != event.ID || row.BlockCount != parts.count {
+			return ErrInvalidState
 		}
+		event.EventBoundary = EventBoundary{Sequence: row.Sequence, Time: row.CreatedAt}
+		h.unit.Notifications().AddAgentEvent(h.route.AgentID, event.Sequence, params.Kind)
+		return nil
 	})
 }
 
-func (h *Handle) queueOutputSuccess(ctx context.Context, batch *factsBatch,
+func (h *Handle) queueOutputSuccess(ctx context.Context, batch *pipeline,
 	source executiondb.ReadExecutionAttemptRow, evidence ModelEvidence) error {
 	args, err := evidenceParams(evidence)
 	if err != nil {
@@ -81,32 +67,26 @@ func (h *Handle) queueOutputSuccess(ctx context.Context, batch *factsBatch,
 	args.ErrorDetails = json.RawMessage(`{}`)
 	writes := executiondb.New().FinishExecutionAttempt(ctx, batch,
 		[]executiondb.FinishExecutionAttemptParams{args})
-	batch.readers = append(batch.readers, func() {
-		writes.QueryRow(func(_ int, n int64, err error) {
-			if errors.Is(err, pgx.ErrNoRows) || err == nil && n != 1 {
-				err = storeerr.ErrRuntimeLockInactive
-			}
-			batch.err = errors.Join(batch.err, err)
-		})
-		batch.err = errors.Join(batch.err, writes.Close())
+	queueRowsOr(batch, writes, storeerr.ErrRuntimeLockInactive, func(_ int, n int64) error {
+		if n != 1 {
+			return storeerr.ErrRuntimeLockInactive
+		}
+		return nil
 	})
 	return nil
 }
 
-func (h *Handle) queueOutputRelease(ctx context.Context, batch *factsBatch, id uuid.UUID) error {
+func (h *Handle) queueOutputRelease(ctx context.Context, batch *pipeline, id uuid.UUID) error {
 	if id == uuid.Nil || h.lockedRuntimeID != id {
 		return storeerr.ErrRuntimeLockInactive
 	}
 	writes := executiondb.New().QueueExecutionRelease(ctx, batch,
 		[]executiondb.QueueExecutionReleaseParams{{AgentID: h.route.AgentID, ID: id}})
-	batch.readers = append(batch.readers, func() {
-		writes.QueryRow(func(_ int, released uuid.UUID, err error) {
-			if errors.Is(err, pgx.ErrNoRows) || err == nil && released != id {
-				err = storeerr.ErrRuntimeLockInactive
-			}
-			batch.err = errors.Join(batch.err, err)
-		})
-		batch.err = errors.Join(batch.err, writes.Close())
+	queueRowsOr(batch, writes, storeerr.ErrRuntimeLockInactive, func(_ int, released uuid.UUID) error {
+		if released != id {
+			return storeerr.ErrRuntimeLockInactive
+		}
+		return nil
 	})
 	return nil
 }

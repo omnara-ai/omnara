@@ -3,25 +3,14 @@ package executionstore
 import (
 	"context"
 	"errors"
-	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/events"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution"
+	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 )
-
-type RecordModelOutputAndCompleteContextInput struct {
-	RootAgentID        uuid.UUID
-	FinishClaim        bool
-	ProjectID          uuid.UUID
-	AgentID            uuid.UUID
-	RuntimeLockID      uuid.UUID
-	ModelCallContextID uuid.UUID
-	ProviderRequestID  string
-	ProviderResponse   modelenvelope.ResponseEnvelope
-}
 
 type ToolCallBindingInput struct {
 	ID             uuid.UUID
@@ -30,7 +19,7 @@ type ToolCallBindingInput struct {
 	TimeoutSeconds *int
 }
 
-type RecordToolCallSourceAndCompleteContextInput struct {
+type RecordModelOutputAndCompleteContextInput struct {
 	RootAgentID        uuid.UUID
 	FinishClaim        bool
 	ProjectID          uuid.UUID
@@ -44,10 +33,9 @@ type RecordToolCallSourceAndCompleteContextInput struct {
 
 func executionOutput(
 	input RecordModelOutputAndCompleteContextInput,
-	bindings []ToolCallBindingInput,
 ) agentexecution.AcceptOutputInput {
-	tools := make([]agentexecution.ToolProposal, len(bindings))
-	for i, b := range bindings {
+	tools := make([]agentexecution.ToolProposal, len(input.ToolCallBindings))
+	for i, b := range input.ToolCallBindings {
 		tools[i] = agentexecution.ToolProposal{ID: b.ID, ProviderCallID: b.ProviderCallID, Type: b.Type}
 		if b.TimeoutSeconds != nil {
 			tools[i].TimeoutSeconds = new(int32(*b.TimeoutSeconds))
@@ -71,7 +59,7 @@ func (s *Store) RecordModelOutputAndCompleteContext(
 	ctx context.Context,
 	input RecordModelOutputAndCompleteContextInput,
 ) (events.Event, error) {
-	prepared := agentexecution.PrepareOutput(executionOutput(input, nil))
+	prepared := agentexecution.PrepareOutput(executionOutput(input))
 	return agentexecution.Retry(ctx,
 		"record_model_output_and_complete_context",
 		func(ctx context.Context) (events.Event,
@@ -89,7 +77,7 @@ func (s *Store) RecordModelOutputAndCompleteContext(
 			if result.Created {
 				if err = unit.Commit(ctx, "accept model output"); err != nil {
 					if errors.Is(err, storeerr.ErrCommitOutcomeUnknown) {
-						resolved, ok, resolveErr := s.resolveOutput(ctx, input, nil)
+						resolved, ok, resolveErr := s.resolveOutput(ctx, input)
 						if resolveErr == nil && ok {
 							return executionEvent(input.AgentID, resolved.Event, events.KindModelOutput), nil
 						}
@@ -102,68 +90,8 @@ func (s *Store) RecordModelOutputAndCompleteContext(
 		})
 }
 
-func (s *Store) RecordToolCallSourceAndCompleteContext(
-	ctx context.Context,
-	input RecordToolCallSourceAndCompleteContextInput,
-) (events.Event, []ToolCallRecord, error) {
-	prepared := agentexecution.PrepareOutput(executionOutput(RecordModelOutputAndCompleteContextInput{
-		FinishClaim: input.FinishClaim,
-		ProjectID:   input.ProjectID, AgentID: input.AgentID, RuntimeLockID: input.RuntimeLockID,
-		ModelCallContextID: input.ModelCallContextID, ProviderRequestID: input.ProviderRequestID,
-		ProviderResponse: input.ProviderResponse}, input.ToolCallBindings))
-	type executionResult struct {
-		event events.Event
-		tools []ToolCallRecord
-	}
-	result,
-		err := agentexecution.Retry(ctx,
-		"record_tool_call_source_and_complete_context",
-		func(ctx context.Context) (executionResult,
-			error) {
-			unit, h, err := beginStepExecution(ctx, s, input.ProjectID, input.AgentID, input.RootAgentID,
-				agentexecution.ParentEffectKind(input.ProviderResponse) != "", input.RuntimeLockID)
-			if err != nil {
-				return executionResult{events.Event{}, nil}, err
-			}
-			defer func() { _ = unit.Rollback(ctx) }()
-			result, err := h.AcceptOutput(ctx, prepared)
-			if err != nil {
-				return executionResult{events.Event{}, nil}, err
-			}
-			records := make([]ToolCallRecord, 0, len(result.Tools))
-			for _, call := range result.Tools {
-				if projection, ok := result.Projections[call.ID]; ok {
-					records = append(records, toolCallRecordFromGetSQLC(projection))
-					continue
-				}
-				record, loadErr := getToolCallTx(ctx, unit.DB(), input.ProjectID, input.AgentID, call.ID)
-				if loadErr != nil {
-					return executionResult{events.Event{}, nil}, loadErr
-				}
-				records = append(records, record)
-			}
-			if result.Created {
-				if err = unit.Commit(ctx, "accept model tool output"); err != nil {
-					if errors.Is(err, storeerr.ErrCommitOutcomeUnknown) {
-						resolved, ok, resolveErr := s.resolveOutput(ctx, RecordModelOutputAndCompleteContextInput{
-							ProjectID: input.ProjectID, AgentID: input.AgentID, RuntimeLockID: input.RuntimeLockID,
-							ModelCallContextID: input.ModelCallContextID,
-						}, input.ToolCallBindings)
-						if resolveErr == nil && ok {
-							return executionResult{executionEvent(input.AgentID, resolved.Event, events.KindModelOutput), records}, nil
-						}
-						err = errors.Join(err, resolveErr)
-					}
-					return executionResult{}, err
-				}
-			}
-			return executionResult{executionEvent(input.AgentID, result.Event, events.KindModelOutput), records}, nil
-		})
-	return result.event, result.tools, err
-}
-
 func (s *Store) resolveOutput(
-	ctx context.Context, input RecordModelOutputAndCompleteContextInput, bindings []ToolCallBindingInput,
+	ctx context.Context, input RecordModelOutputAndCompleteContextInput,
 ) (agentexecution.AcceptedOutput, bool, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
@@ -177,7 +105,7 @@ func (s *Store) resolveOutput(
 			return resolution{}, err
 		}
 		defer func() { _ = unit.Rollback(ctx) }()
-		output, found, err := h.ResolveOutput(ctx, executionOutput(input, bindings))
+		output, found, err := h.ResolveOutput(ctx, executionOutput(input))
 		return resolution{output, found}, err
 	})
 	return result.output, result.found, err

@@ -13,14 +13,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestEncryptDecryptPayloadRoundTrip(t *testing.T) {
+func TestOAuthPayloadRoundTripPreservesLegacyRefreshEndpoint(t *testing.T) {
 	keyWrapper := testWrapper(t)
 	aad := testAAD()
 	aad.Kind = KindOAuthTokenSet
 	payload := Payload{
 		KeyAccessToken:   "access",
 		KeyRefreshToken:  "refresh",
-		KeyTokenEndpoint: "https://example.com/token",
+		KeyTokenEndpoint: "https://example.com/token#",
 		KeyClientID:      "client-id",
 		KeyResource:      "https://example.com/resource",
 		KeyIDToken:       "id",
@@ -33,6 +33,11 @@ func TestEncryptDecryptPayloadRoundTrip(t *testing.T) {
 	decrypted, err := DecryptPayload(context.Background(), keyWrapper, encrypted, aad)
 	require.NoError(t, err, "decrypt")
 	require.Equal(t, "", cmp.Diff(payload, decrypted), "decrypted payload mismatch (-want +got)")
+
+	material, err := OAuthTokenSetMaterialFromPayload(decrypted, OAuthAccessTokenLifetime{})
+	require.NoError(t, err)
+	_, err = CanonicalizeMaterial(material)
+	require.ErrorIs(t, err, ErrInvalidOAuthTokenEndpoint)
 }
 
 func TestAssociatedDataWireFormatGolden(t *testing.T) {

@@ -40,7 +40,7 @@ func TestToolCallSourceRecordsRejectedCallsAndReplaysSettledBatch(t *testing.T) 
 			fixture, _, claim := newStartedNormalModelCallTestFixture(t, ctx, "mixed_tool_call_rejections")
 			providerModelSlug := modelProviderSlugForContext(t, ctx, fixture.Store, testProjectID, fixture.AgentID,
 				claim.Context.ID)
-			input := executionstore.RecordToolCallSourceAndCompleteContextInput{
+			input := executionstore.RecordModelOutputAndCompleteContextInput{
 				ProjectID: testProjectID, AgentID: fixture.AgentID,
 				RuntimeLockID: fixture.Lock.ID, ModelCallContextID: claim.Context.ID,
 				ProviderResponse: modelenvelope.ResponseEnvelope{
@@ -252,7 +252,7 @@ func TestToolCallBindingBatchRejectsEnvelopeMismatchWithoutPartialState(t *testi
 		claim.Context.ID)
 	_, _, err := fixture.Store.Execution().RecordToolCallSourceAndCompleteContext(
 		ctx,
-		executionstore.RecordToolCallSourceAndCompleteContextInput{
+		executionstore.RecordModelOutputAndCompleteContextInput{
 			ProjectID:          testProjectID,
 			AgentID:            fixture.AgentID,
 			RuntimeLockID:      fixture.Lock.ID,

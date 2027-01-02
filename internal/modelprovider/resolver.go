@@ -12,6 +12,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/log/logent"
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/model/anthropicmessages"
+	"github.com/omnara-ai/omnara/internal/model/geminiinteractions"
 	"github.com/omnara-ai/omnara/internal/model/openaichatcompletions"
 	"github.com/omnara-ai/omnara/internal/model/openairesponses"
 	"github.com/omnara-ai/omnara/internal/model/route"
@@ -206,6 +207,21 @@ func (r Resolver) Resolve(ctx context.Context, selection model.Selection) (model
 			APIVariant:            providerConfig.APIVariant,
 			APIVariantOptions:     revision.APIVariantOptions,
 			BedrockGateway:        providerConfig.BedrockEndpoint().GatewayPrefix != "",
+		}
+		return resolved, nil
+	case modelprotocol.APIFormatGeminiInteractions:
+		resolved.Client = geminiinteractions.Client{
+			ModelProviderConfigID: providerConfig.ID.String(),
+			Auth:                  auth,
+			Credentials:           credentials,
+			BaseURL:               providerConfig.BaseURL,
+			EndpointPath:          providerConfig.EndpointPath,
+			ProviderModelSlug:     revision.ProviderModelSlug,
+			HTTPClient:            httpClient,
+			IdleTimeout:           time.Duration(providerConfig.IdleTimeoutMS) * time.Millisecond,
+			ModelCapabilities:     capabilities,
+			APIVariant:            providerConfig.APIVariant,
+			APIVariantOptions:     revision.APIVariantOptions,
 		}
 		return resolved, nil
 	default:

@@ -2,7 +2,7 @@ package agentexecution
 
 import (
 	"context"
-	"errors"
+
 	"fmt"
 
 	"github.com/google/uuid"
@@ -68,9 +68,9 @@ func (m *executionMutation) publicationParams(route AgentRoute) executiondb.Publ
 	}
 }
 
-func (u *Unit) queueExecution(ctx context.Context, batch *factsBatch) error {
+func (u *Unit) queueExecution(ctx context.Context, batch *pipeline) error {
 	var handles []*Handle
-	loads := factsBatch{DBTX: u.DB()}
+	loads := newPipeline(u.DB())
 	var facts []*executionFacts
 	var reloaded []*Handle
 	for _, h := range u.orderedHandles() {
@@ -85,14 +85,14 @@ func (u *Unit) queueExecution(ctx context.Context, batch *factsBatch) error {
 		handles = append(handles, h)
 		if h.mutation.loaded == nil && h.mutation.selectionChanged {
 			reloaded = append(reloaded, h)
-			facts = append(facts, loads.queue(ctx, h.route, h.mutation.head, h.mutation.knownContexts...))
+			facts = append(facts, loads.queueFacts(ctx, h.route, h.mutation.head, h.mutation.knownContexts...))
 		}
 	}
 	if len(handles) == 0 {
 		return nil
 	}
 	q := executiondb.New()
-	if err := loads.read(ctx); err != nil {
+	if err := loads.send(ctx); err != nil {
 		return err
 	}
 	for i, h := range reloaded {
@@ -107,14 +107,11 @@ func (u *Unit) queueExecution(ctx context.Context, batch *factsBatch) error {
 		writes[i] = h.mutation.publicationParams(h.route)
 	}
 	published := q.PublishExecution(ctx, batch, writes)
-	batch.readers = append(batch.readers, func() {
-		published.QueryRow(func(i int, agentID uuid.UUID, err error) {
-			if err == nil && agentID != handles[i].route.AgentID {
-				err = fmt.Errorf("%w: missing execution head", ErrInvalidState)
-			}
-			batch.err = errors.Join(batch.err, err)
-		})
-		batch.err = errors.Join(batch.err, published.Close())
+	queueRows(batch, published, func(i int, agentID uuid.UUID) error {
+		if agentID != handles[i].route.AgentID {
+			return fmt.Errorf("%w: missing execution head", ErrInvalidState)
+		}
+		return nil
 	})
 	return nil
 }

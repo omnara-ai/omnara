@@ -138,14 +138,14 @@ func TestExecutionParentEffectsAtCapacity(t *testing.T) {
 					require.Equal(t, 51, inputs)
 					statements, roundTrips, err := agentexecution.CountCommit(t.Context(), u)
 					require.NoError(t, err)
-					expectedStatements := 3
+					expectedStatements, expectedRoundTrips := 3, 1
 					if kind != "question" {
 						// An answer or a failure finishes the child's turn, which is
-						// queued for OpenTelemetry export in a statement of its own.
+						// queued for OpenTelemetry export in the same round trip.
 						expectedStatements = 4
 					}
 					require.Equal(t, expectedStatements, statements)
-					require.Equal(t, 1, roundTrips, "publish both heads and their deliveries together")
+					require.Equal(t, expectedRoundTrips, roundTrips)
 					_, parent := f.handle(t, pr.AgentID)
 					_, err = parent.ReceiveContent(t.Context(), "", "", agentexecution.ReceiveContentInput{
 						DeliveryMode: "queued", Content: []agentexecution.Content{{Kind: "text", Text: "overflow"}},
@@ -225,7 +225,7 @@ func TestSiblingPreparationDoesNotLockParent(t *testing.T) {
 		require.NoError(t, u.Commit(t.Context(), "claim sibling"))
 		inputs = append(inputs, executionstore.PrepareNormalModelCallInput{ProjectID: f.project,
 			AgentID:         child,
-			RuntimeLockID:   claimed.RuntimeID,
+			RuntimeLockID:   claimed.Runtime.ID,
 			OpeningInputIDs: []uuid.UUID{received.ID}})
 	}
 	blocker, err := f.pool.Begin(t.Context())
@@ -253,7 +253,7 @@ func TestSiblingPreparationDoesNotLockParent(t *testing.T) {
 				ToolName: "tool", ToolInput: json.RawMessage(`{}`)}}
 			bindings := []executionstore.ToolCallBindingInput{{ProviderCallID: "call", Type: "built_in"}}
 			_, _, err = store.Execution().RecordToolCallSourceAndCompleteContext(ctx,
-				executionstore.RecordToolCallSourceAndCompleteContextInput{
+				executionstore.RecordModelOutputAndCompleteContextInput{
 					ProjectID: f.project, AgentID: input.AgentID, RuntimeLockID: input.RuntimeLockID,
 					ModelCallContextID: prepared.Claim.Context.ID, ProviderResponse: response, ToolCallBindings: bindings,
 				})

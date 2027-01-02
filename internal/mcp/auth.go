@@ -648,10 +648,11 @@ func validateAuthServerMetadataURLs(metadata oauthex.AuthServerMeta, allowInsecu
 }
 
 func requireOAuthURL(rawURL string, allowInsecureLocalHTTP bool) error {
-	if err := urlpolicy.RequireHTTPSOrLoopback(rawURL); err != nil {
+	parsed, err := urlpolicy.ParseOAuthEndpoint(rawURL)
+	if err != nil {
 		return err
 	}
-	if parsed, _ := url.Parse(rawURL); parsed.Scheme != "https" && !allowInsecureLocalHTTP {
+	if parsed.Scheme != "https" && !allowInsecureLocalHTTP {
 		return errors.New("URL must use HTTPS")
 	}
 	return nil
@@ -800,16 +801,17 @@ func retrieveOAuthToken(
 	authStyle oauth2.AuthStyle,
 	client *http.Client,
 ) (OAuthTokenSet, error) {
-	if err := urlpolicy.RequireHTTPSOrLoopback(tokenEndpoint); err != nil {
+	endpoint, err := urlpolicy.ParseOAuthEndpoint(tokenEndpoint)
+	if err != nil {
 		return OAuthTokenSet{}, fmt.Errorf("token endpoint: %w", err)
 	}
 	client = clientWithoutRedirects(client)
 	if authStyle != oauth2.AuthStyleAutoDetect {
-		return retrieveOAuthTokenOnce(ctx, tokenEndpoint, clientID, clientSecret, tokenRequestValues, authStyle, client)
+		return retrieveOAuthTokenOnce(ctx, endpoint, clientID, clientSecret, tokenRequestValues, authStyle, client)
 	}
 	token, err := retrieveOAuthTokenOnce(
 		ctx,
-		tokenEndpoint,
+		endpoint,
 		clientID,
 		clientSecret,
 		tokenRequestValues,
@@ -821,7 +823,7 @@ func retrieveOAuthToken(
 	}
 	return retrieveOAuthTokenOnce(
 		ctx,
-		tokenEndpoint,
+		endpoint,
 		clientID,
 		clientSecret,
 		tokenRequestValues,
@@ -889,7 +891,8 @@ func sanitizeOAuthErrorCode(code string) string {
 
 func retrieveOAuthTokenOnce(
 	ctx context.Context,
-	tokenEndpoint, clientID, clientSecret string,
+	endpoint *url.URL,
+	clientID, clientSecret string,
 	tokenRequestValues url.Values,
 	authStyle oauth2.AuthStyle,
 	client *http.Client,
@@ -905,7 +908,7 @@ func retrieveOAuthTokenOnce(
 	tokenRequest, err := http.NewRequestWithContext(
 		ctx,
 		http.MethodPost,
-		tokenEndpoint,
+		endpoint.String(),
 		strings.NewReader(requestForm.Encode()),
 	)
 	if err != nil {
@@ -1028,8 +1031,9 @@ func cloneValues(values url.Values) url.Values {
 }
 
 func clientWithoutRedirects(client *http.Client) *http.Client {
-	if client == nil {
-		client = outboundhttp.NewPublicClient(outboundhttp.PublicClientOptions{})
+	client = outboundhttp.CloneRejectingRedirects(client)
+	if client.Transport == nil || client.Transport == http.DefaultTransport {
+		client.Transport = ssrf.NewTransport(ssrf.TransportOptions{PlainHTTP: ssrf.PlainHTTPLoopbackOnly})
 	}
-	return outboundhttp.CloneRejectingRedirects(client)
+	return client
 }

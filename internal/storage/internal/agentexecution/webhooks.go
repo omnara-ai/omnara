@@ -3,6 +3,7 @@ package agentexecution
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
@@ -19,7 +20,7 @@ type webhookDelivery struct {
 	InteractionUpdate *notifications.AgentInteractionUpdate `json:"interaction_update,omitempty"`
 }
 
-func (u *Unit) queueWebhooks(ctx context.Context, batch *factsBatch) error {
+func (u *Unit) queueWebhooks(ctx context.Context, writes *pipeline) error {
 	pending := u.notifications
 	if pending == nil || (len(pending.AgentEvents()) == 0 && len(pending.ToolCallUpdates()) == 0) {
 		return nil
@@ -44,8 +45,19 @@ func (u *Unit) queueWebhooks(ctx context.Context, batch *factsBatch) error {
 	if err != nil {
 		return fmt.Errorf("encode webhook deliveries: %w", err)
 	}
-	deliveriesQuery := executiondb.New().EnqueueMatchingEventWebhooks(ctx, batch,
+	results := executiondb.New().EnqueueMatchingEventWebhooks(ctx, writes,
 		[]executiondb.EnqueueMatchingEventWebhooksParams{{Deliveries: data}})
-	batch.expectExec("enqueue event webhook delivery", deliveriesQuery)
+	writes.readers = append(writes.readers, func() error {
+		var inserted int64
+		var err error
+		results.QueryRow(func(_ int, count int64, rowErr error) { inserted, err = count, rowErr })
+		if err = errors.Join(err, results.Close()); err != nil {
+			return fmt.Errorf("enqueue event webhook delivery: %w", err)
+		}
+		if inserted > 0 {
+			pending.AddEventWebhookDeliveries()
+		}
+		return nil
+	})
 	return nil
 }

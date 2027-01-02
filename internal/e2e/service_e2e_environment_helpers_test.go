@@ -44,6 +44,9 @@ type serviceE2EEnvironment struct {
 	redisURL              string
 	secretEncryptionKey   string
 	db                    *pgxpool.Pool
+	// Providers to create besides the one in the project's config, keyed by
+	// config name. An empty key uses a fake one.
+	modelProviderAPIKeys map[string]string
 }
 
 func newServiceE2EEnvironment(t *testing.T, ctx context.Context, seed string) *serviceE2EEnvironment {

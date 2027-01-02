@@ -73,33 +73,34 @@ func shapePreparedModel(
 	projectID, agentID uuid.UUID,
 	prepared agentexecution.PreparedModel,
 ) (PreparedNormalModelCall, error) {
-	q := dbsqlc.New(unit.DB())
-	var record ModelCallContextRecord
-	var err error
-	if prepared.Record != nil {
-		record = modelCallContextRecordFromSQLC(*prepared.Record)
-	} else {
-		record, err = loadModelCallContextByID(ctx, q, projectID, agentID, prepared.Context.ID)
+	claim, err := executionClaim(ctx, unit, projectID, agentID, prepared)
+	if err != nil {
+		return PreparedNormalModelCall{}, err
+	}
+	config := prepared.Config
+	if config == nil {
+		row, err := dbsqlc.New(unit.DB()).GetAgentConfig(ctx, dbsqlc.GetAgentConfigParams{
+			ProjectID: projectID, ID: claim.Context.AgentConfigID,
+		})
 		if err != nil {
 			return PreparedNormalModelCall{}, err
 		}
+		config = &row
 	}
-	var config dbsqlc.GetAgentConfigRow
-	if prepared.Config != nil && prepared.Config.ID == record.AgentConfigID && prepared.Config.ProjectID == projectID {
-		config = *prepared.Config
-	} else {
-		config, err = q.GetAgentConfig(ctx, dbsqlc.GetAgentConfigParams{ProjectID: projectID, ID: record.AgentConfigID})
-		if err != nil {
-			return PreparedNormalModelCall{}, err
+	snapshot := AgentConfigSnapshotRecord{
+		AgentConfig:        agentConfigRecordFromSQLC(*config),
+		InputEventSequence: claim.Context.InputEventSequence,
+	}
+	if prepared.NoCheckpoints || prepared.NoToolResults {
+		snapshot.historyAgentID = agentID
+		if prepared.NoCheckpoints {
+			snapshot.noCheckpointsThrough = claim.Context.InputEventSequence
+		}
+		if prepared.NoToolResults {
+			snapshot.noToolResultsThrough = claim.Context.InputEventSequence
 		}
 	}
-	return PreparedNormalModelCall{
-		Claim: ModelCallClaim{Context: record, Created: prepared.Created, Claimed: prepared.Claimed},
-		Snapshot: AgentConfigSnapshotRecord{
-			AgentConfig:        agentConfigRecordFromSQLC(config),
-			InputEventSequence: record.InputEventSequence,
-		},
-	}, nil
+	return PreparedNormalModelCall{Claim: claim, Snapshot: snapshot}, nil
 }
 
 func shapeAdmission(projectID, agentID uuid.UUID, admission agentexecution.InputAdmission) AdmittedAgentInputTurn {
@@ -117,7 +118,7 @@ func shapeAdmission(projectID, agentID uuid.UUID, admission agentexecution.Input
 		LatestSemanticEventID: last.ID,
 	}
 	for _, admitted := range admission.Inputs {
-		result.Inputs = append(result.Inputs, agentInputRecordFromGetSQLC(admitted.GetAgentInputRow))
+		result.Inputs = append(result.Inputs, agentInputRecordFromGetSQLC(admitted.Input))
 		result.Events = append(
 			result.Events,
 			events.Event{

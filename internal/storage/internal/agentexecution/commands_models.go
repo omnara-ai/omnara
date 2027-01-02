@@ -19,6 +19,8 @@ import (
 )
 
 type PreparedModel struct {
+	NoCheckpoints bool
+	NoToolResults bool
 	Config        *dbsqlc.GetAgentConfigRow
 	Record        *dbsqlc.GetModelCallContextRow
 	Context       ModelContext
@@ -180,6 +182,8 @@ func (h *Handle) prepareFencedModel(ctx context.Context, m *executionMutation,
 	if err := snapshot.View.ToolBatch.checkCoverage(desired.Context.InputEventSequence); err != nil {
 		return PreparedModel{}, err
 	}
+	desired.NoCheckpoints = boundary.NoCheckpoints
+	desired.NoToolResults = boundary.NoToolResults
 	return h.createAttempt(ctx, m, desired, snapshot)
 }
 

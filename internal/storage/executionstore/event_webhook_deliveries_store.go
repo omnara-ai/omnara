@@ -61,6 +61,7 @@ type EventWebhookDelivery struct {
 	InteractionUpdate *notifications.AgentInteractionUpdate
 	CreatedAt         time.Time
 	NextAttemptAt     time.Time
+	QueueWait         time.Duration
 	AttemptCount      int32
 	ClaimToken        uuid.UUID
 }
@@ -89,6 +90,7 @@ func (s *Store) ClaimEventWebhookDelivery(
 		EventSequence: row.EventSequence, ToolCallID: row.ToolCallID, ToolState: row.ToolState,
 		InteractionUpdate: interactionUpdate,
 		CreatedAt:         row.CreatedAt, NextAttemptAt: row.NextAttemptAt,
+		QueueWait:    time.Duration(max(row.QueueWaitSeconds, 0) * float64(time.Second)),
 		AttemptCount: row.AttemptCount, ClaimToken: *row.ClaimToken,
 	}, nil
 }

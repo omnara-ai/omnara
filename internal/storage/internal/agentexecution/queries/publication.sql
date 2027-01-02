@@ -40,50 +40,59 @@ WHERE agent_wakeups.ready_at IS DISTINCT FROM CASE
 RETURNING agent_id
 ) SELECT scope.agent_id FROM scope;
 
--- name: DeferExecutionClaim :exec
+-- name: DeferExecutionClaim :execrows
 UPDATE agent_wakeups
 SET ready_at=statement_timestamp()+(sqlc.arg(delay_seconds)::bigint*interval '1 second'),
     updated_at=statement_timestamp()
 WHERE agent_id=sqlc.arg(agent_id) AND ready_at<=statement_timestamp();
 
--- name: EnqueueMatchingEventWebhooks :batchexec
+-- name: EnqueueMatchingEventWebhooks :batchone
 WITH deliveries AS MATERIALIZED (
     SELECT position, (item->>'agent_id')::uuid AS agent_id, item->>'event_type' AS event_type,
            (item->>'event_sequence')::bigint AS event_sequence, (item->>'tool_call_id')::uuid AS tool_call_id,
            item->>'tool_state' AS tool_state, item->'interaction_update' AS interaction_update
     FROM jsonb_array_elements(sqlc.arg(deliveries)::jsonb) WITH ORDINALITY AS delivery(item, position)
-), matched AS (
-    SELECT DISTINCT ON (agent.id, webhook.url, webhook.signing_secret_id, event_type)
-        agent.id AS agent_id, webhook.id, webhook.org_id, event_type
-    -- PostgreSQL estimates 100 rows for jsonb_array_elements even for
-    -- a single delivery. Keep each unique recipient lookup on the ID
-    -- index instead of scanning every agent for every execution commit.
+), recipients AS MATERIALIZED (
+    -- A commit may publish several event types for one agent. Fetch its
+    -- routing information once and keep the project lookup agent-scoped.
+    SELECT agent.id, agent.org_id, agent.project_id, agent.agent_profile_id
     FROM (SELECT DISTINCT agent_id FROM deliveries) recipient
     CROSS JOIN LATERAL (
         SELECT a.id, a.org_id, a.project_id, a.agent_profile_id
-        FROM agents a
-        WHERE a.id = recipient.agent_id
+        FROM agents a WHERE a.id = recipient.agent_id
         LIMIT 1
     ) agent
-    JOIN projects project ON project.id = agent.project_id
+), matched AS MATERIALIZED (
+    SELECT agent.id AS agent_id, webhook.id, webhook.org_id, d.event_type
+    FROM (SELECT DISTINCT agent_id, event_type FROM deliveries) d
+    JOIN recipients agent ON agent.id = d.agent_id
+    CROSS JOIN LATERAL (
+        SELECT DISTINCT ON (w.url, w.signing_secret_id) w.id, w.org_id, w.project_id
+        FROM event_webhooks w
+        WHERE w.project_id = agent.project_id AND w.org_id = agent.org_id
+          AND w.deleted_at IS NULL
+          AND d.event_type = ANY(w.event_types)
+          AND (
+              (w.agent_profile_id IS NULL AND w.agent_id IS NULL) OR
+              w.agent_profile_id = agent.agent_profile_id OR
+              (w.agent_profile_id IS NULL AND w.agent_id = agent.id)
+          )
+        ORDER BY w.url, w.signing_secret_id, w.id
+    ) webhook
+    JOIN projects project ON project.id = webhook.project_id
     JOIN orgs org ON org.id = project.org_id
-    JOIN event_webhooks webhook ON webhook.org_id = agent.org_id AND webhook.project_id = agent.project_id AND (
-        (webhook.agent_profile_id IS NULL AND webhook.agent_id IS NULL) OR
-        webhook.agent_profile_id = agent.agent_profile_id OR
-        (webhook.agent_profile_id IS NULL AND webhook.agent_id = agent.id)
-    )
-    CROSS JOIN LATERAL unnest(webhook.event_types) AS types(event_type)
-    WHERE webhook.deleted_at IS NULL
-      AND project.deleted_at IS NULL
+    WHERE project.deleted_at IS NULL
       AND org.deleted_at IS NULL
-    ORDER BY agent.id, webhook.url, webhook.signing_secret_id, event_type, webhook.id
+), inserted AS (
+    INSERT INTO event_webhook_deliveries
+        (org_id, webhook_id, agent_id, event_sequence, tool_call_id, tool_state, interaction_update)
+    SELECT m.org_id, m.id, d.agent_id, d.event_sequence, d.tool_call_id, d.tool_state, d.interaction_update
+    FROM deliveries d
+    JOIN matched m ON m.agent_id = d.agent_id AND m.event_type = d.event_type
+    ORDER BY d.position, m.id
+    RETURNING 1
 )
-INSERT INTO event_webhook_deliveries
-    (org_id, webhook_id, agent_id, event_sequence, tool_call_id, tool_state, interaction_update)
-SELECT m.org_id, m.id, d.agent_id, d.event_sequence, d.tool_call_id, d.tool_state, d.interaction_update
-FROM deliveries d
-JOIN matched m ON m.agent_id = d.agent_id AND m.event_type = d.event_type
-ORDER BY d.position, m.id;
+SELECT count(*) FROM inserted;
 
 -- name: EnqueueOtelExportDeliveries :batchexec
 -- The unit already owns the finished turn IDs. Resolve eligible destinations

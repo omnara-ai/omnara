@@ -180,7 +180,7 @@ const tenki: MachinePoolProviderDefinition = {
     optional: true,
     description:
       'Leave empty to use the Tenki base image, or enter a Tenki registry image reference.',
-    descriptionHref: 'https://tenki.cloud/docs/sandbox/templates',
+    descriptionHref: 'https://luxor.ai/docs/sandbox/templates',
   },
   resources: { cpu: 'configured', memoryMb: 'configured' },
 }
@@ -347,11 +347,38 @@ const docker: MachinePoolProviderDefinition = {
   resources: { cpu: 'configured', memoryMb: 'configured' },
 }
 
+const kubernetes: MachinePoolProviderDefinition = {
+  label: 'Kubernetes',
+  resource: {
+    key: 'image',
+    label: 'Image',
+    placeholder: 'omnara/agent-sandbox',
+    description: "A public registry image, or any image the cluster's nodes can pull.",
+    descriptionHref: 'https://docs.omnara.com/self-hosting/kubernetes-machines',
+  },
+  scope: {
+    key: 'api_base_url',
+    label: 'Kubernetes API URL',
+    placeholder: 'https://kubernetes-host:6443',
+    required: true,
+    description: "The cluster API server's HTTPS address.",
+  },
+  credential: {
+    label: 'Kubernetes credentials',
+    placeholder: 'Search secrets for your Kubernetes credentials…',
+    emptyDescription: 'No secrets yet — use New secret to store your Kubernetes credentials.',
+    defaultSecretName: 'kubernetes-credentials',
+    secretValuePlaceholder: '{"ca":"-----BEGIN CERTIFICATE-----...","token":"..."}',
+  },
+  resources: { cpu: 'configured', memoryMb: 'configured' },
+}
+
 export const machinePoolProviderDefinitions = {
   unikraft,
   blaxel,
   daytona,
   docker,
+  kubernetes,
   modal,
   freestyle,
   tenki,

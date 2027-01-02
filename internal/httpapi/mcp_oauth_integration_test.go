@@ -19,8 +19,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
 	"github.com/omnara-ai/omnara/internal/agentconfig"
+	"github.com/omnara-ai/omnara/internal/authz"
 	"github.com/omnara-ai/omnara/internal/mcp"
 	"github.com/omnara-ai/omnara/internal/resourcemeta"
+	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/omnara-ai/omnara/internal/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -92,6 +94,16 @@ func TestMCPOAuthFlowEndToEndCreatesAndRotatesSecret(t *testing.T) {
 
 	restartBody := `{"owner":{"kind":"org"},"mcp_url":"` + fake.URL + `/mcp","name":"linear-mcp","return_to":"/settings/secrets"}`
 	restart := startMCPOAuthFlow(t, handler, startPath, restartBody, project.AdminToken)
+	flowID := testutil.RequireType[string](t, restart["flow_id"])
+	listByFlow := func() []any {
+		t.Helper()
+		page := requestJSONWithHeaders(t, handler, http.MethodGet,
+			"/api/v1/orgs/"+project.OrgID+"/secrets?mcp_oauth_flow_id="+url.QueryEscape(flowID),
+			"", "", http.StatusOK, authHeaders(project.AdminToken))
+		return testutil.RequireType[[]any](t, page["data"])
+	}
+	require.Empty(t, listByFlow(), "pending flow must not return the existing secret")
+
 	restartURL, err := url.Parse(testutil.RequireType[string](t, restart["authorization_url"]))
 	require.NoError(t, err, "parse second authorization_url")
 	fake.setCodeChallenge(restartURL.Query().Get("code_challenge"))
@@ -99,11 +111,11 @@ func TestMCPOAuthFlowEndToEndCreatesAndRotatesSecret(t *testing.T) {
 	redirect, err = url.Parse(location)
 	require.NoError(t, err, "parse second callback redirect")
 	require.Equal(t, secretID, redirect.Query().Get("secret_id"), "re-auth secret_id")
-	rotated := requestJSONWithHeaders(t, handler, http.MethodGet, "/api/v1/orgs/"+project.OrgID+"/secrets/"+secretID,
-		"", "", http.StatusOK, authHeaders(project.AdminToken))
-	if rotated["current_version_number"] != float64(2) {
-		t.Fatalf("current_version_number = %v, want 2 after re-auth", rotated["current_version_number"])
-	}
+	matches := listByFlow()
+	require.Len(t, matches, 1)
+	rotated := testutil.RequireType[map[string]any](t, matches[0])
+	require.Equal(t, secretID, rotated["id"])
+	require.Equal(t, float64(2), rotated["current_version_number"])
 	rotatedMetadata := testutil.RequireType[map[string]any](t, rotated["metadata"])
 	if len(rotatedMetadata) != 2 || rotatedMetadata["env"] != "prod" ||
 		rotatedMetadata["mcp_url"] != fake.URL+"/mcp" {
@@ -315,6 +327,42 @@ func TestMCPOAuthCallbackStateAndRedirectSafety(t *testing.T) {
 	}
 }
 
+func TestMCPOAuthCallbackRechecksSecretPermission(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := openIntegrationDB(t, ctx)
+
+	handler := newMCPOAuthIntegrationServer(pool, "http://omnara.test")
+	project := bootstrapPublicHTTPProject(t, handler, "mcp-oauth-permission")
+	member := bootstrapPublicHTTPProject(t, handler, "mcp-oauth-permission-member")
+	fake := newMCPOAuthFakeServer(t, mcpOAuthFakeConfig{RequireAuth: true, PKCE: true, DCR: true})
+	identity := project.Store.Identity()
+	_, err := identity.AddOrgMembership(ctx, identitystore.AddOrgMembershipInput{
+		OrgID: project.OrgUUID, UserID: member.AdminUserUUID, Role: authz.OrgRoleMember,
+	})
+	require.NoError(t, err, "add org membership")
+	_, err = identity.AddProjectMembership(ctx, identitystore.AddProjectMembershipInput{
+		OrgID: project.OrgUUID, ProjectID: project.ProjectUUID, UserID: member.AdminUserUUID, Role: authz.ProjectRoleAdmin,
+	})
+	require.NoError(t, err, "add project membership")
+
+	start := startMCPOAuthFlow(t, handler, "/api/v1/orgs/"+project.OrgID+"/secrets/mcp-oauth",
+		`{"owner":{"kind":"project","project_id":"`+project.ProjectID+`"},"mcp_url":"`+fake.URL+`/mcp","name":"removed-mcp"}`,
+		member.AdminToken)
+	authURL, err := url.Parse(testutil.RequireType[string](t, start["authorization_url"]))
+	require.NoError(t, err, "parse authorization_url")
+	fake.setCodeChallenge(authURL.Query().Get("code_challenge"))
+
+	require.NoError(t, identity.RemoveProjectMembership(ctx, identitystore.RemoveProjectMembershipInput{
+		OrgID: project.OrgUUID, ProjectID: project.ProjectUUID, UserID: member.AdminUserUUID,
+	}), "remove project membership")
+
+	rec := doMCPOAuthRequest(t, handler, http.MethodGet,
+		"/api/mcp-oauth/callback?code=code-123&state="+url.QueryEscape(authURL.Query().Get("state")), "", nil)
+	require.Equal(t, http.StatusForbidden, rec.Code, "callback status body=%s", rec.Body.String())
+	require.Zero(t, fake.tokenRequestCount(), "rejected callback must not redeem the authorization code")
+}
+
 func TestMCPOAuthClientMetadataDocument(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -512,6 +560,12 @@ func (s *mcpOAuthFakeServer) setCodeChallenge(challenge string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.codeChallenge = challenge
+}
+
+func (s *mcpOAuthFakeServer) tokenRequestCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.tokenForms)
 }
 
 func (s *mcpOAuthFakeServer) lastTokenForm(t *testing.T) url.Values {

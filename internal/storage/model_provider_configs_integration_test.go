@@ -1705,6 +1705,41 @@ func TestUpdateProjectModelGrantAppliesPatchSemantics(t *testing.T) {
 	}
 
 	_, err = store.Models().UpdateProjectModelGrant(ctx, modelstore.UpdateProjectModelGrantInput{
+		OrgID:                     testOrgID,
+		ProjectID:                 testProjectID,
+		ID:                        grant.ID,
+		SupportedReasoningEfforts: &[]string{"low"},
+	})
+	require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig, "inherited default outside the allowed efforts")
+
+	inherited, err := store.Models().UpdateProjectModelGrant(ctx, modelstore.UpdateProjectModelGrantInput{
+		OrgID:                     testOrgID,
+		ProjectID:                 testProjectID,
+		ID:                        grant.ID,
+		SupportedReasoningEfforts: &[]string{"low", "medium"},
+	})
+	require.NoError(t, err, "restrict efforts with an inherited default")
+	withoutDefault, err := store.Models().PatchConfiguredModel(ctx, modelstore.PatchConfiguredModelInput{
+		OrgID:                  testOrgID,
+		ModelProviderConfigID:  providerConfig.ID,
+		ID:                     configuredModel.ID,
+		DefaultReasoningEffort: new(""),
+	})
+	require.NoError(t, err, "clear configured model default reasoning effort")
+	effective, err := modelstore.EffectiveConfiguredModelForProjectGrant(
+		modelprotocol.APIFormatOpenAIResponses, withoutDefault, inherited)
+	require.NoError(t, err)
+	require.Empty(t, effective.DefaultReasoningEffort, "clearing the inherited default must not choose another effort")
+	_, err = store.Models().UpdateProjectModelGrant(ctx, modelstore.UpdateProjectModelGrantInput{
+		OrgID:                     testOrgID,
+		ProjectID:                 testProjectID,
+		ID:                        grant.ID,
+		SupportedReasoningEfforts: &[]string{"low"},
+	})
+	require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig, "restricted efforts without a default")
+	require.ErrorContains(t, err, "requires default_reasoning_effort")
+
+	_, err = store.Models().UpdateProjectModelGrant(ctx, modelstore.UpdateProjectModelGrantInput{
 		OrgID:           testOrgID,
 		ProjectID:       testProjectID,
 		ID:              uuid.New(),

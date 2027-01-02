@@ -13,42 +13,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const acquireExecutionRuntime = `-- name: AcquireExecutionRuntime :one
-WITH consumed AS (
- DELETE FROM agent_wakeups WHERE agent_id=$2
-)
-INSERT INTO agent_runtime_locks(id,agent_id,worker_process_id,started_at,renewed_at,lease_expires_at)
-VALUES($1,$2,$3,statement_timestamp(),statement_timestamp(),
- statement_timestamp()+$4::bigint*interval '1 microsecond') RETURNING id,agent_id,worker_process_id,started_at,renewed_at,lease_expires_at,cancel_requested_at
-`
-
-type AcquireExecutionRuntimeParams struct {
-	ID                uuid.UUID
-	AgentID           uuid.UUID
-	WorkerID          uuid.UUID
-	LeaseMicroseconds int64
-}
-
-func (q *Queries) AcquireExecutionRuntime(ctx context.Context, db DBTX, arg AcquireExecutionRuntimeParams) (AgentRuntimeLock, error) {
-	row := db.QueryRow(ctx, acquireExecutionRuntime,
-		arg.ID,
-		arg.AgentID,
-		arg.WorkerID,
-		arg.LeaseMicroseconds,
-	)
-	var i AgentRuntimeLock
-	err := row.Scan(
-		&i.ID,
-		&i.AgentID,
-		&i.WorkerProcessID,
-		&i.StartedAt,
-		&i.RenewedAt,
-		&i.LeaseExpiresAt,
-		&i.CancelRequestedAt,
-	)
-	return i, err
-}
-
 const cancelExecutionInputs = `-- name: CancelExecutionInputs :execrows
 UPDATE agent_inputs SET state='canceled',canceled_at=statement_timestamp()
 WHERE agent_id=$1 AND input_kind='content'
@@ -87,19 +51,6 @@ func (q *Queries) ClearExecutionGeneration(ctx context.Context, db DBTX, arg Cle
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const consumeExecutionWakeup = `-- name: ConsumeExecutionWakeup :exec
-DELETE FROM agent_wakeups WHERE agent_id=$1
-`
-
-type ConsumeExecutionWakeupParams struct {
-	AgentID uuid.UUID
-}
-
-func (q *Queries) ConsumeExecutionWakeup(ctx context.Context, db DBTX, arg ConsumeExecutionWakeupParams) error {
-	_, err := db.Exec(ctx, consumeExecutionWakeup, arg.AgentID)
-	return err
 }
 
 const deleteExecutionRuntime = `-- name: DeleteExecutionRuntime :execrows

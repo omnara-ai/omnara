@@ -96,6 +96,15 @@ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION reject_prepared_cont
 	require.False(t, replay.Claim.Created)
 	require.False(t, replay.Claim.Claimed)
 	require.Equal(t, prepared.Claim.Context.ID, replay.Claim.Context.ID)
+
+	stale := prepare
+	stale.RuntimeLockID = uuid.New()
+	_, err = f.Store.Execution().PrepareNormalModelCall(ctx, stale)
+	require.ErrorIs(t, err, storeerr.ErrRuntimeLockInactive)
+	_, err = requestAgentRuntimeCancelForTest(ctx, f.Store, testProjectID, f.AgentID, f.Now)
+	require.NoError(t, err)
+	_, err = f.Store.Execution().PrepareNormalModelCall(ctx, prepare)
+	require.ErrorIs(t, err, storeerr.ErrRuntimeLockInactive)
 }
 
 func TestPrepareNormalModelCallValidatesOwnershipAndSelectedWork(t *testing.T) {
@@ -269,8 +278,8 @@ func TestModelOutputStoreAutomaticallyResolvesUncertainCommit(t *testing.T) {
 				}
 				complete := func(ctx context.Context) (uuid.UUID, error) {
 					if tool {
-						event, _, err := f.Store.Execution().RecordToolCallSourceAndCompleteContext(
-							ctx, executionstore.RecordToolCallSourceAndCompleteContextInput{
+						event, err := f.Store.Execution().RecordModelOutputAndCompleteContext(
+							ctx, executionstore.RecordModelOutputAndCompleteContextInput{
 								RootAgentID: input.RootAgentID, FinishClaim: true, ProjectID: input.ProjectID, AgentID: input.AgentID,
 								RuntimeLockID: input.RuntimeLockID, ModelCallContextID: input.ModelCallContextID,
 								ProviderRequestID: input.ProviderRequestID, ProviderResponse: input.ProviderResponse,
@@ -398,7 +407,7 @@ func TestModelOutputOverlappingReplayAudit(t *testing.T) {
 					return event.ID, err
 				}
 				event, _, err := f.Store.Execution().RecordToolCallSourceAndCompleteContext(ctx,
-					executionstore.RecordToolCallSourceAndCompleteContextInput{
+					executionstore.RecordModelOutputAndCompleteContextInput{
 						RootAgentID: input.RootAgentID, FinishClaim: true, ProjectID: input.ProjectID, AgentID: input.AgentID,
 						RuntimeLockID: input.RuntimeLockID, ModelCallContextID: input.ModelCallContextID,
 						ProviderRequestID: input.ProviderRequestID, ProviderResponse: input.ProviderResponse, ToolCallBindings: bindings,

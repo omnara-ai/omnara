@@ -383,25 +383,25 @@ func (h *Handle) completeTool(
 	if err != nil {
 		return CompletedTool{}, err
 	}
-	batch := factsBatch{DBTX: h.unit.DB()}
-	queueToolCompletion(ctx, &batch, executiondb.CompleteExecutionToolParams{
+	batch := newPipeline(h.unit.DB())
+	queueToolCompletion(ctx, batch, executiondb.CompleteExecutionToolParams{
 		AgentID: h.route.AgentID, ToolID: row.ID, PreviousState: row.State, PreviousRuntimeID: row.RuntimeLockID,
 		FenceID: storeutil.IDFromNil(fence), ResultID: id, Outcome: outcome,
 	})
 	admitted := ExecutionEvent{ID: uuid.New(), TurnID: row.TurnID}
-	h.queueResultEvent(ctx, &batch, &admitted, blocks, executiondb.QueueExecutionEventParams{
+	h.queueResultEvent(ctx, batch, &admitted, blocks, executiondb.QueueExecutionEventParams{
 		Kind: "tool_result", ResultID: &id,
 		IdempotencyKey: storeutil.TextFromEmpty("tool-call-result-authority:" + row.ID.String()),
 	})
 	if h.claimTools == nil || len(h.claimTools.rows) == 0 {
-		h.queueTurnAdvance(ctx, &batch, admitted, false)
+		h.queueAdvanceTurn(ctx, batch, admitted, false)
 		if h.claimTools != nil {
 			h.claimTools.turnAdvanced = true
 		}
 	}
 	var closed []executiondb.CloseExecutionToolInteractionsRow
-	h.queueCloseToolInteractions(ctx, &batch, row.ID, &closed)
-	if err := batch.read(ctx); err != nil {
+	h.queueCloseToolInteractions(ctx, batch, row.ID, &closed)
+	if err := batch.send(ctx); err != nil {
 		// A missed fence also leaves the following event without a payload.
 		// Report the ownership conflict that caused the batch to fail.
 		if errors.Is(err, storeerr.ErrStateTransitionConflict) {
@@ -526,18 +526,12 @@ func (h *Handle) ResolveToolBatch(ctx context.Context, outputID uuid.UUID) (bool
 	return ownership.Present && !ownership.Retained, ownership.Transferred, nil
 }
 
-func (h *Handle) queueCloseToolInteractions(ctx context.Context, batch *factsBatch, toolID uuid.UUID,
+func (h *Handle) queueCloseToolInteractions(ctx context.Context, batch *pipeline, toolID uuid.UUID,
 	closed *[]executiondb.CloseExecutionToolInteractionsRow) {
 	interactions := executiondb.New().CloseExecutionToolInteractions(ctx, batch,
 		[]executiondb.CloseExecutionToolInteractionsParams{{
 			AgentID: h.route.AgentID, ToolID: toolID,
 		}})
 
-	batch.readers = append(batch.readers, func() {
-		interactions.Query(func(_ int, rows []executiondb.CloseExecutionToolInteractionsRow, err error) {
-			*closed = rows
-			batch.err = errors.Join(batch.err, err)
-		})
-		batch.err = errors.Join(batch.err, interactions.Close())
-	})
+	queueLists(batch, interactions, func(_ int, rows []executiondb.CloseExecutionToolInteractionsRow) error { *closed = rows; return nil })
 }

@@ -8,65 +8,9 @@ package executiondb
 import (
 	"context"
 	"encoding/json"
-	"time"
 
 	"github.com/google/uuid"
 )
-
-const appendExecutionEvent = `-- name: AppendExecutionEvent :one
-WITH payload AS MATERIALIZED (
- SELECT agent_payload_created_at($11,$2,CASE WHEN $8::uuid IS NOT NULL THEN 'tool_call_result' ELSE $4 END,
- coalesce($5::uuid,$6::uuid,$7::uuid,$8::uuid),true) AS created_at
-), allocated AS (
- UPDATE agents SET next_event_sequence=next_event_sequence+1 WHERE id=$2
- RETURNING next_event_sequence-1 AS sequence
-)
-INSERT INTO agent_events(id,agent_id,turn_id,sequence,event_kind,agent_input_id,model_output_id,
- context_checkpoint_id,tool_call_result_id,is_opening_event,created_at,idempotency_key)
-SELECT $1,$2,$3,sequence,$4,$5,
- $6,$7,$8,$9,payload.created_at,
- $10 FROM allocated CROSS JOIN payload
-RETURNING id,sequence,created_at
-`
-
-type AppendExecutionEventParams struct {
-	ID             uuid.UUID
-	AgentID        uuid.UUID
-	TurnID         *uuid.UUID
-	Kind           string
-	InputID        *uuid.UUID
-	OutputID       *uuid.UUID
-	CheckpointID   *uuid.UUID
-	ResultID       *uuid.UUID
-	Opening        bool
-	IdempotencyKey *string
-	ProjectID      uuid.UUID
-}
-
-type AppendExecutionEventRow struct {
-	ID        uuid.UUID
-	Sequence  int64
-	CreatedAt time.Time
-}
-
-func (q *Queries) AppendExecutionEvent(ctx context.Context, db DBTX, arg AppendExecutionEventParams) (AppendExecutionEventRow, error) {
-	row := db.QueryRow(ctx, appendExecutionEvent,
-		arg.ID,
-		arg.AgentID,
-		arg.TurnID,
-		arg.Kind,
-		arg.InputID,
-		arg.OutputID,
-		arg.CheckpointID,
-		arg.ResultID,
-		arg.Opening,
-		arg.IdempotencyKey,
-		arg.ProjectID,
-	)
-	var i AppendExecutionEventRow
-	err := row.Scan(&i.ID, &i.Sequence, &i.CreatedAt)
-	return i, err
-}
 
 const insertExecutionContent = `-- name: InsertExecutionContent :execrows
 WITH payload AS MATERIALIZED (
@@ -105,26 +49,6 @@ func (q *Queries) InsertExecutionContent(ctx context.Context, db DBTX, arg Inser
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const openExecutionTurn = `-- name: OpenExecutionTurn :one
-INSERT INTO agent_turns(id,agent_id,turn_sequence,latest_event_id,latest_semantic_event_id)
-SELECT $1,$2,coalesce((SELECT max(turn_sequence)+1 FROM agent_turns
- WHERE agent_id=$2),1),$3,$3
-RETURNING turn_sequence
-`
-
-type OpenExecutionTurnParams struct {
-	ID      uuid.UUID
-	AgentID uuid.UUID
-	EventID uuid.UUID
-}
-
-func (q *Queries) OpenExecutionTurn(ctx context.Context, db DBTX, arg OpenExecutionTurnParams) (int64, error) {
-	row := db.QueryRow(ctx, openExecutionTurn, arg.ID, arg.AgentID, arg.EventID)
-	var turn_sequence int64
-	err := row.Scan(&turn_sequence)
-	return turn_sequence, err
 }
 
 const readExecutionContent = `-- name: ReadExecutionContent :many

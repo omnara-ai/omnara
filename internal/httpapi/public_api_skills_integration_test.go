@@ -3,7 +3,6 @@
 package httpapi
 
 import (
-	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -12,9 +11,18 @@ import (
 	"net/http/httptest"
 	"net/textproto"
 	"net/url"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
+	"github.com/omnara-ai/omnara/internal/httpapi/apierror"
+	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
+	"github.com/omnara-ai/omnara/internal/publicid"
+	"github.com/omnara-ai/omnara/internal/skills"
 	"github.com/omnara-ai/omnara/internal/storage"
+	"github.com/omnara-ai/omnara/internal/storage/identitystore"
+	"github.com/omnara-ai/omnara/internal/storage/skillstore"
 	"github.com/omnara-ai/omnara/internal/testutil"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationblob"
 	"github.com/stretchr/testify/require"
@@ -30,7 +38,7 @@ func TestPublicSkillsUseFlatOwnerAwareRoutes(t *testing.T) {
 	basePath := "/api/v1/orgs/" + project.OrgID + "/skills"
 
 	created := requestSkillUpload(t, handler, basePath, `{"kind":"project","project_id":"`+project.ProjectID+`"}`,
-		"project-skill", project.AdminToken, http.StatusCreated)
+		buildPublicSkillZip(t, "project-skill"), project.AdminToken, http.StatusCreated)
 	skillID, ok := created["id"].(string)
 	require.True(t, ok, "created skill missing id: %+v", created)
 	require.NotEmpty(t, skillID, "created skill missing id: %+v", created)
@@ -70,8 +78,8 @@ func TestPublicSkillsUseFlatOwnerAwareRoutes(t *testing.T) {
 	_, hasFiles := testutil.RequireType[map[string]any](t, listedData[0])["files"]
 	require.False(t, hasFiles, "list skills unexpectedly included files")
 
-	updated := requestSkillReupload(t, handler, basePath+"/"+skillID,
-		"project-skill", project.AdminToken, http.StatusOK)
+	updated := requestSkillUpload(t, handler, basePath+"/"+skillID, "",
+		buildPublicSkillZip(t, "project-skill"), project.AdminToken, http.StatusOK)
 	if updated["id"] != skillID {
 		t.Fatalf("updated skill id = %v, want %s", updated["id"], skillID)
 	}
@@ -81,7 +89,8 @@ func TestPublicSkillsUseFlatOwnerAwareRoutes(t *testing.T) {
 	if updatedFiles, filesOK := updated["files"].([]any); !filesOK || len(updatedFiles) != 2 {
 		t.Fatalf("updated skill files = %+v", updated["files"])
 	}
-	requestSkillReupload(t, handler, basePath+"/"+skillID, "renamed-skill", project.AdminToken, http.StatusBadRequest)
+	requestSkillUpload(t, handler, basePath+"/"+skillID, "",
+		buildPublicSkillZip(t, "renamed-skill"), project.AdminToken, http.StatusBadRequest)
 
 	editedMd := "---\nname: project-skill\ndescription: edited via skill_md\n---\n\n# Edited\n"
 	edited := requestSkillMdEdit(t, handler, basePath+"/"+skillID, editedMd, project.AdminToken, http.StatusOK)
@@ -110,7 +119,7 @@ func TestPublicSkillsUseFlatOwnerAwareRoutes(t *testing.T) {
 		project.AdminToken, http.StatusBadRequest)
 	secondProjectSkill := requestSkillUpload(t, handler, basePath,
 		`{"kind":"project","project_id":"`+project.ProjectID+`"}`,
-		"project-skill-two", project.AdminToken, http.StatusCreated)
+		buildPublicSkillZip(t, "project-skill-two"), project.AdminToken, http.StatusCreated)
 	secondProjectSkillID, ok := secondProjectSkill["id"].(string)
 	require.True(t, ok, "second project skill missing id: %+v", secondProjectSkill)
 	require.NotEmpty(t, secondProjectSkillID, "second project skill missing id: %+v", secondProjectSkill)
@@ -142,7 +151,7 @@ func TestPublicSkillsUseFlatOwnerAwareRoutes(t *testing.T) {
 	}
 
 	userSkill := requestSkillUpload(t, handler, basePath, `{"kind":"user"}`,
-		"user-skill", project.AdminToken, http.StatusCreated)
+		buildPublicSkillZip(t, "user-skill"), project.AdminToken, http.StatusCreated)
 	userSkillID, ok := userSkill["id"].(string)
 	require.True(t, ok, "created user skill missing id: %+v", userSkill)
 	require.NotEmpty(t, userSkillID, "created user skill missing id: %+v", userSkill)
@@ -203,22 +212,26 @@ func TestPublicSkillsUseFlatOwnerAwareRoutes(t *testing.T) {
 func requestSkillUpload(
 	t *testing.T,
 	handler http.Handler,
-	path, owner, name, token string,
+	path, owner string,
+	archive []byte,
+	token string,
 	wantStatus int,
 ) map[string]any {
 	t.Helper()
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
-	ownerHeader := make(textproto.MIMEHeader)
-	ownerHeader.Set("Content-Disposition", `form-data; name="owner"`)
-	ownerHeader.Set("Content-Type", "application/json")
-	ownerPart, err := writer.CreatePart(ownerHeader)
-	require.NoError(t, err, "create owner part")
-	_, err = ownerPart.Write([]byte(owner))
-	require.NoError(t, err, "write owner part")
-	archivePart, err := writer.CreateFormFile("archive", name+".zip")
+	if owner != "" {
+		ownerHeader := make(textproto.MIMEHeader)
+		ownerHeader.Set("Content-Disposition", `form-data; name="owner"`)
+		ownerHeader.Set("Content-Type", "application/json")
+		ownerPart, err := writer.CreatePart(ownerHeader)
+		require.NoError(t, err, "create owner part")
+		_, err = ownerPart.Write([]byte(owner))
+		require.NoError(t, err, "write owner part")
+	}
+	archivePart, err := writer.CreateFormFile("archive", "skill.zip")
 	require.NoError(t, err, "create archive part")
-	_, err = archivePart.Write(buildPublicSkillZip(t, name))
+	_, err = archivePart.Write(archive)
 	require.NoError(t, err, "write archive part")
 	require.NoError(t, writer.Close(), "close multipart body")
 	req := httptest.NewRequest(http.MethodPost, path, &body)
@@ -230,33 +243,6 @@ func requestSkillUpload(
 	if rec.Body.Len() == 0 {
 		return nil
 	}
-	var response map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
-		t.Fatalf("decode skill response: %v body=%s", err, rec.Body.String())
-	}
-	return response
-}
-
-func requestSkillReupload(
-	t *testing.T,
-	handler http.Handler,
-	path, name, token string,
-	wantStatus int,
-) map[string]any {
-	t.Helper()
-	var body bytes.Buffer
-	writer := multipart.NewWriter(&body)
-	archivePart, err := writer.CreateFormFile("archive", name+".zip")
-	require.NoError(t, err, "create archive part")
-	_, err = archivePart.Write(buildPublicSkillZip(t, name))
-	require.NoError(t, err, "write archive part")
-	require.NoError(t, writer.Close(), "close multipart body")
-	req := httptest.NewRequest(http.MethodPost, path, &body)
-	req.Header.Set("Content-Type", writer.FormDataContentType())
-	req.Header.Set("Authorization", "Bearer "+token)
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	require.Equal(t, wantStatus, rec.Code, "POST %s body=%s", path, rec.Body.String())
 	var response map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 		t.Fatalf("decode skill response: %v body=%s", err, rec.Body.String())
@@ -290,19 +276,11 @@ func requestSkillMdEdit(
 
 func buildPublicSkillZip(t *testing.T, name string) []byte {
 	t.Helper()
-	var archive bytes.Buffer
-	writer := zip.NewWriter(&archive)
-	file, err := writer.Create(name + "/SKILL.md")
-	require.NoError(t, err, "create SKILL.md")
 	body := "---\nname: " + name + "\ndescription: integration skill\n---\n\n# Integration skill\n"
-	_, err = file.Write([]byte(body))
-	require.NoError(t, err, "write SKILL.md")
-	reference, err := writer.Create(name + "/references/guide.md")
-	require.NoError(t, err, "create reference file")
-	_, err = reference.Write([]byte("# Guide\n"))
-	require.NoError(t, err, "write reference file")
-	require.NoError(t, writer.Close(), "close skill zip")
-	return archive.Bytes()
+	return testutil.MustZip(t, map[string]string{
+		name + "/SKILL.md":            body,
+		name + "/references/guide.md": "# Guide\n",
+	})
 }
 
 func assertPublicSkillOwner(t *testing.T, skill map[string]any, kind, ownerID string) {
@@ -314,4 +292,92 @@ func assertPublicSkillOwner(t *testing.T, skill map[string]any, kind, ownerID st
 	if kind == "project" && owner["project_id"] != ownerID {
 		t.Fatalf("skill project owner = %+v, want %s", owner, ownerID)
 	}
+}
+
+func TestPublicSkillArchiveRecovery(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := openIntegrationDB(t, ctx)
+	handler := newIntegrationServerWithStoreOptions(pool,
+		[]storage.Option{storage.WithBlobStore(integrationblob.MustOpen(t, ctx))})
+	project := bootstrapPublicHTTPProject(t, handler, "skill-repair")
+
+	basePath := "/api/v1/orgs/" + project.OrgID + "/skills"
+	const md = "---\nname: guide\ndescription: original\n---\n\n# Instructions\n"
+	valid := testutil.MustZip(t, map[string]string{
+		"guide/SKILL.md":   md,
+		"guide/README.md":  "a",
+		"guide/readme.md":  "b",
+		"guide/café":       "c",
+		"guide/cafe\u0301": "d",
+	})
+	prefixed := append([]byte("prefix"), valid...)
+	requestSkillUpload(t, handler, basePath, `{"kind":"org"}`, prefixed, project.AdminToken, http.StatusBadRequest)
+
+	storeRevision := func(entry, body, description string) skillstore.SkillRecord {
+		t.Helper()
+		record, err := project.Store.Skills().CreateSkillRevision(ctx, skillstore.CreateSkillInput{
+			OrgID: project.OrgUUID, OwnerKind: skillstore.SkillOwnerOrg, Actor: httpUserPrincipal(project.AdminUserUUID),
+			Name: "guide", Description: description, SkillMd: body,
+			ArchiveBytes: testutil.MustZip(t, map[string]string{entry: body}),
+		})
+		require.NoError(t, err)
+		return record
+	}
+	record := storeRevision("guide/sub/../SKILL.md", md, "original")
+	id, err := publicID(publicid.KindSkill, record.ID)
+	require.NoError(t, err)
+	path := basePath + "/" + id
+	get := func() map[string]any {
+		t.Helper()
+		return requestJSONWithHeaders(t, handler, http.MethodGet, path,
+			"", "", http.StatusOK, authHeaders(project.AdminToken))
+	}
+	got := get()
+	require.Equal(t, md, got["skill_md"])
+	require.Equal(t, "original", got["description"])
+	require.Equal(t, invalidSkillArchive, got["archive_error"])
+	require.NotContains(t, got, "files")
+	requestSkillMdEdit(t, handler, path, md, project.AdminToken, http.StatusConflict)
+
+	key := []byte("test-skill-signing-key")
+	server := strictOpenAPIServer{server: &Server{skills: project.Store.Skills(), skillDownloadSigningKey: key}}
+	machine := identitystore.PrincipalRecord{
+		Type: identitystore.PrincipalTypeMachineDaemon, ID: uuid.New(), OrgID: project.OrgUUID,
+	}
+	machineID, err := publicID(publicid.KindMachine, machine.ID)
+	require.NoError(t, err)
+	download := func(skill map[string]any) error {
+		t.Helper()
+		revision := testutil.RequireType[string](t, skill["revision_id"])
+		token, expires, err := skills.MintDownloadToken(key, id, revision, machineID, time.Now())
+		require.NoError(t, err)
+		_, err = server.GetDaemonSkillArchive(context.WithValue(ctx, principalContextKey{}, machine),
+			openapi.GetDaemonSkillArchiveRequestObject{SkillID: id, Params: openapi.GetDaemonSkillArchiveParams{
+				RevisionId: revision, DownloadToken: token, ExpiresAt: expires,
+			}})
+		return err
+	}
+	requestSkillUpload(t, handler, path, "", valid, project.AdminToken, http.StatusOK)
+	repaired := get()
+	require.Equal(t, float64(2), repaired["revision"])
+	require.NotContains(t, repaired, "archive_error")
+	require.Len(t, repaired["files"], 5)
+	require.NoError(t, download(repaired))
+	var conflict apierror.ResponseError
+	require.ErrorAs(t, download(got), &conflict)
+	require.Equal(t, http.StatusConflict, conflict.Status)
+
+	requestSkillUpload(t, handler, path, "", prefixed, project.AdminToken, http.StatusBadRequest)
+	require.Equal(t, repaired["revision_id"], get()["revision_id"])
+
+	longDescription := strings.Repeat("x", skills.MaxSkillDescriptionChars+1)
+	legacy := strings.Replace(md, "original", longDescription, 1)
+	storeRevision("guide/SKILL.md", legacy, longDescription)
+	current := get()
+	require.NotContains(t, current, "archive_error")
+	require.NoError(t, download(current))
+	requestSkillMdEdit(t, handler, path, legacy, project.AdminToken, http.StatusBadRequest)
+	fixed := requestSkillMdEdit(t, handler, path, md, project.AdminToken, http.StatusOK)
+	require.Equal(t, md, fixed["skill_md"])
 }

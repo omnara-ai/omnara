@@ -231,6 +231,7 @@ func TestWebConfigRoute(t *testing.T) {
 		wantAPIURL     string
 		wantPublicURL  string
 		wantDocker     bool
+		wantKubernetes bool
 	}{
 		{
 			name: "public config set",
@@ -239,11 +240,13 @@ func TestWebConfigRoute(t *testing.T) {
 				WithPublicAPIURL("https://api.omnara.test/v1/"),
 				WithPublicURL("https://dashboard.omnara.test/"),
 				WithDockerPoolsEnabled(),
+				WithKubernetesPoolsEnabled(),
 			},
 			wantBillingURL: "https://billing.omnara.test/credits",
 			wantAPIURL:     "https://api.omnara.test/v1",
 			wantPublicURL:  "https://dashboard.omnara.test",
 			wantDocker:     true,
+			wantKubernetes: true,
 		},
 		{name: "unset values omitted"},
 	}
@@ -274,8 +277,13 @@ func TestWebConfigRoute(t *testing.T) {
 					t.Fatalf("%s = %v, want %q", key, got, want)
 				}
 			}
-			if got, ok := body["docker_pools_enabled"]; ok != tt.wantDocker || (ok && got != true) {
-				t.Fatalf("docker_pools_enabled = %v (present %t), want %t", got, ok, tt.wantDocker)
+			for key, want := range map[string]bool{
+				"docker_pools_enabled":     tt.wantDocker,
+				"kubernetes_pools_enabled": tt.wantKubernetes,
+			} {
+				if got, ok := body[key]; ok != want || (ok && got != true) {
+					t.Fatalf("%s = %v (present %t), want %t", key, got, ok, want)
+				}
 			}
 		})
 	}
