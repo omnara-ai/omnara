@@ -519,22 +519,25 @@ func (h *Handle) FinishToolBatch(ctx context.Context, runtimeID, outputID uuid.U
 }
 
 func (h *Handle) ResolveToolBatch(ctx context.Context, runtimeID, outputID uuid.UUID) (bool, bool, error) {
-	// Cancellation can complete the last tool while leaving this worker responsible
-	// for release. Only a replay needs to check the original lease independently.
 	q := executiondb.New()
-	_, err := q.ReadExecutionRuntime(ctx, h.unit.DB(), executiondb.ReadExecutionRuntimeParams{
-		AgentID: h.route.AgentID, ID: &runtimeID,
+	ownership, err := q.ExecutionToolBatchOwnership(ctx, h.unit.DB(), executiondb.ExecutionToolBatchOwnershipParams{
+		AgentID: h.route.AgentID, OutputID: &outputID,
 	})
-	if !errors.Is(err, pgx.ErrNoRows) {
+	if err != nil || !ownership.Present || ownership.Retained {
 		return false, false, err
 	}
-	ownership, err := q.ExecutionToolBatchOwnership(
-		ctx, h.unit.DB(), executiondb.ExecutionToolBatchOwnershipParams{AgentID: h.route.AgentID, OutputID: &outputID},
-	)
-	if err != nil {
-		return false, false, err
+	// A successor model may already own this lease. A replay must never
+	// release it. Otherwise cancellation can finish the last tool and still
+	// leave the original worker responsible for cleanup.
+	if !ownership.ModelStarted {
+		_, err := q.ReadExecutionRuntime(ctx, h.unit.DB(), executiondb.ReadExecutionRuntimeParams{
+			AgentID: h.route.AgentID, ID: &runtimeID,
+		})
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return false, false, err
+		}
 	}
-	return ownership.Present && !ownership.Retained, ownership.Transferred, nil
+	return true, ownership.Transferred, nil
 }
 
 func (h *Handle) queueCloseToolInteractions(ctx context.Context, batch *pipeline, toolID uuid.UUID,
