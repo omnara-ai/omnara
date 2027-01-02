@@ -75,6 +75,7 @@ type Options struct {
 }
 
 type activeRuntime struct {
+	completion      executionstore.StepCompletion
 	agentID         uuid.UUID
 	cancel          context.CancelFunc
 	cancelRequested atomic.Bool
@@ -262,6 +263,7 @@ func (w *Worker) claimNext(ctx context.Context) (claim executionstore.ClaimedAge
 	claim, handled, err = w.store.ClaimNextAgentWork(
 		ctx,
 		executionstore.ClaimNextAgentWorkInput{
+			DatabaseTools:   tools.PlanDatabaseTool,
 			WorkerProcessID: w.workerProcessID,
 			LeaseDuration:   w.runtimeLockLeaseDuration,
 		},
@@ -300,6 +302,9 @@ func (w *Worker) executeClaimedWork(
 	claim executionstore.ClaimedAgentWork,
 	now time.Time,
 ) error {
+	if claim.StepDisposition == executionstore.StepFinished {
+		return nil
+	}
 	runtime := claim.RuntimeLock
 	projectID, agentID := claim.ProjectID, claim.AgentID
 	logent.AgentWorkScope(ctx, claim.OrgID, claim.ProjectID, claim.AgentID)
@@ -316,12 +321,8 @@ func (w *Worker) executeClaimedWork(
 	if err != nil {
 		finalizeCtx, cancelFinalize := w.finalizeContext(ctx)
 		defer cancelFinalize()
-		if releaseErr := w.store.ReleaseAgentRuntimeLock(
-			finalizeCtx,
-			projectID,
-			agentID,
-			runtime.ID,
-		); releaseErr != nil && !errors.Is(releaseErr, storeerr.ErrRuntimeLockInactive) {
+		if releaseErr := w.releaseRuntime(finalizeCtx, projectID, agentID, claim.RootAgentID,
+			runtime.ID); releaseErr != nil && !errors.Is(releaseErr, storeerr.ErrRuntimeLockInactive) {
 			return releaseErr
 		}
 		if errors.Is(err, errRuntimeCancelRequested) {
@@ -333,11 +334,16 @@ func (w *Worker) executeClaimedWork(
 		logent.AdmittedAgentInputTurn(ctx, claim.Model.AdmittedInputTurn)
 	}
 	asyncScope := tools.NewAsyncExecutionScope(w.asyncToolLimiter)
-	err = w.executeWork(tools.WithAsyncExecutionScope(turnCtx, asyncScope), claim, now)
+	executionCtx := tools.WithAsyncExecutionScope(turnCtx, asyncScope)
+	disposition, err := w.executeWorkStep(executionCtx, claim, now, &active.completion)
 	asyncScope.Seal()
 	if asyncScope.Started() {
-		w.retainRuntimeUntilAsyncCompletion(ctx, projectID, agentID, runtime.ID, asyncScope, stopRenewal)
+		w.retainRuntimeUntilAsyncCompletion(ctx, projectID, agentID, claim.RootAgentID, runtime.ID, asyncScope, stopRenewal)
 		return runtimeExecutionError(err, active)
+	}
+	if disposition == executionstore.StepFinished || disposition == executionstore.StepTransferred {
+		stopRenewal()
+		return err
 	}
 	if err == nil {
 		err = turnCtx.Err()
@@ -346,12 +352,7 @@ func (w *Worker) executeClaimedWork(
 	finalizeCtx, cancelFinalize := w.finalizeContext(ctx)
 	defer cancelFinalize()
 	err = runtimeExecutionError(err, active)
-	if releaseErr := w.store.ReleaseAgentRuntimeLock(
-		finalizeCtx,
-		projectID,
-		agentID,
-		runtime.ID,
-	); releaseErr != nil &&
+	if releaseErr := w.releaseRuntime(finalizeCtx, projectID, agentID, claim.RootAgentID, runtime.ID); releaseErr != nil &&
 		err == nil {
 		err = releaseErr
 	}
@@ -360,7 +361,7 @@ func (w *Worker) executeClaimedWork(
 
 func (w *Worker) retainRuntimeUntilAsyncCompletion(
 	ctx context.Context,
-	projectID, agentID, runtimeLockID uuid.UUID,
+	projectID, agentID, rootID, runtimeLockID uuid.UUID,
 	scope *tools.AsyncExecutionScope,
 	stopRenewal func(),
 ) {
@@ -379,20 +380,21 @@ func (w *Worker) retainRuntimeUntilAsyncCompletion(
 		if err := scope.Err(); err != nil {
 			logpkg.Error(finalizeCtx, err)
 		}
-		if err := w.store.ReleaseAgentRuntimeLock(
-			finalizeCtx,
-			projectID,
-			agentID,
-			runtimeLockID,
-		); err != nil && !errors.Is(err, storeerr.ErrRuntimeLockInactive) {
+		if err := w.releaseRuntime(finalizeCtx, projectID, agentID, rootID, runtimeLockID); err != nil &&
+			!errors.Is(err, storeerr.ErrRuntimeLockInactive) {
 			logpkg.Error(finalizeCtx, err)
 		}
 	}()
 }
 
-func (w *Worker) executeWork(
-	ctx context.Context, claim executionstore.ClaimedAgentWork, now time.Time,
-) (err error) {
+func (w *Worker) executeWork(ctx context.Context, claim executionstore.ClaimedAgentWork, now time.Time) error {
+	_, err := w.executeWorkStep(ctx, claim, now, nil)
+	return err
+}
+
+func (w *Worker) executeWorkStep(
+	ctx context.Context, claim executionstore.ClaimedAgentWork, now time.Time, completion *executionstore.StepCompletion,
+) (disposition executionstore.StepDisposition, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			err = panicError("agent work", recovered)
@@ -401,6 +403,8 @@ func (w *Worker) executeWork(
 	switch claim.Kind {
 	case executionstore.AgentWorkModel:
 		input := kernel.ModelWorkExecution{
+			Completion: completion,
+			Prepared:   claim.Model.Prepared, RootAgentID: claim.RootAgentID,
 			Kind:                     claim.Model.Kind,
 			OrgID:                    claim.OrgID,
 			ProjectID:                claim.ProjectID,
@@ -414,9 +418,16 @@ func (w *Worker) executeWork(
 			RuntimeLockID:            claim.RuntimeLock.ID,
 			Now:                      now,
 		}
-		return w.executor.ExecuteModelWork(ctx, input)
+		if executor, ok := w.executor.(interface {
+			ExecuteModelWorkStep(context.Context, kernel.ModelWorkExecution) (executionstore.StepDisposition, error)
+		}); ok {
+			return executor.ExecuteModelWorkStep(ctx, input)
+		}
+		return executionstore.StepRetained, w.executor.ExecuteModelWork(ctx, input)
 	case executionstore.AgentWorkTool:
-		return w.executor.ExecuteToolWork(ctx, kernel.ToolWorkExecution{
+		input := kernel.ToolWorkExecution{
+			RootAgentID:        claim.RootAgentID,
+			Completion:         completion,
 			Prepared:           claim.Tool.Prepared,
 			ProjectID:          claim.ProjectID,
 			AgentID:            claim.AgentID,
@@ -426,9 +437,15 @@ func (w *Worker) executeWork(
 			SourceEventID:      claim.Tool.SourceEventID,
 			RuntimeLockID:      claim.RuntimeLock.ID,
 			Now:                now,
-		})
+		}
+		if executor, ok := w.executor.(interface {
+			ExecuteToolWorkStep(context.Context, kernel.ToolWorkExecution) (executionstore.StepDisposition, error)
+		}); ok {
+			return executor.ExecuteToolWorkStep(ctx, input)
+		}
+		return executionstore.StepRetained, w.executor.ExecuteToolWork(ctx, input)
 	default:
-		return fmt.Errorf("unsupported agent work kind %d", claim.Kind)
+		return executionstore.StepRetained, fmt.Errorf("unsupported agent work kind %d", claim.Kind)
 	}
 }
 
@@ -553,15 +570,13 @@ func (w *Worker) startRuntimeRenewal(
 				cancelTurn()
 				return
 			case errors.Is(err, storeerr.ErrRuntimeLockInactive):
-				active.renewalFailed.Store(true)
-				cancelTurn()
+				active.completion.LeaseLost(func() { active.renewalFailed.Store(true); cancelTurn() })
 				return
 			case renewalCtx.Err() != nil:
 				return
 			}
 
-			active.renewalFailed.Store(true)
-			cancelTurn()
+			active.completion.LeaseLost(func() { active.renewalFailed.Store(true); cancelTurn() })
 			return
 		}
 	}()
@@ -747,4 +762,13 @@ func runtimeExecutionError(err error, active *activeRuntime) error {
 		return storeerr.ErrRuntimeLockInactive
 	}
 	return err
+}
+
+func (w *Worker) releaseRuntime(ctx context.Context, projectID, agentID, rootID, runtimeID uuid.UUID) error {
+	if store, ok := w.store.(interface {
+		ReleaseAgentRuntimeLockForStep(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, uuid.UUID) error
+	}); ok {
+		return store.ReleaseAgentRuntimeLockForStep(ctx, projectID, agentID, rootID, runtimeID)
+	}
+	return w.store.ReleaseAgentRuntimeLock(ctx, projectID, agentID, runtimeID)
 }

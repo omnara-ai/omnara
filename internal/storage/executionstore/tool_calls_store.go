@@ -9,12 +9,16 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/events"
 	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution"
+	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	"github.com/omnara-ai/omnara/internal/storage/listing"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 )
 
 type CompleteToolCallInput struct {
+	prepared           *preparedToolResult
+	requireRuntime     bool
+	Authorize          bool
 	ProjectID          uuid.UUID
 	AgentID            uuid.UUID
 	ID                 uuid.UUID
@@ -47,6 +51,7 @@ type CompleteCustomToolCallInput struct {
 }
 
 type CompleteCustomToolCallResult struct {
+	resultID      uuid.UUID
 	ToolCall      ToolCallRecord
 	Event         TypedAgentEventRecord
 	ContentBlocks json.RawMessage
@@ -217,6 +222,10 @@ func (s *Store) CompleteToolCall(
 		return ToolCallRecord{}, err
 	}
 	input.ResultContentParts = parts
+	input.prepared, err = prepareToolCompletion(parts)
+	if err != nil {
+		return ToolCallRecord{}, err
+	}
 	return agentexecution.Retry(ctx,
 		"complete_tool_call",
 		func(ctx context.Context) (ToolCallRecord, error) {
@@ -226,11 +235,17 @@ func (s *Store) CompleteToolCall(
 			}
 			defer func() { _ = unit.Rollback(ctx) }()
 
-			record, err := completeExecutionTool(ctx, unit, input)
+			record, completed, err := completeExecutionTool(ctx, unit, input)
 			if err != nil {
 				return ToolCallRecord{}, err
 			}
-			if err := unit.Commit(ctx, "complete tool call"); err != nil {
+			if !completed.Changed {
+				return record, nil
+			}
+			if err := s.commitToolWork(
+				ctx, unit, "complete tool call", record.ProjectID, record.AgentID,
+				s.toolReceipt(record, completed.ResultID),
+			); err != nil {
 				return ToolCallRecord{}, err
 			}
 			return record, nil
@@ -281,29 +296,63 @@ func (s *Store) RequeueRuntimeToolCall(ctx context.Context, input RequeueRuntime
 	return err
 }
 
+type preparedToolResult struct {
+	parts     []agentexecution.Content
+	content   agentexecution.PreparedContent
+	canonical json.RawMessage
+}
+
+func prepareToolCompletion(raw json.RawMessage) (*preparedToolResult, error) {
+	blocks, err := parseToolResultContentBlocks(raw)
+	if err != nil {
+		return nil, err
+	}
+	parts, err := executionContent(blocks)
+	if err != nil {
+		return nil, err
+	}
+	content, err := agentexecution.PrepareContent("tool_call_result", parts)
+	if err != nil {
+		return nil, err
+	}
+	canonical, err := marshalToolResultContentBlocks(blocks)
+	if err != nil {
+		return nil, err
+	}
+	return &preparedToolResult{parts: parts, content: content, canonical: canonical}, nil
+}
+
 func completeExecutionTool(
 	ctx context.Context,
 	unit *agentexecution.Unit,
 	input CompleteToolCallInput,
-) (ToolCallRecord, error) {
+) (ToolCallRecord, agentexecution.CompletedTool, error) {
 	h, err := lockExecution(ctx, unit, input.ProjectID, input.AgentID, false, input.RuntimeLockID)
 	if err != nil {
-		return ToolCallRecord{}, err
+		return ToolCallRecord{}, agentexecution.CompletedTool{}, err
 	}
-	blocks, err := parseToolResultContentBlocks(input.ResultContentParts)
+	prepared := input.prepared
+	if prepared == nil {
+		prepared, err = prepareToolCompletion(input.ResultContentParts)
+		if err != nil {
+			return ToolCallRecord{}, agentexecution.CompletedTool{}, err
+		}
+	}
+	completed, err := h.CompleteTool(ctx, agentexecution.ToolCompletion{
+		FenceConflictingReplay: input.requireRuntime,
+		Authorize:              input.Authorize,
+		ToolRef:                agentexecution.ToolRef{ID: input.ID, RuntimeLockID: input.RuntimeLockID},
+		Outcome:                string(input.Outcome), Content: prepared.parts, Prepared: &prepared.content,
+	})
 	if err != nil {
-		return ToolCallRecord{}, err
+		return ToolCallRecord{}, agentexecution.CompletedTool{}, err
 	}
-	parts, err := executionContent(blocks)
-	if err != nil {
-		return ToolCallRecord{}, err
+	if !completed.Changed {
+		record, err := getToolCallTx(ctx, unit.DB(), input.ProjectID, input.AgentID, input.ID)
+		return record, completed, err
 	}
-	_, err = h.CompleteTool(ctx, agentexecution.ToolCompletion{ToolRef: agentexecution.ToolRef{ID: input.ID,
-		RuntimeLockID: input.RuntimeLockID}, Outcome: string(input.Outcome), Content: parts})
-	if err != nil {
-		return ToolCallRecord{}, err
-	}
-	return getToolCallTx(ctx, unit.DB(), input.ProjectID, input.AgentID, input.ID)
+	completed.Projection.ResultContentParts = prepared.canonical
+	return toolCallRecordFromGetSQLC(completed.Projection), completed, nil
 }
 
 func (s *Store) CompleteCustomToolCall(
@@ -328,7 +377,10 @@ func (s *Store) CompleteCustomToolCall(
 			if err != nil {
 				return CompleteCustomToolCallResult{}, err
 			}
-			if err := unit.Commit(ctx, "complete custom tool call"); err != nil {
+			if err := s.commitToolWork(
+				ctx, unit, "complete custom tool call", result.ToolCall.ProjectID, result.ToolCall.AgentID,
+				s.toolReceipt(result.ToolCall, result.resultID),
+			); err != nil {
 				return CompleteCustomToolCallResult{}, err
 			}
 			if timedOut {
@@ -356,16 +408,21 @@ func completeCustomToolCallTx(
 		return CompleteCustomToolCallResult{}, false, err
 	}
 	var event TypedAgentEventRecord
+	var resultID uuid.UUID
 	switch input.Caller {
 	case "program":
-		if _, err := h.CompleteProgramCustomTool(ctx, input.ID, string(input.Outcome), parts); err != nil {
+		completed, err := h.CompleteProgramCustomTool(ctx, input.ID, string(input.Outcome), parts)
+		if err != nil {
 			return CompleteCustomToolCallResult{}, false, err
 		}
+		resultID = completed.ResultID
 	case "model":
 		completed, err := h.CompleteCustomTool(ctx, input.ID, string(input.Outcome), parts)
-		if err != nil || completed.TimedOut {
-			return CompleteCustomToolCallResult{}, completed.TimedOut, err
+		if err != nil {
+			return CompleteCustomToolCallResult{}, false, err
 		}
+		timedOut = completed.TimedOut
+		resultID = completed.ResultID
 		event = TypedAgentEventRecord{
 			Event:            executionEvent(input.AgentID, completed.Event, events.KindToolResult),
 			TurnID:           completed.Event.TurnID,
@@ -379,8 +436,8 @@ func completeCustomToolCallTx(
 		return CompleteCustomToolCallResult{}, false, err
 	}
 	return CompleteCustomToolCallResult{
-		ToolCall: record, Event: event, ContentBlocks: record.ResultContentParts,
-	}, false, nil
+		resultID: resultID, ToolCall: record, Event: event, ContentBlocks: record.ResultContentParts,
+	}, timedOut, nil
 }
 
 func (s *Store) CompleteRuntimeToolCall(
@@ -389,7 +446,17 @@ func (s *Store) CompleteRuntimeToolCall(
 	if !input.Outcome.IsTerminal() || input.Outcome == ToolResultOutcomeDenied {
 		return ToolCallRecord{}, errors.New("invalid runtime tool outcome")
 	}
-	return s.CompleteToolCall(ctx, CompleteToolCallInput{ProjectID: input.ProjectID, AgentID: input.AgentID,
+	return s.CompleteToolCall(ctx, CompleteToolCallInput{
+		requireRuntime: true, ProjectID: input.ProjectID, AgentID: input.AgentID,
 		ID: input.ID, RuntimeLockID: input.RuntimeLockID, Outcome: input.Outcome,
 		ResultContentParts: input.ResultContentParts})
+}
+
+func (s *Store) toolReceipt(record ToolCallRecord, resultID uuid.UUID) func(context.Context) (bool, error) {
+	return func(ctx context.Context) (bool, error) {
+		receipt, err := s.q.GetCommittedToolResult(ctx, dbsqlc.GetCommittedToolResultParams{
+			ProjectID: record.ProjectID, AgentID: record.AgentID, ToolCallID: record.ID,
+		})
+		return receipt.ID == resultID && receipt.Outcome == string(record.Outcome), err
+	}
 }

@@ -37,7 +37,7 @@ const (
 type modelStep struct {
 	State               modelStepState
 	Context             executionstore.ModelCallContextRecord
-	Bundle              modelcontext.Bundle
+	ToolSpecs           []modelcontext.ToolSpec
 	Envelope            modelenvelope.ResponseEnvelope
 	Response            model.Response
 	Resolved            model.ResolvedClient
@@ -50,7 +50,18 @@ func (e AgentExecutor) executeModelStep(
 	var snapshot executionstore.AgentConfigSnapshotRecord
 	var claim executionstore.ModelCallClaim
 	var err error
-	if input.Kind == executionstore.ModelWorkResume {
+	var entry *executionstore.ModelCallEntry
+	if input.Prepared != nil {
+		claim, snapshot = input.Prepared.Claim, input.Prepared.Snapshot
+		if claim.Claimed {
+			checked, checkErr := e.Store.Execution().CheckPreparedModelCall(ctx, input.ProjectID, input.AgentID,
+				claim.Context.ID, input.RuntimeLockID)
+			if checkErr != nil {
+				return modelStep{}, checkErr
+			}
+			entry = &checked
+		}
+	} else if input.Kind == executionstore.ModelWorkResume {
 		claim, err = e.Store.Execution().ClaimNextModelCallContext(ctx, executionstore.ClaimNextModelCallContextInput{
 			ProjectID:                     input.ProjectID,
 			AgentID:                       input.AgentID,
@@ -132,7 +143,7 @@ func (e AgentExecutor) executeModelStep(
 			claim.Context.OrgID,
 			input,
 			contract,
-			mcpTrigger,
+			mcpTrigger, entry,
 		); err != nil {
 			return e.recordNormalPreSendFailure(
 				ctx, input, claim, model.ResolvedClient{}, err,
@@ -216,23 +227,21 @@ func (e AgentExecutor) executeModelStep(
 		return e.recordNormalFailure(ctx, input, claim, resolved, cause, false, model.Response{})
 	}
 
-	policy, err := modelretry.RequestPolicyForModelCall(
-		ctx,
-		e.Store.Execution(),
-		input.ProjectID,
-		input.AgentID,
-		claim.Context.ID,
-		model.RequestPolicyFromCapabilities(capabilities),
-	)
-	if err != nil {
-		return e.recordNormalPreSendFailure(
-			ctx, input, claim, resolved, err,
-			modelretry.PreSendFailure{
-				Code: preSendErrorCodeLoadReplayPolicyFailed,
-				Message: "Omnara could not determine whether provider replay is safe " +
-					"for this attempt.",
-			},
+	policy := model.RequestPolicyFromCapabilities(capabilities)
+	if entry == nil || entry.HasReplayRejections {
+		policy, err = modelretry.RequestPolicyForModelCall(
+			ctx, e.Store.Execution(), input.ProjectID, input.AgentID, claim.Context.ID, policy,
 		)
+		if err != nil {
+			return e.recordNormalPreSendFailure(
+				ctx, input, claim, resolved, err,
+				modelretry.PreSendFailure{
+					Code: preSendErrorCodeLoadReplayPolicyFailed,
+					Message: "Omnara could not determine whether provider replay is safe " +
+						"for this attempt.",
+				},
+			)
+		}
 	}
 	if claim.Context.AttemptNumber > 1 {
 		noProgressFailures, countErr := e.Store.Execution().CountModelCallRetriesWithErrorCode(
@@ -277,6 +286,14 @@ func (e AgentExecutor) executeModelStep(
 		}
 		return e.enterContextMaintenance(ctx, input, claim, resolved, trigger, false, model.Response{})
 	}
+	// Only routes that report an affordable limit need the original input
+	// for a possible resend. Otherwise release the transcript during inference.
+	var retryInput *model.PrepareForSendInput
+	if prepared.MayReportAffordableOutput {
+		retryInput = &prepare
+	}
+	toolSpecs := bundle.ToolSpecs
+	fingerprint, omissions := prepared.InputFingerprint, prepared.MediaOmissions
 	request := model.Request{
 		ProviderRequest: prepared.Body,
 		SaveGenerationID: func(ctx context.Context, generationID string) error {
@@ -289,7 +306,7 @@ func (e AgentExecutor) executeModelStep(
 				ctx, input.AgentID, input.RuntimeLockID, claim.Context.ID,
 			)
 		},
-		ResendsWithAffordableOutput: true,
+		ResendsWithAffordableOutput: retryInput != nil,
 	}
 	var streamSink *harnessStreamSink
 	if claim.Context.AttemptNumber == 1 {
@@ -316,16 +333,18 @@ func (e AgentExecutor) executeModelStep(
 	response, err := client.Respond(callCtx, request)
 	resent := false
 	published := heldErrors != nil && heldErrors.output
-	if affordableOutputTokens, ok := model.AffordableOutputTokens(err); ok && !published && !response.Billed() {
-		prepare.Policy.MaxOutputTokens = affordableOutputTokens
-		if retry, retryErr := model.PrepareForSend(ctx, client, prepare); retryErr == nil {
+	if affordableOutputTokens, ok := model.AffordableOutputTokens(err); ok && retryInput != nil &&
+		!published && !response.Billed() {
+		retryInput.Policy.MaxOutputTokens = affordableOutputTokens
+		if retry, retryErr := model.PrepareForSend(ctx, client, *retryInput); retryErr == nil {
 			callOpen, clearErr := request.ClearGenerationID(ctx)
 			if clearErr != nil {
 				heldErrors.release(ctx)
 				return modelStep{}, clearErr
 			}
 			if callOpen {
-				prepared, request.ProviderRequest = retry, retry.Body
+				fingerprint, omissions = retry.InputFingerprint, retry.MediaOmissions
+				request.ProviderRequest = retry.Body
 				request.ResendsWithAffordableOutput = false
 				if heldErrors != nil {
 					request.DeltaSink = heldErrors.next
@@ -335,7 +354,7 @@ func (e AgentExecutor) executeModelStep(
 			}
 		}
 	}
-	prepared.MediaOmissions.Log(callCtx)
+	omissions.Log(callCtx)
 	if !resent {
 		heldErrors.release(ctx)
 	}
@@ -374,12 +393,12 @@ func (e AgentExecutor) executeModelStep(
 		)
 	}
 	if !response.InputTokensCumulative {
-		envelope.InputFingerprint = prepared.InputFingerprint
+		envelope.InputFingerprint = fingerprint
 	}
 	envelope.ProviderBaseURL = resolved.BaseURL
 	step := modelStep{
 		Context:             claim.Context,
-		Bundle:              bundle,
+		ToolSpecs:           toolSpecs,
 		Envelope:            envelope,
 		Response:            response,
 		Resolved:            resolved,
@@ -429,9 +448,13 @@ func (e AgentExecutor) recordSuccessfulModelOutput(
 	input ModelWorkExecution,
 	step modelStep,
 ) (modelStep, error) {
+	finish := input.Completion.Begin(ctx, input.finishClaim)
+	finished := false
+	defer func() { finish(finished) }()
 	_, err := e.Store.Execution().RecordModelOutputAndCompleteContext(
 		ctx,
 		executionstore.RecordModelOutputAndCompleteContextInput{
+			RootAgentID: input.RootAgentID, FinishClaim: input.finishClaim,
 			ProjectID:          input.ProjectID,
 			AgentID:            input.AgentID,
 			RuntimeLockID:      input.RuntimeLockID,
@@ -442,6 +465,10 @@ func (e AgentExecutor) recordSuccessfulModelOutput(
 	)
 	if err != nil {
 		return modelStep{}, err
+	}
+	finished = input.finishClaim
+	if finished && input.disposition != nil {
+		*input.disposition = executionstore.StepFinished
 	}
 	step.State = modelStepDone
 	return step, nil

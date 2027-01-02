@@ -39,13 +39,8 @@ func TestPreparedModelCallTranscriptIgnoresLaterEvents(t *testing.T) {
 	}
 	work := reclaimAgentWork(t, ctx, &f)
 	require.Equal(t, executionstore.ModelWorkContinue, work.Model.Kind)
-	prepared, err := f.Store.Execution().PrepareNormalModelCall(ctx, executionstore.PrepareNormalModelCallInput{
-		ProjectID: testProjectID, AgentID: f.AgentID, RuntimeLockID: f.Lock.ID,
-		OpeningInputIDs:          work.Model.InputIDs,
-		SourceModelCallContextID: work.Model.SourceModelCallContextID,
-		SourceModelOutputID:      work.Model.SourceModelOutputID,
-	})
-	require.NoError(t, err)
+	prepared := work.Model.Prepared
+	require.NotNil(t, prepared)
 	require.True(t, prepared.Claim.Claimed)
 	require.True(t, prepared.Snapshot.NoCheckpoints(f.AgentID))
 	require.False(t, prepared.Snapshot.NoToolResults(f.AgentID))
@@ -60,7 +55,7 @@ func TestPreparedModelCallTranscriptIgnoresLaterEvents(t *testing.T) {
 	events, calls := read()
 	require.NotEmpty(t, events)
 	require.Len(t, calls, 2)
-	_, err = f.Store.Execution().RecordModelOutputAndCompleteContext(ctx,
+	_, err := f.Store.Execution().RecordModelOutputAndCompleteContext(ctx,
 		executionstore.RecordModelOutputAndCompleteContextInput{
 			ProjectID: testProjectID, AgentID: f.AgentID, RuntimeLockID: f.Lock.ID,
 			ModelCallContextID: prepared.Claim.Context.ID,
@@ -198,7 +193,8 @@ INSERT INTO content_blocks(agent_id,owner_kind,owner_tool_call_result_id,ordinal
   structured_data,exclude_from_model_context,created_at)
 SELECT agent_id, 'tool_call_result', result_a_id, 0, 'text', 'result ' || k, NULL, false, now() FROM transcript_turns
 UNION ALL
-SELECT agent_id, 'tool_call_result', result_a_id, 1, 'structured_data', NULL, jsonb_build_object('k', k), false, now()
+SELECT agent_id, 'tool_call_result', result_a_id, 1, 'structured_data', NULL,
+  jsonb_build_object('k', k, 'items', jsonb_build_array('a "quote"', NULL, true)), false, now()
 FROM transcript_turns
 ;
 INSERT INTO agent_events(id,agent_id,turn_id,sequence,event_kind,tool_call_result_id,created_at)
@@ -248,6 +244,19 @@ func TestHistoryPagePlans(t *testing.T) {
 		defaultPage = executionstore.DefaultAgentEventsReadPageLimit + 1
 		turnPage    = executionstore.DefaultAgentTurnsReadPageLimit + 1
 	)
+	// Every output in this fixture was produced on attempt one. Neither
+	// prepared plan should probe earlier failures per historical output.
+	transcript := integrationdb.GeneratedQuery(t, file, "ListContextEvents")
+	for mode, raw := range integrationdb.PreparedPlans(t, tx, transcript,
+		lt.agentID, int64(0), lt.watermark, testProjectID, int32(50)) {
+		plan := integrationdb.ReadPlan(t, raw)
+		require.Equal(t, float64(50), plan.Rows, mode)
+		plan.Walk(func(node integrationdb.PlanNode) {
+			if node.Relation == "model_call_contexts" && node.Alias == "failure" {
+				require.Zero(t, node.Loops, "%s: %s", mode, raw)
+			}
+		})
+	}
 	events := integrationdb.GeneratedQuery(t, file, "ListAgentEventPageSizes")
 	turns := integrationdb.GeneratedQuery(t, file, "ListAgentTurnsForRead")
 	read := integrationdb.GeneratedQuery(t, file, "ListAgentEventsForRead")
@@ -550,7 +559,9 @@ func expectedLongTranscriptToolCall(t *testing.T, lt longTranscript, turn int) e
 		ToolResultEventSequence: sourceSequence + 1, Caller: "model",
 		ResultContentParts: canonicalJSON(t, []any{
 			map[string]any{"type": "text", "text": fmt.Sprintf("result %d", turn)},
-			map[string]any{"type": "structured_data", "value": map[string]any{"k": turn}},
+			map[string]any{"type": "structured_data", "value": map[string]any{
+				"k": turn, "items": []any{`a "quote"`, nil, true},
+			}},
 		})}
 }
 

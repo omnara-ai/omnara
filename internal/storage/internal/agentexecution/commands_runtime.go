@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,54 +15,43 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 )
 
-type RuntimeLease struct {
-	ID                uuid.UUID
-	AgentID           uuid.UUID
-	WorkerProcessID   uuid.UUID
-	StartedAt         time.Time
-	RenewedAt         time.Time
-	LeaseExpiresAt    time.Time
-	CancelRequestedAt *time.Time
+type ClaimInput struct {
+	WorkerID      uuid.UUID
+	LeaseDuration time.Duration
+	PrepareModel  bool
 }
 
 type ClaimedWork struct {
-	OrgID     uuid.UUID
-	Runtime   RuntimeLease
+	Prepared  *PreparedModel
+	RuntimeID uuid.UUID
+	Runtime   RuntimeRecord
 	Selection Selection
 	Admission InputAdmission
 }
 
 func (h *Handle) Claim(
 	ctx context.Context,
-	workerID uuid.UUID,
-	leaseDuration time.Duration,
+	input ClaimInput,
 ) (ClaimedWork, error) {
 	return executeCommand(ctx, h, func(m *executionMutation) (ClaimedWork, error) {
-		if workerID == uuid.Nil {
+		if input.WorkerID == uuid.Nil {
 			return ClaimedWork{}, errors.New("worker identity is required")
 		}
-		if err := executionpolicy.ValidateLeaseDuration(leaseDuration); err != nil {
+		if err := executionpolicy.ValidateLeaseDuration(input.LeaseDuration); err != nil {
 			return ClaimedWork{}, err
 		}
 		q := executiondb.New()
 		if h.lockedRuntimeID != uuid.Nil {
 			return ClaimedWork{}, storeerr.ErrAgentNotAdvanceable
 		}
-		if h.unit.claimedAgent != h.route.AgentID {
-			_, err := q.ReadExecutionRuntime(
-				ctx,
-				h.unit.DB(),
-				executiondb.ReadExecutionRuntimeParams{AgentID: h.route.AgentID},
-			)
+		if !h.claimUnleased {
+			_, err := q.ReadExecutionRuntime(ctx, h.unit.DB(), executiondb.ReadExecutionRuntimeParams{AgentID: h.route.AgentID})
 			if err == nil {
 				return ClaimedWork{}, storeerr.ErrAgentNotAdvanceable
 			}
 			if !errors.Is(err, pgx.ErrNoRows) {
 				return ClaimedWork{}, err
 			}
-		}
-		if m.orgID == uuid.Nil {
-			return ClaimedWork{}, fmt.Errorf("%w: claim without agent organization", ErrInvalidState)
 		}
 		snapshot, err := h.LoadExecution(ctx)
 		if err != nil {
@@ -73,18 +61,31 @@ func (h *Handle) Claim(
 			m.dirty = true
 			return ClaimedWork{Selection: snapshot.Selection}, nil
 		}
-		result := ClaimedWork{OrgID: m.orgID}
+		result := ClaimedWork{}
 		acquire := executiondb.AcquireExecutionRuntimeParams{
 			AgentID: h.route.AgentID, ID: uuid.New(),
-			WorkerID: workerID, LeaseMicroseconds: leaseDuration.Microseconds(),
+			WorkerID: input.WorkerID, LeaseMicroseconds: input.LeaseDuration.Microseconds(),
 		}
 		var acquired *executiondb.AgentRuntimeLock
+		var boundary *executiondb.FenceModelPreparationRow
+		// Keep the boundary local to this command. PostgreSQL executes the fence
+		// after admission and the lease grant. The attempt insert rechecks the
+		// lease at write time. Tool work must be fenced after its results instead.
+		grant := func(p *pipeline) {
+			acquired = queueRow(p, q.AcquireExecutionRuntime(ctx, p, []executiondb.AcquireExecutionRuntimeParams{acquire}))
+			if input.PrepareModel && (snapshot.Selection.Work == WorkInput ||
+				snapshot.Selection.Work == WorkModel && snapshot.Selection.Model.Kind != ModelResume) {
+				boundary = h.queueModelFence(ctx, p, acquire.ID)
+			}
+		}
 		if snapshot.Selection.Work == WorkInput {
-			result.Admission, err = h.admitInputs(ctx, m, snapshot.Selection.Admission, func(p *pipeline) {
-				acquired = queueRow(p, q.AcquireExecutionRuntime(ctx, p, []executiondb.AcquireExecutionRuntimeParams{acquire}))
-			})
+			result.Admission, err = h.admitInputs(ctx, m, snapshot.Selection.Admission, grant)
 			if err != nil {
 				return ClaimedWork{}, err
+			}
+			if len(result.Admission.Inputs) == 0 {
+				// A selected input cannot disappear under the agent lock.
+				return ClaimedWork{}, ErrInvalidState
 			}
 			snapshot, err = h.LoadExecution(ctx)
 			if err != nil {
@@ -108,16 +109,31 @@ func (h *Handle) Claim(
 		}
 		if acquired == nil {
 			p := newPipeline(h.unit.DB())
-			row, err := sendRow(ctx, p, q.AcquireExecutionRuntime(ctx, p, []executiondb.AcquireExecutionRuntimeParams{acquire}))
+			grant(p)
+			if err := p.send(ctx); err != nil {
+				return ClaimedWork{}, err
+			}
+		}
+		result.RuntimeID = acquired.ID
+		result.Runtime = RuntimeRecord(*acquired)
+		h.unit.runtimeLocked = true
+		h.lockedRuntimeID = result.Runtime.ID
+		h.claimUnleased = false
+		if result.Selection.Work == WorkInput {
+			return ClaimedWork{}, ErrInvalidState
+		}
+		if input.PrepareModel && result.Selection.Work == WorkModel && result.Selection.Model.Kind != ModelResume {
+			if boundary == nil {
+				return ClaimedWork{}, ErrInvalidState
+			}
+			prepared, err := h.prepareFencedModel(ctx, m, *boundary, PrepareModelInput{
+				RuntimeLockID: acquired.ID, Selected: *result.Selection.Model,
+			})
 			if err != nil {
 				return ClaimedWork{}, err
 			}
-			acquired = &row
+			result.Prepared = &prepared
 		}
-		result.Runtime = RuntimeLease(*acquired)
-		h.unit.runtimeLocked = true
-		h.lockedRuntimeID = result.Runtime.ID
-		m.dirty = true
 		return result, nil
 	})
 }
@@ -201,14 +217,35 @@ func (h *Handle) Reap(ctx context.Context, id uuid.UUID) (bool, error) {
 	})
 }
 
+type RuntimeRecord struct {
+	ID                uuid.UUID
+	AgentID           uuid.UUID
+	WorkerProcessID   uuid.UUID
+	StartedAt         time.Time
+	RenewedAt         time.Time
+	LeaseExpiresAt    time.Time
+	CancelRequestedAt *time.Time
+}
+
 type RuntimeRenewal struct {
+	Runtime        RuntimeRecord
 	LeaseExpiresAt time.Time
 	LocalStartedAt time.Time
 }
 
-func (u *Unit) RenewRuntime(
-	ctx context.Context, route AgentRoute, id uuid.UUID, leaseDuration time.Duration,
-) (RuntimeRenewal, error) {
+func (u *Unit) RenewRuntime(ctx context.Context, route AgentRoute, id uuid.UUID,
+	leaseDuration time.Duration) (RuntimeRenewal, error) {
+	u.runtimeLocked = true
+	return renewRuntime(ctx, u.DB(), route, id, leaseDuration)
+}
+
+func (c *AgentCell) RenewRuntime(ctx context.Context, route AgentRoute, id uuid.UUID,
+	leaseDuration time.Duration) (RuntimeRenewal, error) {
+	return renewRuntime(ctx, c.database, route, id, leaseDuration)
+}
+
+func renewRuntime(ctx context.Context, db executiondb.DBTX, route AgentRoute, id uuid.UUID,
+	leaseDuration time.Duration) (RuntimeRenewal, error) {
 	if route.ProjectID == uuid.Nil || route.AgentID == uuid.Nil ||
 		id == uuid.Nil {
 		return RuntimeRenewal{}, storeerr.ErrRuntimeLockInactive
@@ -217,27 +254,16 @@ func (u *Unit) RenewRuntime(
 		return RuntimeRenewal{}, err
 	}
 	q := executiondb.New()
-	_, err := q.LockExecutionRuntime(
-		ctx,
-		u.DB(),
-		executiondb.LockExecutionRuntimeParams{AgentID: route.AgentID, ID: id},
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return RuntimeRenewal{}, storeerr.ErrRuntimeLockInactive
-	}
-	if err != nil {
-		return RuntimeRenewal{}, err
-	}
-	u.runtimeLocked = true
 	started := time.Now() //nolint:omnaralint // Monotonic lease budget.
-	expires, err := q.RenewExecutionRuntime(ctx, u.DB(), executiondb.RenewExecutionRuntimeParams{
+	expires, err := q.RenewExecutionRuntime(ctx, db, executiondb.RenewExecutionRuntimeParams{
 		ProjectID: route.ProjectID, AgentID: route.AgentID, ID: id,
 		LeaseMicroseconds: leaseDuration.Microseconds(),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return RuntimeRenewal{}, storeerr.ErrRuntimeLockInactive
 	}
-	return RuntimeRenewal{LeaseExpiresAt: expires, LocalStartedAt: started}, err
+	return RuntimeRenewal{Runtime: RuntimeRecord(expires),
+		LeaseExpiresAt: expires.LeaseExpiresAt, LocalStartedAt: started}, err
 }
 
 func (u *Unit) RecordGenerationID(
@@ -413,4 +439,21 @@ func (h *Handle) releaseRuntime(
 	m.loaded.databaseNow = runtime.DatabaseNow
 	m.dirty = true
 	return m.selectLoaded()
+}
+
+func (h *Handle) finishRuntime(ctx context.Context, m *executionMutation, id uuid.UUID) error {
+	if h.lockedRuntimeID != id {
+		return storeerr.ErrRuntimeLockInactive
+	}
+	n, err := executiondb.New().DeleteExecutionRuntime(ctx, h.unit.DB(), executiondb.DeleteExecutionRuntimeParams{
+		AgentID: h.route.AgentID, ID: id,
+	})
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return storeerr.ErrRuntimeLockInactive
+	}
+	m.dirty = true
+	return nil
 }

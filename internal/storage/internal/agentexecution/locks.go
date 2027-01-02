@@ -198,7 +198,20 @@ func (u *Unit) ClaimAgent(ctx context.Context) (AgentRoute, error) {
 	route := AgentRoute{ProjectID: wakeup.ProjectID,
 		AgentID: wakeup.AgentID, RootAgentID: wakeup.RootAgentID}
 	if u.handles[route.AgentID] == nil {
-		u.handles[route.AgentID] = &Handle{unit: u, route: route}
+		u.handles[route.AgentID] = &Handle{unit: u, route: route, identity: &dbsqlc.LockAgentInProjectRow{
+			ID: route.AgentID, OrgID: wakeup.OrgID, State: wakeup.State,
+		}}
+	}
+	h := u.handles[route.AgentID]
+	h.claimUnleased = true
+	h.claimBase = &executiondb.LoadExecutionBaseRow{
+		AgentID: route.AgentID, RootAgentID: route.RootAgentID, State: wakeup.State, DatabaseNow: wakeup.DatabaseNow,
+		CurrentTurnID: wakeup.CurrentTurnID, StopSequence: wakeup.StopSequence,
+		MaxNormalInputSequence: wakeup.MaxNormalInputSequence, MaxContextInputSequence: wakeup.MaxContextInputSequence,
+		NormalContextID: wakeup.NormalContextID, CompactionContextID: wakeup.CompactionContextID,
+		PendingToolOutputID: wakeup.PendingToolOutputID, PendingOutputLimitID: wakeup.PendingOutputLimitID,
+		PendingConfigInputID: wakeup.PendingConfigInputID, PendingCheckpointID: wakeup.PendingCheckpointID,
+		IncompleteTools: wakeup.IncompleteTools, LogicalReadyAt: wakeup.LogicalReadyAt, HeadExists: wakeup.HeadExists,
 	}
 	u.claimedAgent = route.AgentID
 	return route, nil
@@ -269,4 +282,52 @@ func (u *Unit) PlanSubagentLaunch(ctx context.Context, projectID, parentID uuid.
 		{ProjectID: projectID, AgentID: parentID},
 		{ProjectID: projectID, AgentID: root},
 	}, nil)
+}
+
+func (u *Unit) PlanKnownAgents(routes []AgentRoute) MutationPlan {
+	refs := make([]lifecyclelock.AgentRef, 0, len(routes))
+	for _, r := range routes {
+		refs = append(refs, r.ref())
+	}
+	return MutationPlan{unit: u, agents: refs}
+}
+func (u *Unit) LockStepAgent(ctx context.Context, route AgentRoute, runtimeID uuid.UUID) (*Handle, error) {
+	if len(u.expanded.agents) > 0 || len(u.handles) > 0 {
+		if err := u.LockAgents(ctx, u.PlanKnownAgents([]AgentRoute{route})); err != nil {
+			return nil, err
+		}
+		return u.Agent(route)
+	}
+	if err := u.active(); err != nil {
+		return nil, err
+	}
+	row, err := executiondb.New().LockStepExecution(ctx, u.DB(), executiondb.LockStepExecutionParams{
+		ProjectID: route.ProjectID, AgentID: route.AgentID, RuntimeID: runtimeID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, storeerr.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if row.RootAgentID != route.RootAgentID {
+		return nil, ErrLockPlan
+	}
+	base := executiondb.LoadExecutionBaseRow{
+		AgentID: row.AgentID, RootAgentID: row.RootAgentID, State: row.State, DatabaseNow: row.DatabaseNow,
+		CurrentTurnID: row.CurrentTurnID, StopSequence: row.StopSequence,
+		MaxNormalInputSequence: row.MaxNormalInputSequence, MaxContextInputSequence: row.MaxContextInputSequence,
+		NormalContextID: row.NormalContextID, CompactionContextID: row.CompactionContextID,
+		PendingToolOutputID: row.PendingToolOutputID, PendingOutputLimitID: row.PendingOutputLimitID,
+		PendingConfigInputID: row.PendingConfigInputID, PendingCheckpointID: row.PendingCheckpointID,
+		IncompleteTools: row.IncompleteTools, LogicalReadyAt: row.LogicalReadyAt, HeadExists: row.HeadExists,
+	}
+	h := &Handle{unit: u, route: route, claimBase: &base,
+		identity: &dbsqlc.LockAgentInProjectRow{ID: row.AgentID, OrgID: row.OrgID, State: row.State}}
+	if row.RuntimeID != nil {
+		h.lockedRuntimeID = *row.RuntimeID
+		u.runtimeLocked = true
+	}
+	u.handles[route.AgentID] = h
+	return h, nil
 }

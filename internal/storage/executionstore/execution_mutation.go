@@ -49,3 +49,24 @@ func lockExecution(ctx context.Context, unit *agentexecution.Unit, projectID, ag
 	}
 	return unit.Handle(projectID, agentID)
 }
+
+func beginStepExecution(
+	ctx context.Context, s *Store, projectID, agentID, rootID uuid.UUID, includeParent bool, runtimeID uuid.UUID,
+) (*agentexecution.Unit, *agentexecution.Handle, error) {
+	// LockStepAgent verifies the supplied root against the locked row. A
+	// terminal response only needs a family plan when a parent can receive it.
+	if rootID == uuid.Nil || (includeParent && rootID != agentID) {
+		return beginExecution(ctx, s, projectID, agentID, includeParent, runtimeID)
+	}
+	unit, err := s.cell.Begin(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	h, err := unit.LockStepAgent(ctx, agentexecution.AgentRoute{ProjectID: projectID, AgentID: agentID,
+		RootAgentID: rootID}, runtimeID)
+	if err != nil {
+		_ = unit.Rollback(ctx)
+		return nil, nil, err
+	}
+	return unit, h, nil
+}

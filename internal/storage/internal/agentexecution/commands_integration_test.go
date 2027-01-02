@@ -272,6 +272,12 @@ func TestExecutionCompactionCommands(t *testing.T) {
 	checkpoint, err := h.PublishCheckpoint(t.Context(), cp)
 	require.NoError(t, err)
 	require.True(t, checkpoint.Created)
+	var sameTimestamp bool
+	require.NoError(t, u.DB().QueryRow(t.Context(), `
+SELECT e.created_at=c.created_at FROM context_checkpoints c
+ JOIN agent_events e ON e.agent_id=c.agent_id AND e.context_checkpoint_id=c.id WHERE c.id=$1`,
+		checkpoint.ID).Scan(&sameTimestamp))
+	require.True(t, sameTimestamp)
 	snapshot = assertCommandState(t, u, h)
 	require.Equal(t, checkpoint.ID, snapshot.Head.PendingCheckpointID)
 	again, err := h.PublishCheckpoint(t.Context(), cp)
@@ -293,7 +299,7 @@ func TestExecutionCompactionCommands(t *testing.T) {
 
 func TestExecutionCommandFencing(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"expired", "canceled", "wrong"} {
+	for _, mode := range []string{"expired", "canceled", "wrong", "missing"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			f, a, lease := commandFixture(t)
@@ -312,6 +318,8 @@ minutes',lease_expires_at=statement_timestamp()-interval '1 minute' WHERE id=$1`
 			} else if mode == "canceled" {
 				_, err = u.DB().Exec(t.Context(), `
 UPDATE agent_runtime_locks SET cancel_requested_at=statement_timestamp() WHERE id=$1`, lease)
+			} else if mode == "missing" {
+				lease = uuid.Nil
 			} else {
 				lease = uuid.New()
 			}
@@ -566,6 +574,29 @@ func TestExecutionCheckpointRejectsCutBatch(t *testing.T) {
 	require.Zero(t, count)
 }
 
+func TestDeferredQueueDoesNotRegainOldPosition(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := migratedExecutionFixture(t)
+	agent := f.create(t, uuid.New(), uuid.Nil)
+	u, h := f.handle(t, agent)
+	receiveCommand(t, h, "queued", "first")
+	require.NoError(t, u.Commit(ctx, "queue first input"))
+	_, err := f.pool.Exec(ctx,
+		`UPDATE agent_wakeups SET ready_at=statement_timestamp()+interval '1 hour' WHERE agent_id=$1`, agent)
+	require.NoError(t, err)
+	u, h = f.handle(t, agent)
+	next := receiveCommand(t, h, "queued", "after deferral")
+	require.NoError(t, u.Commit(ctx, "queue following input"))
+	var ready, observed time.Time
+	require.NoError(t,
+		f.pool.QueryRow(ctx,
+			`SELECT ready_at,statement_timestamp() FROM agent_wakeups WHERE agent_id=$1`, agent).
+			Scan(&ready, &observed))
+	require.False(t, ready.Before(next.QueuedAt), "a new arrival cannot restore a position from before the deferral")
+	require.False(t, ready.After(observed), "the new arrival wakes the agent")
+}
+
 func TestExecutionQueueDeadlineAndOwnership(t *testing.T) {
 	t.Parallel()
 	f, a, lease := commandFixture(t)
@@ -607,6 +638,25 @@ hour',statement_timestamp())`, a)
 	require.NoError(t,
 		f.pool.QueryRow(t.Context(), `SELECT ready_at FROM agent_wakeups WHERE agent_id=$1`, a).Scan(&later))
 	require.True(t, ready.Equal(later))
+	// Releasing a scheduled input must respect the same retry deadline
+	// as receiving it now. Release in a fresh unit, as the scheduler does.
+	u, h = f.handle(t, a)
+	due := time.Now().Add(-time.Hour)
+	scheduled, err := h.ReceiveContent(t.Context(), "", "", agentexecution.ReceiveContentInput{
+		DeliveryMode: "queued", SourceScheduledFor: &due,
+		Content: []agentexecution.Content{{Kind: "text", Text: "scheduled"}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, u.Commit(t.Context(), "schedule queued input"))
+	u, h = f.handle(t, a)
+	released, err := h.ReleaseScheduledContent(t.Context(), scheduled.ID)
+	require.NoError(t, err)
+	require.True(t, released)
+	require.NoError(t, u.Commit(t.Context(), "release queued input"))
+	require.NoError(t,
+		f.pool.QueryRow(t.Context(), `SELECT ready_at FROM agent_wakeups WHERE agent_id=$1`, a).Scan(&later))
+	require.True(t, ready.Equal(later))
+
 	u, h = f.handle(t, a)
 	receiveCommand(t, h, "steering", "interrupt")
 	require.NoError(t, u.Commit(t.Context(), "steering delivery"))

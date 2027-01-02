@@ -429,9 +429,9 @@ SELECT page.id,
        coalesce(no_progress.retry_count, 0)::bigint AS output_no_progress_retries,
        CASE
          WHEN page.event_kind = 'agent_input' AND input.input_kind = 'config_change' AND page.sequence > 1 THEN
-           jsonb_build_array(jsonb_build_object('type', 'text', 'text', 'Agent configuration changed. The current system prompt, model, and tool policy are reflected in this model call.'))
+           json_build_array(json_build_object('type', 'text', 'text', 'Agent configuration changed. The current system prompt, model, and tool policy are reflected in this model call.'))
          ELSE
-           coalesce(blocks.content_parts, '[]'::jsonb)::jsonb
+           coalesce(blocks.content_parts, '[]'::json)::json
        END AS content_parts
 FROM page
 LEFT JOIN agent_inputs input
@@ -449,7 +449,10 @@ LEFT JOIN configured_model_revisions revision
 LEFT JOIN LATERAL (
   SELECT count(*) AS retry_count
   FROM model_call_contexts failure
-  WHERE context.operation_kind = 'normal'
+  -- Attempts are numbered from one. Skip the failure lookup entirely for
+  -- first attempts, including every earlier first attempt in this page.
+  WHERE context.attempt_number > 1
+    AND context.operation_kind = 'normal'
     AND (context.state = 'succeeded' OR context.error_code = 'model_output_no_progress')
     AND failure.project_id = context.project_id
     AND failure.agent_id = context.agent_id
@@ -461,13 +464,13 @@ LEFT JOIN LATERAL (
     AND failure.attempt_number < context.attempt_number
 ) no_progress ON true
 LEFT JOIN LATERAL (
-  SELECT jsonb_agg(
+  SELECT json_agg(
            CASE
-             WHEN block.block_kind = 'text' THEN jsonb_build_object('type', 'text', 'text', coalesce(block.text_content, ''))
-             WHEN block.block_kind = 'artifact' THEN jsonb_build_object('type', 'media_ref', 'artifact_id', block.artifact_id)
-             WHEN block.block_kind = 'reasoning' THEN jsonb_build_object('type', 'reasoning', 'text', coalesce(block.text_content, ''))
-             WHEN block.block_kind = 'tool_call' THEN jsonb_build_object('type', 'tool_call', 'tool_call_id', block.tool_call_id)
-             WHEN block.block_kind = 'error' THEN jsonb_build_object('type', 'error', 'text', coalesce(block.text_content, ''))
+             WHEN block.block_kind = 'text' THEN json_build_object('type', 'text', 'text', coalesce(block.text_content, ''))
+             WHEN block.block_kind = 'artifact' THEN json_build_object('type', 'media_ref', 'artifact_id', block.artifact_id)
+             WHEN block.block_kind = 'reasoning' THEN json_build_object('type', 'reasoning', 'text', coalesce(block.text_content, ''))
+             WHEN block.block_kind = 'tool_call' THEN json_build_object('type', 'tool_call', 'tool_call_id', block.tool_call_id)
+             WHEN block.block_kind = 'error' THEN json_build_object('type', 'error', 'text', coalesce(block.text_content, ''))
              ELSE NULL
            END
            ORDER BY block.ordinal
@@ -518,9 +521,11 @@ type ListContextEventsRow struct {
 	ProviderReplay             *json.RawMessage
 	StopReason                 string
 	OutputNoProgressRetries    int64
-	ContentParts               json.RawMessage
+	ContentParts               []byte
 }
 
+// Build the ordered wire representation directly. These parts are
+// decoded by modelcontext, never searched or updated as JSONB.
 func (q *Queries) ListContextEvents(ctx context.Context, arg ListContextEventsParams) ([]ListContextEventsRow, error) {
 	rows, err := q.db.Query(ctx, listContextEvents,
 		arg.AgentID,

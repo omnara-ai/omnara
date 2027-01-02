@@ -17,7 +17,7 @@ import (
 
 func RuntimeContractToolSpecs(
 	ctx context.Context,
-	store Store,
+	store ToolSpecStore,
 	projectID, agentID uuid.UUID,
 	contract agentconfig.RuntimeContract,
 	now time.Time,
@@ -27,7 +27,7 @@ func RuntimeContractToolSpecs(
 
 func RuntimeContractToolSpec(
 	ctx context.Context,
-	store Store,
+	store ToolSpecStore,
 	projectID, agentID uuid.UUID,
 	contract agentconfig.RuntimeContract,
 	now time.Time,
@@ -46,7 +46,7 @@ func RuntimeContractToolSpec(
 
 func runtimeContractToolSpecs(
 	ctx context.Context,
-	store Store,
+	store ToolSpecStore,
 	projectID, agentID uuid.UUID,
 	contract agentconfig.RuntimeContract,
 	now time.Time,
@@ -190,7 +190,7 @@ type mcpToolSnapshot struct {
 
 func runtimeMCPToolSpecs(
 	ctx context.Context,
-	store Store,
+	store ToolSpecStore,
 	projectID, agentID uuid.UUID,
 	contract agentconfig.RuntimeContract,
 	only string,

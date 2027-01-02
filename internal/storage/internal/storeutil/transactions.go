@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	log "github.com/omnara-ai/omnara/observability/wideevent"
 )
 
@@ -78,6 +79,11 @@ type transactionConflict struct {
 }
 
 func RetryableTransactionSQLState(err error) string {
+	// A failed receipt lookup can itself report a serialization failure.
+	// It says nothing about the original commit. Never retry that mutation.
+	if errors.Is(err, storeerr.ErrCommitOutcomeUnknown) {
+		return ""
+	}
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && (pgErr.Code == "40001" || pgErr.Code == "40P01") {
 		return pgErr.Code

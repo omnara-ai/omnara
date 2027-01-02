@@ -607,17 +607,18 @@ func (h *Handle) completeProgramTool(
 		return ProgramTool{}, err
 	}
 	q := executiondb.New()
-	id, err := q.InsertExecutionToolResult(ctx, h.unit.DB(), executiondb.InsertExecutionToolResultParams{
+	resultID, err := q.InsertProgramToolResult(ctx, h.unit.DB(), executiondb.InsertProgramToolResultParams{
 		AgentID: h.route.AgentID, ID: row.ID, Outcome: outcome})
 	if err != nil {
 		return ProgramTool{}, err
 	}
-	if err = h.writeContent(ctx, "tool_call_result", id, parts); err != nil {
+	if err = h.writeContent(ctx, "tool_call_result", resultID, parts); err != nil {
 		return ProgramTool{}, err
 	}
-	closed, err := q.CloseExecutionToolInteractions(ctx, h.unit.DB(),
-		executiondb.CloseExecutionToolInteractionsParams{AgentID: h.route.AgentID, ToolID: row.ID})
-	if err != nil {
+	var closed []executiondb.CloseExecutionToolInteractionsRow
+	batch := newPipeline(h.unit.DB())
+	h.queueCloseToolInteractions(ctx, batch, row.ID, &closed)
+	if err := batch.send(ctx); err != nil {
 		return ProgramTool{}, err
 	}
 	for _, i := range closed {
@@ -625,7 +626,7 @@ func (h *Handle) completeProgramTool(
 	}
 	h.programToolNotification(row, "completed", interaction)
 	record := programToolRecord(row)
-	record.State, record.ClaimID, record.ResultID = "completed", uuid.Nil, id
+	record.State, record.ClaimID, record.ResultID = "completed", uuid.Nil, resultID
 	record.Applied = true
 	return record, nil
 }

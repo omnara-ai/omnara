@@ -242,16 +242,11 @@ func TestManagedModelRetryReplayReturnsExistingAttemptAfterAdmissionCloses(t *te
 	turn := fixture.admitContentInputTurn(t, ctx, agentID, userID, "create one retry attempt",
 		fixture.Now.Add(time.Millisecond))
 
-	prepared1, err := fixture.Store.Execution().PrepareNormalModelCall(ctx, executionstore.PrepareNormalModelCallInput{
-		ProjectID:       kernelTestProjectID,
-		AgentID:         agentID,
-		RuntimeLockID:   turn.RuntimeLockID,
-		OpeningInputIDs: turn.InputIDs,
-	})
-	initial := prepared1.Claim
-
-	require.NoError(t, err, "claim initial managed replay attempt")
-	_, err = fixture.Store.Execution().RecordRetryableModelCallFailure(
+	if turn.Prepared == nil {
+		t.Fatal("claim has no prepared model attempt")
+	}
+	initial := turn.Prepared.Claim
+	_, err := fixture.Store.Execution().RecordRetryableModelCallFailure(
 		ctx,
 		executionstore.RecordRecoverableModelCallFailureInput{
 			ProjectID:          kernelTestProjectID,

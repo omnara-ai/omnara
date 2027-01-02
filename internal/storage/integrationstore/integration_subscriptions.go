@@ -62,7 +62,7 @@ func (s *Store) DetachAgentConversation(ctx context.Context, input AgentConversa
 			if err := checkAgentToolAuthorityTx(ctx, q, input); err != nil {
 				return err
 			}
-			assigned, found, err := getAgentIntegrationConversation(
+			assigned, found, err := GetAgentIntegrationConversationTx(
 				ctx, q, input.ProjectID, input.AgentID, input.IntegrationID,
 			)
 			if err != nil {

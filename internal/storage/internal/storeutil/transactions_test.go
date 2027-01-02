@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/omnara-ai/omnara/internal/storage/internal/storeutil"
+	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	log "github.com/omnara-ai/omnara/observability/wideevent"
 	"github.com/stretchr/testify/require"
 )
@@ -174,5 +175,13 @@ func TestRetryTransactionLogsOneBoundedSummary(t *testing.T) {
 			}
 			require.Equal(t, wantConflicts, len(summary.Conflicts), "conflicts")
 		})
+	}
+}
+
+func TestUnknownCommitIsNotRetriedOnReceiptConflict(t *testing.T) {
+	for _, cause := range []error{
+		&pgconn.PgError{Code: "40001"}, &pgconn.PgError{Code: "40P01"}, storeutil.ErrRetryTransaction,
+	} {
+		require.Empty(t, storeutil.RetryableTransactionSQLState(errors.Join(storeerr.ErrCommitOutcomeUnknown, cause)))
 	}
 }

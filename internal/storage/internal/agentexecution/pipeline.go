@@ -137,12 +137,6 @@ func queueExec(p *pipeline, results batchExecs, action string) {
 	})
 }
 
-func sendRow[T any](ctx context.Context, p *pipeline, results batchRows[T]) (T, error) {
-	row := queueRow(p, results)
-	err := p.send(ctx)
-	return *row, err
-}
-
 type executionFacts struct {
 	scope       executiondb.LoadExecutionFactsRow
 	contexts    []executiondb.LoadExecutionContextsRow
@@ -150,7 +144,10 @@ type executionFacts struct {
 	checkpoints []executiondb.LoadExecutionPendingCheckpointRow
 }
 
-func (p *pipeline) queueFacts(ctx context.Context, route AgentRoute, head ExecutionHead) *executionFacts {
+func (p *pipeline) queueFacts(
+	ctx context.Context, route AgentRoute, head ExecutionHead,
+	known ...executiondb.LoadExecutionContextsRow,
+) *executionFacts {
 	facts := &executionFacts{}
 	q := executiondb.New()
 	queueRows(p, q.LoadExecutionFacts(ctx, p, []executiondb.LoadExecutionFactsParams{{AgentID: route.AgentID,
@@ -163,17 +160,35 @@ func (p *pipeline) queueFacts(ctx context.Context, route AgentRoute, head Execut
 			facts.scope = row
 			return nil
 		})
-	if head.NormalContextID != uuid.Nil ||
-		head.CompactionContextID != uuid.Nil ||
-		head.PendingToolOutputID != uuid.Nil ||
-		head.PendingOutputLimitID != uuid.Nil {
+	contextHead := head
+	for _, row := range known {
+		if row.ID == contextHead.NormalContextID {
+			contextHead.NormalContextID = uuid.Nil
+		}
+		if row.ID == contextHead.CompactionContextID {
+			contextHead.CompactionContextID = uuid.Nil
+		}
+		if row.OutputID != nil {
+			if *row.OutputID == contextHead.PendingToolOutputID {
+				contextHead.PendingToolOutputID = uuid.Nil
+			}
+			if *row.OutputID == contextHead.PendingOutputLimitID {
+				contextHead.PendingOutputLimitID = uuid.Nil
+			}
+		}
+	}
+	facts.contexts = append(facts.contexts, known...)
+	if contextHead.NormalContextID != uuid.Nil ||
+		contextHead.CompactionContextID != uuid.Nil ||
+		contextHead.PendingToolOutputID != uuid.Nil ||
+		contextHead.PendingOutputLimitID != uuid.Nil {
 		queueLists(p, q.LoadExecutionContexts(ctx, p, []executiondb.LoadExecutionContextsParams{{AgentID: route.AgentID,
-			NormalContextID:     storeutil.IDFromNil(head.NormalContextID),
-			CompactionContextID: storeutil.IDFromNil(head.CompactionContextID),
-			ToolOutputID:        storeutil.IDFromNil(head.PendingToolOutputID),
-			LimitOutputID:       storeutil.IDFromNil(head.PendingOutputLimitID)}}),
+			NormalContextID:     storeutil.IDFromNil(contextHead.NormalContextID),
+			CompactionContextID: storeutil.IDFromNil(contextHead.CompactionContextID),
+			ToolOutputID:        storeutil.IDFromNil(contextHead.PendingToolOutputID),
+			LimitOutputID:       storeutil.IDFromNil(contextHead.PendingOutputLimitID)}}),
 			func(_ int, rows []executiondb.LoadExecutionContextsRow) error {
-				facts.contexts = rows
+				facts.contexts = append(facts.contexts, rows...)
 				return nil
 			})
 	}

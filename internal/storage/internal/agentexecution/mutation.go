@@ -11,11 +11,12 @@ import (
 )
 
 type executionMutation struct {
-	orgID            uuid.UUID
+	knownContexts    []executiondb.LoadExecutionContextsRow
 	head             ExecutionHead
 	insertHead       bool
 	dirty            bool
 	selectionChanged bool
+	toolBatchChanged bool
 	loaded           *ExecutionSnapshot
 }
 
@@ -26,16 +27,22 @@ func (h *Handle) executionMutation(ctx context.Context) (*executionMutation, err
 	if h.mutation != nil {
 		return h.mutation, nil
 	}
-	base, err := executiondb.New().LoadExecutionBase(ctx, h.unit.DB(), executiondb.LoadExecutionBaseParams{
-		ProjectID: h.route.ProjectID, AgentID: h.route.AgentID,
-	})
-	if err != nil {
-		return nil, err
+	var base executiondb.LoadExecutionBaseRow
+	if h.claimBase != nil {
+		base = *h.claimBase
+	} else {
+		var err error
+		base, err = executiondb.New().LoadExecutionBase(ctx, h.unit.DB(), executiondb.LoadExecutionBaseParams{
+			ProjectID: h.route.ProjectID, AgentID: h.route.AgentID,
+		})
+		if err != nil {
+			return nil, err
+		}
 	}
 	if !base.HeadExists {
 		return nil, fmt.Errorf("load execution head: %w", pgx.ErrNoRows)
 	}
-	m := &executionMutation{head: executionHead(base), orgID: base.OrgID}
+	m := &executionMutation{head: executionHead(base)}
 	h.mutation = m
 	return m, nil
 }
@@ -60,7 +67,7 @@ func (m *executionMutation) publicationParams(route AgentRoute) executiondb.Publ
 	}
 }
 
-func (u *Unit) queuePublication(ctx context.Context, writes *pipeline) error {
+func (u *Unit) queueExecution(ctx context.Context, batch *pipeline) error {
 	var handles []*Handle
 	loads := newPipeline(u.DB())
 	var facts []*executionFacts
@@ -69,15 +76,21 @@ func (u *Unit) queuePublication(ctx context.Context, writes *pipeline) error {
 		if h.mutation == nil || !h.mutation.dirty {
 			continue
 		}
+		if h.mutation.toolBatchChanged {
+			if _, err := h.LoadExecution(ctx); err != nil {
+				return err
+			}
+		}
 		handles = append(handles, h)
 		if h.mutation.loaded == nil && h.mutation.selectionChanged {
 			reloaded = append(reloaded, h)
-			facts = append(facts, loads.queueFacts(ctx, h.route, h.mutation.head))
+			facts = append(facts, loads.queueFacts(ctx, h.route, h.mutation.head, h.mutation.knownContexts...))
 		}
 	}
 	if len(handles) == 0 {
 		return nil
 	}
+	q := executiondb.New()
 	if err := loads.send(ctx); err != nil {
 		return err
 	}
@@ -88,11 +101,12 @@ func (u *Unit) queuePublication(ctx context.Context, writes *pipeline) error {
 		}
 		h.mutation.head = snapshot.Head
 	}
-	params := make([]executiondb.PublishExecutionParams, len(handles))
+	writes := make([]executiondb.PublishExecutionParams, len(handles))
 	for i, h := range handles {
-		params[i] = h.mutation.publicationParams(h.route)
+		writes[i] = h.mutation.publicationParams(h.route)
 	}
-	queueRows(writes, executiondb.New().PublishExecution(ctx, writes, params), func(i int, agentID uuid.UUID) error {
+	published := q.PublishExecution(ctx, batch, writes)
+	queueRows(batch, published, func(i int, agentID uuid.UUID) error {
 		if agentID != handles[i].route.AgentID {
 			return fmt.Errorf("%w: missing execution head", ErrInvalidState)
 		}
@@ -121,6 +135,8 @@ func executeCommand[T any](
 }
 
 func (m *executionMutation) changed() {
+	m.knownContexts = nil
+	m.toolBatchChanged = false
 	m.dirty = true
 	m.selectionChanged = true
 	m.loaded = nil
@@ -147,4 +163,14 @@ func (m *executionMutation) updated(snapshot ExecutionSnapshot) error {
 	m.dirty = true
 	m.loaded = &snapshot
 	return m.selectLoaded()
+}
+
+func (m *executionMutation) changedTools() {
+	if m.loaded == nil || m.loaded.View.ToolBatch == nil {
+		m.changed()
+		return
+	}
+	m.dirty = true
+	m.selectionChanged = true
+	m.toolBatchChanged = true
 }

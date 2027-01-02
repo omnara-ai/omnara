@@ -207,11 +207,12 @@ func (q *Queries) ReadExecutionRuntime(ctx context.Context, db DBTX, arg ReadExe
 }
 
 const renewExecutionRuntime = `-- name: RenewExecutionRuntime :one
-UPDATE agent_runtime_locks r SET renewed_at=greatest(r.renewed_at,statement_timestamp()),
+UPDATE agent_runtime_locks r
+SET renewed_at=greatest(r.renewed_at,statement_timestamp()),
  lease_expires_at=greatest(r.lease_expires_at,greatest(r.renewed_at,statement_timestamp())+$1::bigint*interval '1 microsecond')
 WHERE r.agent_id=$2 AND r.id=$3
  AND EXISTS(SELECT 1 FROM agents a WHERE a.id=r.agent_id AND a.project_id=$4)
-RETURNING r.lease_expires_at
+RETURNING r.id,r.agent_id,r.worker_process_id,r.started_at,r.renewed_at,r.lease_expires_at,r.cancel_requested_at
 `
 
 type RenewExecutionRuntimeParams struct {
@@ -221,16 +222,24 @@ type RenewExecutionRuntimeParams struct {
 	ProjectID         uuid.UUID
 }
 
-func (q *Queries) RenewExecutionRuntime(ctx context.Context, db DBTX, arg RenewExecutionRuntimeParams) (time.Time, error) {
+func (q *Queries) RenewExecutionRuntime(ctx context.Context, db DBTX, arg RenewExecutionRuntimeParams) (AgentRuntimeLock, error) {
 	row := db.QueryRow(ctx, renewExecutionRuntime,
 		arg.LeaseMicroseconds,
 		arg.AgentID,
 		arg.ID,
 		arg.ProjectID,
 	)
-	var lease_expires_at time.Time
-	err := row.Scan(&lease_expires_at)
-	return lease_expires_at, err
+	var i AgentRuntimeLock
+	err := row.Scan(
+		&i.ID,
+		&i.AgentID,
+		&i.WorkerProcessID,
+		&i.StartedAt,
+		&i.RenewedAt,
+		&i.LeaseExpiresAt,
+		&i.CancelRequestedAt,
+	)
+	return i, err
 }
 
 const requestExecutionCancel = `-- name: RequestExecutionCancel :one

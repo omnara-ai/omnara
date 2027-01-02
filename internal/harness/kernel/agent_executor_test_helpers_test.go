@@ -500,6 +500,7 @@ func (f kernelFixture) admitContentInputTurn(
 	admitted := claim.Model.AdmittedInputTurn
 	lock := claim.RuntimeLock
 	return ModelWorkExecution{
+		Prepared:             claim.Model.Prepared,
 		Kind:                 executionstore.ModelWorkStart,
 		OrgID:                claim.OrgID,
 		ProjectID:            kernelTestProjectID,
@@ -514,6 +515,8 @@ func (f kernelFixture) admitContentInputTurn(
 
 func modelWorkExecutionFromClaimForKernelTest(claim executionstore.ClaimedAgentWork, now time.Time) ModelWorkExecution {
 	return ModelWorkExecution{
+		RootAgentID:              claim.RootAgentID,
+		Prepared:                 claim.Model.Prepared,
 		Kind:                     claim.Model.Kind,
 		OrgID:                    claim.OrgID,
 		ProjectID:                claim.ProjectID,
@@ -768,6 +771,7 @@ type sequenceKernelModel struct {
 	afterRespond                         func(model.Response)
 	streamEvents                         []model.StreamEvent
 	bodyIncludesMaxOutputTokens          bool
+	mayReportAffordableOutput            bool
 }
 
 type modelcontextSnapshot struct {
@@ -871,7 +875,9 @@ func (m *sequenceKernelModel) Prepare(_ context.Context, input model.PrepareInpu
 	if estimate <= 0 {
 		estimate = modelcontext.EstimateSerializedTextTokens(body)
 	}
-	return model.PreparedRequest{Body: body, InputTokenEstimate: estimate}, nil
+	return model.PreparedRequest{
+		Body: body, InputTokenEstimate: estimate, MayReportAffordableOutput: m.mayReportAffordableOutput,
+	}, nil
 }
 
 func isCompactionRequestBundle(bundle modelcontext.Bundle) bool {

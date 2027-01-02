@@ -52,8 +52,11 @@ func executionClaim(
 	if prepared.Context.ID == uuid.Nil {
 		return ModelCallClaim{}, nil
 	}
-	if prepared.Inserted != nil {
-		return ModelCallClaim{Context: modelCallContextRecordFromSQLC(*prepared.Inserted), Claimed: true, Created: true}, nil
+	if prepared.Record != nil {
+		return ModelCallClaim{
+			Context: modelCallContextRecordFromSQLC(*prepared.Record),
+			Claimed: prepared.Claimed, Created: prepared.Created,
+		}, nil
 	}
 	record, err := loadModelCallContextByID(
 		ctx,

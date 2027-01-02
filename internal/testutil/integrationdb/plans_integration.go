@@ -87,6 +87,7 @@ func PreparedPlans(t testing.TB, tx pgx.Tx, query string, args ...any) map[strin
 }
 
 type PlanNode struct {
+	Alias       string     `json:"Alias"`
 	Relation    string     `json:"Relation Name"`
 	Index       string     `json:"Index Name"`
 	Type        string     `json:"Node Type"`

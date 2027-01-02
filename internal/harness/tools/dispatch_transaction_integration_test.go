@@ -428,7 +428,7 @@ func TestCompletedAsyncAdmitsBackgroundBeforeReleasingCapacity(t *testing.T) {
 		WithAsyncExecutionScope(ctx, scope),
 		fixture.turn(),
 		call,
-		fixture.toolCallID(t, ctx, call.ID),
+		executionstore.ToolCallRecord{ID: fixture.toolCallID(t, ctx, call.ID)},
 		toolHandler{
 			Async: func(
 				context.Context,
@@ -481,7 +481,7 @@ func TestTransactionalCompletionSkipsAsync(t *testing.T) {
 		ctx,
 		fixture.turn(),
 		call,
-		fixture.toolCallID(t, ctx, call.ID),
+		executionstore.ToolCallRecord{ID: fixture.toolCallID(t, ctx, call.ID)},
 		toolHandler{
 			Transactional: func(
 				context.Context,
@@ -531,7 +531,7 @@ func TestTransactionalFailureRollsBackAndSkipsLaterPhases(t *testing.T) {
 		ctx,
 		fixture.turn(),
 		call,
-		fixture.toolCallID(t, ctx, call.ID),
+		executionstore.ToolCallRecord{ID: fixture.toolCallID(t, ctx, call.ID)},
 		toolHandler{
 			Transactional: func(
 				context.Context,
@@ -590,7 +590,7 @@ func TestTransactionalPanicRollsBackAndReleasesReservedAsyncCapacity(t *testing.
 		scopedCtx,
 		fixture.turn(),
 		call,
-		fixture.toolCallID(t, ctx, call.ID),
+		executionstore.ToolCallRecord{ID: fixture.toolCallID(t, ctx, call.ID)},
 		toolHandler{
 			Transactional: func(
 				context.Context,
@@ -690,7 +690,7 @@ func TestAsyncSuccessRemainsAuthoritativeWhenExecutionContextEnds(t *testing.T) 
 		WithAsyncExecutionScope(ctx, scope),
 		fixture.turn(),
 		call,
-		fixture.toolCallID(t, ctx, call.ID),
+		executionstore.ToolCallRecord{ID: fixture.toolCallID(t, ctx, call.ID)},
 		toolHandler{Async: func(
 			context.Context,
 			asyncToolContext,
@@ -798,8 +798,15 @@ func TestAsyncFileFailureCodes(t *testing.T) {
 			call := fixture.recordToolCall(t, ctx, "call_file_failure", "storage_read",
 				`{"path":"/memory/notes/file.txt"}`, fixture.Now.Add(20*time.Second))
 			callID := fixture.toolCallID(t, ctx, call.ID)
-			dispatchTestAsyncHandler(t, ctx, Executor{Store: fixture.Store}, fixture.turn(), call, callID, toolHandler{
-				Async: func(context.Context, asyncToolContext) (asyncPhaseResult, error) { return nil, test.cause },
+			executionCtx, cancelExecution := context.WithCancel(ctx)
+			defer cancelExecution()
+			dispatchTestAsyncHandler(t, executionCtx, Executor{Store: fixture.Store}, fixture.turn(), call, callID, toolHandler{
+				Async: func(context.Context, asyncToolContext) (asyncPhaseResult, error) {
+					if errors.Is(test.cause, context.Canceled) {
+						cancelExecution()
+					}
+					return nil, test.cause
+				},
 			})
 			record, err := fixture.Store.Execution().GetToolCall(ctx, toolsTestProjectID, fixture.Agent.ID, callID)
 			require.NoError(t, err)
@@ -825,7 +832,7 @@ func TestAsyncPanicFailsOnlyItsToolAndReleasesCapacity(t *testing.T) {
 		WithAsyncExecutionScope(ctx, scope),
 		fixture.turn(),
 		call,
-		fixture.toolCallID(t, ctx, call.ID),
+		executionstore.ToolCallRecord{ID: fixture.toolCallID(t, ctx, call.ID)},
 		toolHandler{Async: func(
 			context.Context,
 			asyncToolContext,
@@ -873,10 +880,19 @@ func dispatchTestAsyncHandler(
 ) {
 	t.Helper()
 	scope := NewAsyncExecutionScope(nil)
-	result, err := executor.dispatchToolHandler(WithAsyncExecutionScope(ctx, scope), turn, call, toolCallID, handler)
-	require.NoError(t, err, "start async dispatch")
-	_, ok := result.(toolDispatchAwaiting)
-	require.True(t, ok, "async dispatch result = %T, want awaiting", result)
+	result, err := executor.dispatchToolHandler(
+		WithAsyncExecutionScope(ctx, scope),
+		turn,
+		call,
+		executionstore.ToolCallRecord{ID: toolCallID},
+		handler,
+	)
+	if err != nil {
+		t.Fatalf("start async dispatch: %v", err)
+	}
+	if _, ok := result.(toolDispatchAwaiting); !ok {
+		t.Fatalf("async dispatch result = %T, want awaiting", result)
+	}
 	scope.Seal()
 	select {
 	case <-scope.Done():

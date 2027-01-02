@@ -21,6 +21,8 @@ type ToolProposal struct {
 	TimeoutSeconds *int32
 }
 type AcceptOutputInput struct {
+	prepared      *preparedOutput
+	FinishClaim   bool
 	RuntimeLockID uuid.UUID
 	ContextID     uuid.UUID
 	RequestID     string
@@ -104,17 +106,49 @@ func outputParts(
 	return content, proposals, nil
 }
 
+type preparedOutput struct {
+	content   PreparedContent
+	proposals []outputProposal
+	evidence  ModelEvidence
+	err       error
+}
+
+func PrepareOutput(input AcceptOutputInput) AcceptOutputInput {
+	prepared := &preparedOutput{}
+	input.prepared = prepared
+	prepared.err = input.Response.Validate()
+	if prepared.err != nil {
+		return input
+	}
+	parts, proposals, err := outputParts(input.Response, input.Tools)
+	if err != nil {
+		prepared.err = err
+		return input
+	}
+	prepared.proposals = proposals
+	prepared.content, prepared.err = PrepareContent("model_output", parts)
+	prepared.evidence = ModelEvidence{APIFormat: input.Response.APIFormat, APIVariant: input.Response.APIVariant,
+		BaseURL: input.Response.ProviderBaseURL, ServedModel: input.Response.ServedProviderModelSlug,
+		InputFingerprint: successfulInputFingerprint(input.Response), RequestID: input.RequestID,
+		ResponseID: input.Response.Normalized.ID, Usage: input.Response.Normalized.Usage,
+		Cost: input.Response.ProviderReportedCostUSD, Metadata: input.Response.ProviderMetadata}
+	return input
+}
+
 func (h *Handle) AcceptOutput(ctx context.Context, input AcceptOutputInput) (AcceptedOutput, error) {
+	if input.prepared == nil {
+		input = PrepareOutput(input)
+	}
 	return executeCommand(ctx, h, func(m *executionMutation) (AcceptedOutput, error) {
-		if err := h.FenceRuntime(ctx, input.RuntimeLockID); err != nil {
-			return AcceptedOutput{}, err
-		}
 		q := executiondb.New()
-		source, err := q.ReadExecutionAttempt(
-			ctx,
-			h.unit.DB(),
-			executiondb.ReadExecutionAttemptParams{AgentID: h.route.AgentID, ID: input.ContextID},
-		)
+		read := executiondb.ReadExecutionAttemptParams{
+			AgentID: h.route.AgentID, ID: input.ContextID,
+			CheckInputs: input.FinishClaim && len(input.prepared.proposals) == 0,
+		}
+		if input.RuntimeLockID != uuid.Nil && h.lockedRuntimeID == input.RuntimeLockID {
+			read.FenceProjectID = &h.route.ProjectID
+		}
+		source, err := q.ReadExecutionAttempt(ctx, h.unit.DB(), read)
 		if err != nil {
 			return AcceptedOutput{}, err
 		}
@@ -124,96 +158,140 @@ func (h *Handle) AcceptOutput(ctx context.Context, input AcceptOutputInput) (Acc
 		if source.RuntimeLockID != input.RuntimeLockID {
 			return AcceptedOutput{}, storeerr.ErrRuntimeLockInactive
 		}
-		if source.State != "started" && source.State != "succeeded" {
-			return AcceptedOutput{}, storeerr.ErrStateTransitionConflict
-		}
 		if source.State == "succeeded" {
 			return h.replayOutput(ctx, source.ID, input.Tools)
 		}
-		if err := input.Response.Validate(); err != nil {
+		// A replay may legitimately outlive its lease. New writes need
+		// authority after locking, and FinishExecutionAttempt fences again.
+		if read.FenceProjectID != nil {
+			if !source.RuntimeActive {
+				return AcceptedOutput{}, storeerr.ErrRuntimeLockInactive
+			}
+		} else if err := h.FenceRuntime(ctx, input.RuntimeLockID); err != nil {
 			return AcceptedOutput{}, err
+		}
+		if source.State != "started" {
+			return AcceptedOutput{}, storeerr.ErrStateTransitionConflict
+		}
+		if input.prepared.err != nil {
+			return AcceptedOutput{}, input.prepared.err
 		}
 		if source.ProviderModelSlug != input.Response.RequestedProviderModelSlug {
 			return AcceptedOutput{}, storeerr.ErrStateTransitionConflict
 		}
-		evidence := ModelEvidence{APIFormat: input.Response.APIFormat, APIVariant: input.Response.APIVariant,
-			BaseURL:          input.Response.ProviderBaseURL,
-			InputFingerprint: successfulInputFingerprint(input.Response),
-			RequestID:        input.RequestID,
-			ResponseID:       input.Response.Normalized.ID,
-			ServedModel:      input.Response.ServedProviderModelSlug,
-			Usage:            input.Response.Normalized.Usage,
-			Cost:             input.Response.ProviderReportedCostUSD, Metadata: input.Response.ProviderMetadata}
-		parts, proposals, err := outputParts(input.Response, input.Tools)
-		if err != nil {
-			return AcceptedOutput{}, err
+		evidence, proposals := input.prepared.evidence, input.prepared.proposals
+		pipelined := true
+		for _, call := range proposals {
+			if call.Error != "" {
+				pipelined = false
+			}
 		}
-		snapshot, err := h.LoadExecution(ctx)
-		if err != nil {
-			return AcceptedOutput{}, err
+		var parentEffect string
+		if h.route.AgentID != h.route.RootAgentID {
+			parentEffect = ParentEffectKind(input.Response)
+		}
+		released := pipelined && input.FinishClaim && parentEffect == ""
+		// For a fresh batch, SelectNext always chooses the new runnable
+		// tools before inputs or model work. Preparation already checked
+		// that this attempt covers the previous batch, if any.
+		fresh := released && m.canPublishFreshOutput(source)
+		publishTools := fresh && len(proposals) > 0
+		// A normal answer covers the previous batch. With no other candidate,
+		// only input received under the agent lock can keep this agent ready.
+		publishAnswer := fresh && read.CheckInputs &&
+			input.Response.Normalized.StopReason != modelenvelope.StopReasonMaxTokens &&
+			m.head.PendingConfigInputID == uuid.Nil && m.head.PendingCheckpointID == uuid.Nil &&
+			m.head.MaxContextInputSequence == source.InputEventSequence
+		var snapshot ExecutionSnapshot
+		if !publishTools && !publishAnswer {
+			m.knownContexts = []executiondb.LoadExecutionContextsRow{{
+				ID: source.ID, AgentID: source.AgentID, TurnID: source.TurnID,
+				OperationKind: source.OperationKind, AttemptNumber: source.AttemptNumber,
+				InputEventSequence:     source.InputEventSequence,
+				SourceEventSequenceEnd: source.SourceEventSequenceEnd, State: source.State, RecoveryKind: source.RecoveryKind,
+				RetryAt:         source.RetryAt,
+				OpeningInputIds: source.OpeningInputIds, OpeningEventSequence: source.OpeningEventSequence}}
+			snapshot, err = h.LoadExecution(ctx)
+			if err != nil {
+				return AcceptedOutput{}, err
+			}
 		}
 		var replay *json.RawMessage
 		if len(input.Response.ProviderReplay) > 0 {
 			replay = &input.Response.ProviderReplay
 		}
-		output, err := q.CreateExecutionOutput(ctx, h.unit.DB(), executiondb.CreateExecutionOutputParams{
-			AgentID: h.route.AgentID, ContextID: input.ContextID, ServedModel: input.Response.ServedProviderModelSlug,
-			StopReason: string(input.Response.Normalized.StopReason), Replay: replay})
-		if err != nil {
-			return AcceptedOutput{}, err
+		outputID := uuid.New()
+		result := AcceptedOutput{ID: outputID, Event: ExecutionEvent{ID: uuid.New(), TurnID: source.TurnID},
+			Created: true}
+		batch := newPipeline(h.unit.DB())
+		h.queueOutput(ctx, batch, outputID, input, replay)
+		writes := make([]executiondb.CreateExecutionToolProposalParams, len(proposals))
+		for i, call := range proposals {
+			writes[i] = executiondb.CreateExecutionToolProposalParams{
+				ID: call.ID, ProjectID: h.route.ProjectID, TimeoutSeconds: call.TimeoutSeconds,
+				AgentID: h.route.AgentID, OutputID: outputID,
+				ProviderCallID: call.ProviderCallID, Name: call.Name, Input: call.Input, Type: call.Type}
 		}
-		finish, pending, err := h.finishParams(
-			ctx, source, ContextSucceeded, ModelFailure{RuntimeLockID: input.RuntimeLockID}, evidence,
-		)
-		if err != nil {
-			return AcceptedOutput{}, err
-		}
-		if !pending {
-			return AcceptedOutput{}, ErrInvalidState
-		}
-		rejected := false
-		for _, call := range proposals {
-			rejected = rejected || call.Error != ""
-		}
-		writes := newPipeline(h.unit.DB())
-		queued := h.queueEvent(ctx, writes, source.TurnID, "model_output", uuid.Nil, output.ID, uuid.Nil, false)
-		result := AcceptedOutput{ID: output.ID, Created: true}
-		if len(proposals) > 0 {
-			proposalRows := make([]executiondb.CreateExecutionToolProposalParams, 0, len(proposals))
-			for _, call := range proposals {
-				proposalRows = append(proposalRows, executiondb.CreateExecutionToolProposalParams{
-					ID: call.ID, ProjectID: h.route.ProjectID, AgentID: h.route.AgentID, OutputID: output.ID,
-					ProviderCallID: call.ProviderCallID, Name: call.Name, Input: call.Input, Type: call.Type,
-					TimeoutSeconds: call.TimeoutSeconds,
-				})
+		if len(writes) > 0 {
+			inserted := q.CreateExecutionToolProposal(ctx, batch, writes)
+			queueRows(batch, inserted, func(i int, proposal uuid.UUID) error {
+				call := proposals[i]
+				if proposal != call.ID {
+					return ErrInvalidState
+				}
 				h.unit.Notifications().AddToolCallUpdate(h.route.AgentID, call.ID, "awaiting_authorization", nil)
 				result.Tools = append(result.Tools, call.ToolProposal)
+				return nil
+			})
+		}
+		h.queueResultEvent(ctx, batch, &result.Event, input.prepared.content,
+			executiondb.QueueExecutionEventParams{Kind: "model_output", OutputID: &outputID})
+		h.queueAdvanceTurn(ctx, batch, result.Event, len(proposals) == 0)
+		if pipelined {
+			if err = h.queueOutputSuccess(ctx, batch, source, evidence); err != nil {
+				return AcceptedOutput{}, err
 			}
-			queueExec(writes, q.CreateExecutionToolProposal(ctx, writes, proposalRows), "")
-		}
-		if err = h.queueContent(ctx, writes, "model_output", output.ID, parts); err != nil {
-			return AcceptedOutput{}, err
-		}
-		h.queueAdvanceTurn(ctx, writes, *queued, len(proposals) == 0)
-		if !rejected {
-			h.queueFinish(ctx, writes, m, finish)
-		}
-		if err = writes.send(ctx); err != nil {
-			return AcceptedOutput{}, err
-		}
-		event := *queued
-		result.Event = event
-		if rejected {
-			for _, call := range proposals {
-				if call.Error != "" {
-					if err = h.rejectProposal(ctx, m, call); err != nil {
-						return AcceptedOutput{}, err
-					}
+			if released {
+				if err = h.queueOutputRelease(ctx, batch, input.RuntimeLockID); err != nil {
+					return AcceptedOutput{}, err
 				}
 			}
-			finishing := newPipeline(h.unit.DB())
-			h.queueFinish(ctx, finishing, m, finish)
-			if err = finishing.send(ctx); err != nil {
+		}
+		if err = batch.send(ctx); err != nil {
+			return AcceptedOutput{}, err
+		}
+		if publishTools || publishAnswer {
+			if result.Event.Sequence <= source.InputEventSequence {
+				return AcceptedOutput{}, ErrInvalidState
+			}
+			m.head.PendingToolOutputID = uuid.Nil
+			m.head.IncompleteTools = publishTools
+			m.head.LogicalReadyAt = nil
+			if publishTools {
+				m.head.PendingToolOutputID = outputID
+			} else {
+				h.exportTurn(result.Event.TurnID)
+			}
+			if publishTools || source.InputsWaiting {
+				m.head.LogicalReadyAt = &result.Event.Time
+			}
+			m.dirty = true
+			return result, nil
+		}
+		if pipelined {
+			m.changed()
+		}
+		for _, call := range proposals {
+			if call.Error != "" {
+				if err = h.rejectProposal(ctx, m, call); err != nil {
+					return AcceptedOutput{}, err
+				}
+			}
+		}
+		if !pipelined {
+			if _, err = h.finishAttempt(
+				ctx, m, source, ContextSucceeded, ModelFailure{RuntimeLockID: input.RuntimeLockID}, evidence,
+			); err != nil {
 				return AcceptedOutput{}, err
 			}
 		}
@@ -222,29 +300,34 @@ func (h *Handle) AcceptOutput(ctx context.Context, input AcceptOutputInput) (Acc
 		finished, err := applyAcceptedOutput(m,
 			snapshot,
 			sourceContext,
-			output.ID,
-			event,
+			outputID,
+			result.Event,
 			len(proposals) > 0,
 			input.Response.Normalized.StopReason == modelenvelope.StopReasonMaxTokens)
 		if err != nil {
 			return AcceptedOutput{}, err
 		}
 		if finished {
-			h.exportTurn(event.TurnID)
+			h.exportTurn(result.Event.TurnID)
 		}
 		for _, call := range proposals {
 			if call.Error != "" {
-				m.changed()
+				m.changedTools()
 				break
 			}
 		}
-		if kind := ParentEffectKind(input.Response); kind != "" {
+		if parentEffect != "" {
 			if err = h.parentEffect(ctx,
-				kind,
+				parentEffect,
 				strings.TrimSpace(input.Response.Text()),
-				"model_output:"+output.ID.String(),
+				"model_output:"+outputID.String(),
 				uuid.Nil,
-				output.ID); err != nil {
+				outputID); err != nil {
+				return AcceptedOutput{}, err
+			}
+		}
+		if input.FinishClaim && !released {
+			if err := h.finishRuntime(ctx, m, input.RuntimeLockID); err != nil {
 				return AcceptedOutput{}, err
 			}
 		}
@@ -252,18 +335,31 @@ func (h *Handle) AcceptOutput(ctx context.Context, input AcceptOutputInput) (Acc
 	})
 }
 
+func (m *executionMutation) canPublishFreshOutput(source executiondb.ReadExecutionAttemptRow) bool {
+	head := m.head
+	return !m.dirty && m.loaded == nil && head.CurrentTurnID == source.TurnID &&
+		head.NormalContextID == source.ID && head.CompactionContextID == uuid.Nil &&
+		head.MaxNormalInputSequence == source.InputEventSequence && head.StopSequence <= source.InputEventSequence &&
+		!head.IncompleteTools && head.PendingOutputLimitID == uuid.Nil
+}
+
 func (h *Handle) replayOutput(ctx context.Context, contextID uuid.UUID, tools []ToolProposal) (AcceptedOutput, error) {
 	q := executiondb.New()
-	output, err := q.FindExecutionOutput(ctx, h.unit.DB(), executiondb.FindExecutionOutputParams{
-		AgentID: h.route.AgentID, ContextID: contextID,
+	batch := newPipeline(h.unit.DB())
+	var output executiondb.FindExecutionOutputRow
+	var stored []executiondb.ReadExecutionProposalsRow
+	outputs := q.FindExecutionOutput(ctx, batch, []executiondb.FindExecutionOutputParams{
+		{AgentID: h.route.AgentID, ContextID: contextID},
 	})
-	if err != nil {
-		return AcceptedOutput{}, err
-	}
-	stored, err := q.ReadExecutionProposals(ctx, h.unit.DB(), executiondb.ReadExecutionProposalsParams{
-		AgentID: h.route.AgentID, OutputID: output.ID,
+	proposals := q.ReadExecutionProposals(ctx, batch, []executiondb.ReadExecutionProposalsParams{
+		{AgentID: h.route.AgentID, ContextID: contextID},
 	})
-	if err != nil {
+	queueRows(batch, outputs, func(_ int, row executiondb.FindExecutionOutputRow) error { output = row; return nil })
+	queueLists(batch, proposals, func(_ int, rows []executiondb.ReadExecutionProposalsRow) error {
+		stored = rows
+		return nil
+	})
+	if err := batch.send(ctx); err != nil {
 		return AcceptedOutput{}, err
 	}
 	bindings := make([]ToolProposal, len(stored))
@@ -279,6 +375,13 @@ func (h *Handle) replayOutput(ctx context.Context, contextID uuid.UUID, tools []
 	}
 	return AcceptedOutput{ID: output.ID, Event: ExecutionEvent{ID: output.EventID, TurnID: output.TurnID,
 		EventBoundary: EventBoundary{Sequence: output.Sequence, Time: output.CreatedAt}}, Tools: bindings}, nil
+}
+
+func (batch *ToolBatch) checkCoverage(watermark int64) error {
+	if batch != nil && (batch.Completion == nil || watermark < batch.Completion.LastResultSequence) {
+		return errors.New("model input does not cover pending tool results")
+	}
+	return nil
 }
 
 func applyAcceptedOutput(
@@ -305,9 +408,8 @@ func applyAcceptedOutput(
 		return false, m.updated(snapshot)
 	}
 	if snapshot.View.ToolBatch != nil {
-		completion := snapshot.View.ToolBatch.Completion
-		if completion == nil || source.InputEventSequence < completion.LastResultSequence {
-			return false, errors.New("accepted model output does not cover pending tool results")
+		if err := snapshot.View.ToolBatch.checkCoverage(source.InputEventSequence); err != nil {
+			return false, err
 		}
 		m.head.PendingToolOutputID = uuid.Nil
 		snapshot.View.ToolBatch = nil
@@ -367,4 +469,21 @@ func successfulInputFingerprint(response modelenvelope.ResponseEnvelope) string 
 		return ""
 	}
 	return response.InputFingerprint
+}
+
+func (h *Handle) ResolveOutput(ctx context.Context, input AcceptOutputInput) (AcceptedOutput, bool, error) {
+	source, err := executiondb.New().ReadExecutionAttempt(ctx, h.unit.DB(), executiondb.ReadExecutionAttemptParams{
+		AgentID: h.route.AgentID, ID: input.ContextID,
+	})
+	if err != nil {
+		return AcceptedOutput{}, false, err
+	}
+	if source.RuntimeLockID != input.RuntimeLockID {
+		return AcceptedOutput{}, false, storeerr.ErrRuntimeLockInactive
+	}
+	if source.State != "succeeded" || source.OperationKind != "normal" {
+		return AcceptedOutput{}, false, nil
+	}
+	result, err := h.replayOutput(ctx, source.ID, input.Tools)
+	return result, err == nil, err
 }

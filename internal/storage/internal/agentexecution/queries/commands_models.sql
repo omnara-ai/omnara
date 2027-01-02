@@ -3,7 +3,9 @@ SELECT r.id FROM agent_runtime_locks r JOIN agents a ON a.id=r.agent_id
 WHERE a.project_id=sqlc.arg(project_id) AND a.id=sqlc.arg(agent_id) AND a.state='active'
  AND r.id=sqlc.arg(runtime_id) AND r.cancel_requested_at IS NULL AND r.lease_expires_at>statement_timestamp();
 
--- name: ExecutionPreparationBoundary :one
+-- name: FenceModelPreparation :batchone
+-- Read after locking the agent and after admitting inputs or completing tools.
+-- The earlier wakeup snapshot can predate their newly appended events.
 SELECT a.current_config_id,(a.next_event_sequence-1)::bigint AS watermark,statement_timestamp()::timestamptz AS database_now,
  -- Each context read requires its own event. Probe the partial indexes independently in the watermark snapshot.
  (NOT EXISTS(SELECT 1 FROM agent_events e WHERE e.agent_id=a.id AND e.context_checkpoint_id IS NOT NULL))::boolean
@@ -11,7 +13,9 @@ SELECT a.current_config_id,(a.next_event_sequence-1)::bigint AS watermark,statem
  (NOT EXISTS(SELECT 1 FROM agent_events e WHERE e.agent_id=a.id AND e.tool_call_result_id IS NOT NULL))::boolean
  AS no_tool_results,
  EXISTS(SELECT 1 FROM model_call_contexts c WHERE c.agent_id=a.id AND c.state='started') AS started
-FROM agents a WHERE a.id=sqlc.arg(agent_id) AND a.state='active';
+FROM agent_runtime_locks r JOIN agents a ON a.id=r.agent_id
+WHERE a.project_id=sqlc.arg(project_id) AND a.id=sqlc.arg(agent_id) AND a.state='active'
+ AND r.id=sqlc.arg(runtime_id) AND r.cancel_requested_at IS NULL AND r.lease_expires_at>statement_timestamp();
 
 -- name: ReadExecutionAttempt :one
 SELECT c.id,c.agent_id,c.turn_id,c.operation_kind,c.attempt_number,c.input_event_sequence,c.source_event_sequence_end,
@@ -21,11 +25,23 @@ SELECT c.id,c.agent_id,c.turn_id,c.operation_kind,c.attempt_number,c.input_event
  c.cache_read_input_tokens,c.cache_write_input_tokens,c.output_tokens_total,c.reasoning_output_tokens,
  coalesce(c.provider_reported_cost_usd::text,'')::text AS provider_reported_cost_usd,c.provider_metadata,
  r.provider_model_slug,r.pricing,coalesce(c.input_fingerprint,'')::text AS input_fingerprint,
- (SELECT count(*) FROM model_call_contexts prior WHERE prior.agent_id=c.agent_id
+ (SELECT count(*) FROM model_call_contexts prior WHERE prior.project_id=c.project_id AND prior.agent_id=c.agent_id
  AND prior.operation_kind='compaction' AND prior.input_event_sequence=c.input_event_sequence
  AND prior.source_event_sequence_end=c.source_event_sequence_end AND prior.attempt_number<c.attempt_number
  AND prior.state='failed' AND prior.recovery_kind='reduce_compaction_source')::bigint AS source_excerpt_reduction_count,
- c.created_at
+ c.created_at,
+ -- Only a caller that already holds the runtime row can use this fence.
+ -- Read well after lock acquisition so time spent waiting counts against the lease.
+ CASE WHEN sqlc.narg(fence_project_id)::uuid IS NOT NULL THEN EXISTS (
+    SELECT 1 FROM agent_runtime_locks r JOIN agents a ON a.id=r.agent_id
+    WHERE a.project_id=sqlc.narg(fence_project_id) AND a.id=c.agent_id AND a.state='active'
+      AND r.id=c.runtime_lock_id AND r.cancel_requested_at IS NULL AND r.lease_expires_at>statement_timestamp()
+ ) ELSE false END::boolean AS runtime_active,
+ -- A queued input can be masked by the previous tool continuation until
+ -- the current attempt succeeds. Probe under the same agent lock as the fence.
+ CASE WHEN sqlc.arg(check_inputs)::boolean THEN EXISTS (
+    SELECT 1 FROM agent_inputs i WHERE i.agent_id=c.agent_id AND i.state='received' AND i.input_kind='content'
+ ) ELSE false END::boolean AS inputs_waiting
 FROM model_call_contexts c JOIN configured_model_revisions r ON r.org_id=c.org_id AND r.id=c.configured_model_revision_id
 WHERE c.agent_id=sqlc.arg(agent_id) AND c.id=sqlc.arg(id);
 
@@ -37,26 +53,49 @@ FROM model_call_contexts c JOIN configured_model_revisions r ON r.org_id=c.org_i
 JOIN model_provider_configs p ON p.org_id=r.org_id AND p.id=r.model_provider_config_id
 WHERE c.agent_id=sqlc.arg(agent_id) AND c.id=sqlc.arg(id);
 
--- name: ExecutionModelRevision :one
+-- name: CreateExecutionAttempt :one
 -- @sqlc-vet-disable configured-models-deleted-at
 -- @sqlc-vet-disable model-provider-configs-deleted-at
-SELECT m.current_revision_id,CASE WHEN p.management_kind='cluster' THEN coalesce(w.new_managed_work_allowed,true)
- ELSE true END::boolean AS allowed,c.org_id,root.agent_profile_id AS root_agent_profile_id,
- c.id AS config_id,c.project_id,d.configured_model_id,c.source,c.source_format,c.source_hash,
- d.compiled_definition,d.effective_definition_hash,c.created_at AS config_created_at,
- r.provider_model_slug,r.pricing,p.base_url,p.api_variant,
- EXISTS(SELECT 1 FROM budgets b WHERE b.org_id=c.org_id AND (
- (b.project_id IS NULL AND b.agent_profile_id IS NULL AND b.agent_id IS NULL)
- OR (b.project_id=c.project_id AND b.agent_profile_id IS NULL AND b.agent_id IS NULL)
- OR (b.project_id=c.project_id AND b.agent_profile_id=root.agent_profile_id AND b.agent_id IS NULL)
- OR (b.project_id=c.project_id AND b.agent_profile_id IS NULL AND b.agent_id=root.id)))::boolean AS budgeted
-FROM agent_configs c JOIN agents root ON root.project_id=c.project_id AND root.id=sqlc.arg(root_agent_id)
-JOIN agent_config_definitions d ON d.project_id=c.project_id AND d.id=c.definition_id
-JOIN configured_models m ON m.org_id=d.org_id AND m.id=d.configured_model_id
-JOIN configured_model_revisions r ON r.org_id=m.org_id AND r.id=m.current_revision_id
-JOIN model_provider_configs p ON p.org_id=m.org_id AND p.id=m.model_provider_config_id
-LEFT JOIN org_managed_work_admission w ON w.org_id=c.org_id
-WHERE c.project_id=sqlc.arg(project_id) AND c.id=sqlc.arg(config_id);
+-- Pin the revision returned to the worker in the same statement that starts
+-- the attempt. A missing revision and an expired lease remain distinct.
+WITH revision AS MATERIALIZED (
+  SELECT m.current_revision_id,CASE WHEN p.management_kind='cluster' THEN coalesce(w.new_managed_work_allowed,true)
+   ELSE true END::boolean AS allowed,c.org_id,root.agent_profile_id AS root_agent_profile_id,
+   p.base_url,p.api_variant,
+   c.id AS agent_config_id,c.project_id,c.source,c.source_format,c.source_hash,c.created_at AS config_created_at,
+   d.configured_model_id,d.compiled_definition,d.effective_definition_hash,
+   EXISTS(SELECT 1 FROM budgets b WHERE b.org_id=c.org_id AND (
+   (b.project_id IS NULL AND b.agent_profile_id IS NULL AND b.agent_id IS NULL)
+   OR (b.project_id=c.project_id AND b.agent_profile_id IS NULL AND b.agent_id IS NULL)
+   OR (b.project_id=c.project_id AND b.agent_profile_id=root.agent_profile_id AND b.agent_id IS NULL)
+   OR (b.project_id=c.project_id AND b.agent_profile_id IS NULL AND b.agent_id=root.id)))::boolean AS budgeted
+  FROM agent_configs c JOIN agents root ON root.project_id=c.project_id AND root.id=sqlc.arg(root_agent_id)
+  JOIN agent_config_definitions d ON d.project_id=c.project_id AND d.id=c.definition_id
+  JOIN configured_models m ON m.org_id=d.org_id AND m.id=d.configured_model_id
+  JOIN model_provider_configs p ON p.org_id=m.org_id AND p.id=m.model_provider_config_id
+  LEFT JOIN org_managed_work_admission w ON w.org_id=c.org_id
+  WHERE c.project_id=sqlc.arg(project_id) AND c.id=sqlc.arg(config_id)
+), created AS (
+  INSERT INTO model_call_contexts(org_id,project_id,agent_id,id,turn_id,operation_kind,attempt_number,
+   agent_config_id,configured_model_revision_id,input_event_sequence,source_event_sequence_end,runtime_lock_id,
+   opening_input_ids,opening_event_sequence,state,created_at)
+  SELECT a.org_id,a.project_id,a.id,sqlc.arg(id),sqlc.arg(turn_id),sqlc.arg(operation),sqlc.arg(attempt),
+   v.agent_config_id,v.current_revision_id,sqlc.arg(watermark),sqlc.narg(source_end),sqlc.arg(runtime_id),
+   sqlc.arg(opening_ids)::uuid[],sqlc.arg(opening_sequence),'started',statement_timestamp()
+  FROM revision v JOIN agents a ON a.project_id=v.project_id
+  WHERE a.id=sqlc.arg(agent_id)
+   AND EXISTS(SELECT 1 FROM agent_runtime_locks r WHERE r.agent_id=a.id AND r.id=sqlc.arg(runtime_id)
+   AND r.cancel_requested_at IS NULL AND r.lease_expires_at>statement_timestamp())
+  RETURNING created_at
+)
+SELECT v.current_revision_id,v.allowed,v.org_id,v.root_agent_profile_id,
+ r.provider_model_slug,r.pricing,v.base_url,v.api_variant,
+ v.agent_config_id,v.project_id,v.source,v.source_format,v.source_hash,v.config_created_at,
+ v.configured_model_id,v.compiled_definition,v.effective_definition_hash,v.budgeted,
+ created.created_at AS attempt_created_at
+FROM revision v
+JOIN configured_model_revisions r ON r.org_id=v.org_id AND r.id=v.current_revision_id
+LEFT JOIN created ON true;
 
 -- name: ExecutionBudgetReached :one
 SELECT CASE WHEN b.agent_id IS NOT NULL THEN 'agent' WHEN b.agent_profile_id IS NOT NULL THEN 'profile'
@@ -74,40 +113,6 @@ ORDER BY CASE WHEN b.agent_id IS NOT NULL THEN 3 WHEN b.agent_profile_id IS NOT 
  WHEN b.project_id IS NOT NULL THEN 1 ELSE 0 END,
  CASE b.interval WHEN 'lifetime' THEN 0 WHEN 'month' THEN 1 WHEN 'week' THEN 2 ELSE 3 END
 LIMIT 1;
-
--- name: CreateExecutionAttempt :one
-INSERT INTO model_call_contexts AS context(org_id,project_id,agent_id,id,turn_id,operation_kind,attempt_number,
- agent_config_id,configured_model_revision_id,input_event_sequence,source_event_sequence_end,runtime_lock_id,
- opening_input_ids,opening_event_sequence,state,created_at)
-SELECT a.org_id,a.project_id,a.id,sqlc.arg(id),sqlc.arg(turn_id),sqlc.arg(operation),sqlc.arg(attempt),
- sqlc.arg(config_id),sqlc.arg(revision_id),sqlc.arg(watermark),sqlc.narg(source_end),sqlc.arg(runtime_id),
- sqlc.arg(opening_ids)::uuid[],sqlc.arg(opening_sequence),'started',statement_timestamp()
-FROM agents a WHERE a.id=sqlc.arg(agent_id) AND a.project_id=sqlc.arg(project_id)
- AND EXISTS(SELECT 1 FROM agent_runtime_locks r WHERE r.agent_id=a.id AND r.id=sqlc.arg(runtime_id)
- AND r.cancel_requested_at IS NULL AND r.lease_expires_at>statement_timestamp())
-RETURNING context.id, context.org_id, context.project_id, context.agent_id,
-  context.operation_kind, context.attempt_number, context.agent_config_id,
-  context.configured_model_revision_id, context.input_event_sequence,
-  context.source_event_sequence_end,
-  CASE WHEN context.operation_kind = 'compaction' THEN (SELECT count(*) FROM model_call_contexts prior
-   WHERE prior.project_id = context.project_id AND prior.agent_id = context.agent_id
-     AND prior.operation_kind = 'compaction'
-     AND prior.input_event_sequence = context.input_event_sequence
-     AND prior.source_event_sequence_end = context.source_event_sequence_end
-     AND prior.attempt_number < context.attempt_number
-     AND prior.state = 'failed' AND prior.recovery_kind = 'reduce_compaction_source'
-  ) ELSE 0 END::bigint AS source_excerpt_reduction_count,
-  context.runtime_lock_id, context.state, context.recovery_kind,
-  context.api_format, context.api_variant, context.provider_request_id,
-  context.provider_response_id, context.error_kind, context.error_code,
-  context.error_message, context.error_details,
-  coalesce(context.input_fingerprint, '')::text AS input_fingerprint,
-  context.retry_at, context.input_tokens_total, context.uncached_input_tokens,
-  context.cache_read_input_tokens, context.cache_write_input_tokens,
-  context.output_tokens_total, context.reasoning_output_tokens,
-  context.created_at, context.completed_at,
-  coalesce(context.provider_reported_cost_usd::text, '')::text AS provider_reported_cost_usd,
-  context.provider_metadata;
 
 -- name: FinishExecutionAttempt :batchone
 WITH finished AS (

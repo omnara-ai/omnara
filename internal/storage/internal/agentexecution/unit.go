@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -14,6 +15,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/notifications"
 	"github.com/omnara-ai/omnara/internal/storage/internal/lifecyclelock"
 	"github.com/omnara-ai/omnara/internal/storage/internal/resourceguard"
+	"github.com/omnara-ai/omnara/internal/storage/internal/storeutil"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 )
 
@@ -76,15 +78,17 @@ func (u *Unit) Commit(ctx context.Context, operation string) (err error) {
 			u.aborted = true
 		}
 	}()
-	writes := newPipeline(u.DB())
-	if err := u.queuePublication(ctx, writes); err != nil {
+	// The execution head and delivery rows are ordered writes. Validate every
+	// result before checking resource limits or attempting COMMIT.
+	batch := newPipeline(u.DB())
+	if err := u.queueExecution(ctx, batch); err != nil {
 		return err
 	}
-	if err := u.queueWebhooks(ctx, writes); err != nil {
+	if err := u.queueWebhooks(ctx, batch); err != nil {
 		return err
 	}
-	u.queueOtelExports(ctx, writes)
-	if err := writes.send(ctx); err != nil {
+	u.queueOtelExports(ctx, batch)
+	if err := batch.send(ctx); err != nil {
 		return err
 	}
 	if err := resourceguard.CheckCreations(ctx, u.DB(), u.creations); err != nil {
@@ -102,6 +106,31 @@ func (u *Unit) Commit(ctx context.Context, operation string) (err error) {
 		return fmt.Errorf("commit %s: %w", operation, err)
 	}
 	u.closed = true
+	u.notifications.Flush(context.WithoutCancel(ctx), u.cell.publisher)
+	return nil
+}
+
+// CommitWithReceipt resolves a lost acknowledgement using a read-only
+// check of an identity unique to this transaction. Only a positive match
+// permits the same post-commit notifications as an acknowledged commit.
+func (u *Unit) CommitWithReceipt(
+	ctx context.Context, operation string,
+	confirm func(context.Context) (bool, error),
+) error {
+	commitErr := u.Commit(ctx, operation)
+	if !errors.Is(commitErr, storeerr.ErrCommitOutcomeUnknown) {
+		return commitErr
+	}
+	// The driver may have lost COMMIT because its caller was canceled.
+	// The receipt has its own time budget and lock plan. Retry only the read.
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	committed, err := storeutil.RetryTransaction(cleanup, "resolve_execution_commit", func() (bool, error) {
+		return replan(cleanup, confirm)
+	})
+	if err != nil || !committed {
+		return errors.Join(commitErr, err)
+	}
 	u.notifications.Flush(context.WithoutCancel(ctx), u.cell.publisher)
 	return nil
 }

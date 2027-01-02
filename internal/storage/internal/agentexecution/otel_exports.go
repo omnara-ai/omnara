@@ -30,14 +30,13 @@ func (h *Handle) exportReplacedTurn(m *executionMutation) {
 	}
 }
 
-func (u *Unit) queueOtelExports(ctx context.Context, writes *pipeline) {
+func (u *Unit) queueOtelExports(ctx context.Context, batch *pipeline) {
 	if len(u.finishedTurns) == 0 {
 		return
 	}
-	params := make([]executiondb.EnqueueOtelExportDeliveriesParams, 0, len(u.finishedTurns))
+	writes := make([]executiondb.EnqueueOtelExportDeliveriesParams, 0, len(u.finishedTurns))
 	for agentID, turnIDs := range u.finishedTurns {
-		params = append(params, executiondb.EnqueueOtelExportDeliveriesParams{AgentID: agentID, TurnIds: turnIDs})
+		writes = append(writes, executiondb.EnqueueOtelExportDeliveriesParams{AgentID: agentID, TurnIds: turnIDs})
 	}
-	queueExec(writes, executiondb.New().EnqueueOtelExportDeliveries(ctx, writes, params),
-		"enqueue otel export deliveries")
+	queueExec(batch, executiondb.New().EnqueueOtelExportDeliveries(ctx, batch, writes), "enqueue otel export deliveries")
 }

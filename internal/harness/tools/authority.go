@@ -25,7 +25,7 @@ type toolAuthority interface {
 		context.Context, Executor, Turn, uuid.UUID, toolpermission.Request,
 	) (executionstore.AgentInteractionRecord, error)
 	execute(
-		context.Context, Executor, Turn, uuid.UUID, executionstore.ToolCallPlan,
+		context.Context, Executor, executionstore.ExecuteToolCallInput, executionstore.ToolCallPlan,
 	) (executionstore.ExecuteToolCallResult, error)
 	complete(
 		context.Context, Executor, Turn, uuid.UUID, executionstore.ToolResultOutcome, json.RawMessage,
@@ -78,11 +78,9 @@ func (runtimeLockAuthority) openPermission(
 }
 
 func (runtimeLockAuthority) execute(
-	ctx context.Context, e Executor, turn Turn, id uuid.UUID, plan executionstore.ToolCallPlan,
+	ctx context.Context, e Executor, input executionstore.ExecuteToolCallInput, plan executionstore.ToolCallPlan,
 ) (executionstore.ExecuteToolCallResult, error) {
-	return e.Store.Execution().ExecuteToolCall(ctx, executionstore.ExecuteToolCallInput{
-		ProjectID: turn.ProjectID, AgentID: turn.AgentID, ToolCallID: id, RuntimeLockID: turn.RuntimeLockID,
-	}, plan)
+	return e.Store.Execution().ExecuteToolCall(ctx, input, plan)
 }
 
 func (runtimeLockAuthority) complete(
@@ -316,9 +314,9 @@ func (a programClaimAuthority) openPermission(
 }
 
 func (a programClaimAuthority) execute(
-	ctx context.Context, e Executor, _ Turn, id uuid.UUID, plan executionstore.ToolCallPlan,
+	ctx context.Context, e Executor, input executionstore.ExecuteToolCallInput, plan executionstore.ToolCallPlan,
 ) (executionstore.ExecuteToolCallResult, error) {
-	ref, err := a.refFor(id)
+	ref, err := a.refFor(input.ToolCallID)
 	if err != nil {
 		return executionstore.ExecuteToolCallResult{}, err
 	}

@@ -15,145 +15,125 @@ import (
 )
 
 const createExecutionAttempt = `-- name: CreateExecutionAttempt :one
-INSERT INTO model_call_contexts AS context(org_id,project_id,agent_id,id,turn_id,operation_kind,attempt_number,
- agent_config_id,configured_model_revision_id,input_event_sequence,source_event_sequence_end,runtime_lock_id,
- opening_input_ids,opening_event_sequence,state,created_at)
-SELECT a.org_id,a.project_id,a.id,$1,$2,$3,$4,
- $5,$6,$7,$8,$9,
- $10::uuid[],$11,'started',statement_timestamp()
-FROM agents a WHERE a.id=$12 AND a.project_id=$13
- AND EXISTS(SELECT 1 FROM agent_runtime_locks r WHERE r.agent_id=a.id AND r.id=$9
- AND r.cancel_requested_at IS NULL AND r.lease_expires_at>statement_timestamp())
-RETURNING context.id, context.org_id, context.project_id, context.agent_id,
-  context.operation_kind, context.attempt_number, context.agent_config_id,
-  context.configured_model_revision_id, context.input_event_sequence,
-  context.source_event_sequence_end,
-  CASE WHEN context.operation_kind = 'compaction' THEN (SELECT count(*) FROM model_call_contexts prior
-   WHERE prior.project_id = context.project_id AND prior.agent_id = context.agent_id
-     AND prior.operation_kind = 'compaction'
-     AND prior.input_event_sequence = context.input_event_sequence
-     AND prior.source_event_sequence_end = context.source_event_sequence_end
-     AND prior.attempt_number < context.attempt_number
-     AND prior.state = 'failed' AND prior.recovery_kind = 'reduce_compaction_source'
-  ) ELSE 0 END::bigint AS source_excerpt_reduction_count,
-  context.runtime_lock_id, context.state, context.recovery_kind,
-  context.api_format, context.api_variant, context.provider_request_id,
-  context.provider_response_id, context.error_kind, context.error_code,
-  context.error_message, context.error_details,
-  coalesce(context.input_fingerprint, '')::text AS input_fingerprint,
-  context.retry_at, context.input_tokens_total, context.uncached_input_tokens,
-  context.cache_read_input_tokens, context.cache_write_input_tokens,
-  context.output_tokens_total, context.reasoning_output_tokens,
-  context.created_at, context.completed_at,
-  coalesce(context.provider_reported_cost_usd::text, '')::text AS provider_reported_cost_usd,
-  context.provider_metadata
+WITH revision AS MATERIALIZED (
+  SELECT m.current_revision_id,CASE WHEN p.management_kind='cluster' THEN coalesce(w.new_managed_work_allowed,true)
+   ELSE true END::boolean AS allowed,c.org_id,root.agent_profile_id AS root_agent_profile_id,
+   p.base_url,p.api_variant,
+   c.id AS agent_config_id,c.project_id,c.source,c.source_format,c.source_hash,c.created_at AS config_created_at,
+   d.configured_model_id,d.compiled_definition,d.effective_definition_hash,
+   EXISTS(SELECT 1 FROM budgets b WHERE b.org_id=c.org_id AND (
+   (b.project_id IS NULL AND b.agent_profile_id IS NULL AND b.agent_id IS NULL)
+   OR (b.project_id=c.project_id AND b.agent_profile_id IS NULL AND b.agent_id IS NULL)
+   OR (b.project_id=c.project_id AND b.agent_profile_id=root.agent_profile_id AND b.agent_id IS NULL)
+   OR (b.project_id=c.project_id AND b.agent_profile_id IS NULL AND b.agent_id=root.id)))::boolean AS budgeted
+  FROM agent_configs c JOIN agents root ON root.project_id=c.project_id AND root.id=$1
+  JOIN agent_config_definitions d ON d.project_id=c.project_id AND d.id=c.definition_id
+  JOIN configured_models m ON m.org_id=d.org_id AND m.id=d.configured_model_id
+  JOIN model_provider_configs p ON p.org_id=m.org_id AND p.id=m.model_provider_config_id
+  LEFT JOIN org_managed_work_admission w ON w.org_id=c.org_id
+  WHERE c.project_id=$2 AND c.id=$3
+), created AS (
+  INSERT INTO model_call_contexts(org_id,project_id,agent_id,id,turn_id,operation_kind,attempt_number,
+   agent_config_id,configured_model_revision_id,input_event_sequence,source_event_sequence_end,runtime_lock_id,
+   opening_input_ids,opening_event_sequence,state,created_at)
+  SELECT a.org_id,a.project_id,a.id,$4,$5,$6,$7,
+   v.agent_config_id,v.current_revision_id,$8,$9,$10,
+   $11::uuid[],$12,'started',statement_timestamp()
+  FROM revision v JOIN agents a ON a.project_id=v.project_id
+  WHERE a.id=$13
+   AND EXISTS(SELECT 1 FROM agent_runtime_locks r WHERE r.agent_id=a.id AND r.id=$10
+   AND r.cancel_requested_at IS NULL AND r.lease_expires_at>statement_timestamp())
+  RETURNING created_at
+)
+SELECT v.current_revision_id,v.allowed,v.org_id,v.root_agent_profile_id,
+ r.provider_model_slug,r.pricing,v.base_url,v.api_variant,
+ v.agent_config_id,v.project_id,v.source,v.source_format,v.source_hash,v.config_created_at,
+ v.configured_model_id,v.compiled_definition,v.effective_definition_hash,v.budgeted,
+ created.created_at AS attempt_created_at
+FROM revision v
+JOIN configured_model_revisions r ON r.org_id=v.org_id AND r.id=v.current_revision_id
+LEFT JOIN created ON true
 `
 
 type CreateExecutionAttemptParams struct {
+	RootAgentID     uuid.UUID
+	ProjectID       uuid.UUID
+	ConfigID        uuid.UUID
 	ID              uuid.UUID
 	TurnID          uuid.UUID
 	Operation       string
 	Attempt         int32
-	ConfigID        uuid.UUID
-	RevisionID      uuid.UUID
 	Watermark       int64
 	SourceEnd       *int64
 	RuntimeID       uuid.UUID
 	OpeningIds      []uuid.UUID
 	OpeningSequence int64
 	AgentID         uuid.UUID
-	ProjectID       uuid.UUID
 }
 
 type CreateExecutionAttemptRow struct {
-	ID                          uuid.UUID
-	OrgID                       uuid.UUID
-	ProjectID                   uuid.UUID
-	AgentID                     uuid.UUID
-	OperationKind               string
-	AttemptNumber               int32
-	AgentConfigID               uuid.UUID
-	ConfiguredModelRevisionID   uuid.UUID
-	InputEventSequence          int64
-	SourceEventSequenceEnd      *int64
-	SourceExcerptReductionCount int64
-	RuntimeLockID               uuid.UUID
-	State                       string
-	RecoveryKind                *string
-	ApiFormat                   string
-	ApiVariant                  string
-	ProviderRequestID           string
-	ProviderResponseID          string
-	ErrorKind                   string
-	ErrorCode                   string
-	ErrorMessage                string
-	ErrorDetails                json.RawMessage
-	InputFingerprint            string
-	RetryAt                     *time.Time
-	InputTokensTotal            *int32
-	UncachedInputTokens         *int32
-	CacheReadInputTokens        *int32
-	CacheWriteInputTokens       *int32
-	OutputTokensTotal           *int32
-	ReasoningOutputTokens       *int32
-	CreatedAt                   time.Time
-	CompletedAt                 *time.Time
-	ProviderReportedCostUsd     string
-	ProviderMetadata            json.RawMessage
+	CurrentRevisionID       uuid.UUID
+	Allowed                 bool
+	OrgID                   uuid.UUID
+	RootAgentProfileID      *uuid.UUID
+	ProviderModelSlug       string
+	Pricing                 *modelprice.Pricing
+	BaseUrl                 string
+	ApiVariant              string
+	AgentConfigID           uuid.UUID
+	ProjectID               uuid.UUID
+	Source                  *string
+	SourceFormat            *string
+	SourceHash              *string
+	ConfigCreatedAt         time.Time
+	ConfiguredModelID       uuid.UUID
+	CompiledDefinition      json.RawMessage
+	EffectiveDefinitionHash string
+	Budgeted                bool
+	AttemptCreatedAt        *time.Time
 }
 
+// @sqlc-vet-disable configured-models-deleted-at
+// @sqlc-vet-disable model-provider-configs-deleted-at
+// Pin the revision returned to the worker in the same statement that starts
+// the attempt. A missing revision and an expired lease remain distinct.
 func (q *Queries) CreateExecutionAttempt(ctx context.Context, db DBTX, arg CreateExecutionAttemptParams) (CreateExecutionAttemptRow, error) {
 	row := db.QueryRow(ctx, createExecutionAttempt,
+		arg.RootAgentID,
+		arg.ProjectID,
+		arg.ConfigID,
 		arg.ID,
 		arg.TurnID,
 		arg.Operation,
 		arg.Attempt,
-		arg.ConfigID,
-		arg.RevisionID,
 		arg.Watermark,
 		arg.SourceEnd,
 		arg.RuntimeID,
 		arg.OpeningIds,
 		arg.OpeningSequence,
 		arg.AgentID,
-		arg.ProjectID,
 	)
 	var i CreateExecutionAttemptRow
 	err := row.Scan(
-		&i.ID,
+		&i.CurrentRevisionID,
+		&i.Allowed,
 		&i.OrgID,
-		&i.ProjectID,
-		&i.AgentID,
-		&i.OperationKind,
-		&i.AttemptNumber,
-		&i.AgentConfigID,
-		&i.ConfiguredModelRevisionID,
-		&i.InputEventSequence,
-		&i.SourceEventSequenceEnd,
-		&i.SourceExcerptReductionCount,
-		&i.RuntimeLockID,
-		&i.State,
-		&i.RecoveryKind,
-		&i.ApiFormat,
+		&i.RootAgentProfileID,
+		&i.ProviderModelSlug,
+		&i.Pricing,
+		&i.BaseUrl,
 		&i.ApiVariant,
-		&i.ProviderRequestID,
-		&i.ProviderResponseID,
-		&i.ErrorKind,
-		&i.ErrorCode,
-		&i.ErrorMessage,
-		&i.ErrorDetails,
-		&i.InputFingerprint,
-		&i.RetryAt,
-		&i.InputTokensTotal,
-		&i.UncachedInputTokens,
-		&i.CacheReadInputTokens,
-		&i.CacheWriteInputTokens,
-		&i.OutputTokensTotal,
-		&i.ReasoningOutputTokens,
-		&i.CreatedAt,
-		&i.CompletedAt,
-		&i.ProviderReportedCostUsd,
-		&i.ProviderMetadata,
+		&i.AgentConfigID,
+		&i.ProjectID,
+		&i.Source,
+		&i.SourceFormat,
+		&i.SourceHash,
+		&i.ConfigCreatedAt,
+		&i.ConfiguredModelID,
+		&i.CompiledDefinition,
+		&i.EffectiveDefinitionHash,
+		&i.Budgeted,
+		&i.AttemptCreatedAt,
 	)
 	return i, err
 }
@@ -216,119 +196,6 @@ func (q *Queries) ExecutionCompactionBoundary(ctx context.Context, db DBTX, arg 
 	var summarized_through int64
 	err := row.Scan(&summarized_through)
 	return summarized_through, err
-}
-
-const executionModelRevision = `-- name: ExecutionModelRevision :one
-SELECT m.current_revision_id,CASE WHEN p.management_kind='cluster' THEN coalesce(w.new_managed_work_allowed,true)
- ELSE true END::boolean AS allowed,c.org_id,root.agent_profile_id AS root_agent_profile_id,
- c.id AS config_id,c.project_id,d.configured_model_id,c.source,c.source_format,c.source_hash,
- d.compiled_definition,d.effective_definition_hash,c.created_at AS config_created_at,
- r.provider_model_slug,r.pricing,p.base_url,p.api_variant,
- EXISTS(SELECT 1 FROM budgets b WHERE b.org_id=c.org_id AND (
- (b.project_id IS NULL AND b.agent_profile_id IS NULL AND b.agent_id IS NULL)
- OR (b.project_id=c.project_id AND b.agent_profile_id IS NULL AND b.agent_id IS NULL)
- OR (b.project_id=c.project_id AND b.agent_profile_id=root.agent_profile_id AND b.agent_id IS NULL)
- OR (b.project_id=c.project_id AND b.agent_profile_id IS NULL AND b.agent_id=root.id)))::boolean AS budgeted
-FROM agent_configs c JOIN agents root ON root.project_id=c.project_id AND root.id=$1
-JOIN agent_config_definitions d ON d.project_id=c.project_id AND d.id=c.definition_id
-JOIN configured_models m ON m.org_id=d.org_id AND m.id=d.configured_model_id
-JOIN configured_model_revisions r ON r.org_id=m.org_id AND r.id=m.current_revision_id
-JOIN model_provider_configs p ON p.org_id=m.org_id AND p.id=m.model_provider_config_id
-LEFT JOIN org_managed_work_admission w ON w.org_id=c.org_id
-WHERE c.project_id=$2 AND c.id=$3
-`
-
-type ExecutionModelRevisionParams struct {
-	RootAgentID uuid.UUID
-	ProjectID   uuid.UUID
-	ConfigID    uuid.UUID
-}
-
-type ExecutionModelRevisionRow struct {
-	CurrentRevisionID       uuid.UUID
-	Allowed                 bool
-	OrgID                   uuid.UUID
-	RootAgentProfileID      *uuid.UUID
-	ConfigID                uuid.UUID
-	ProjectID               uuid.UUID
-	ConfiguredModelID       uuid.UUID
-	Source                  *string
-	SourceFormat            *string
-	SourceHash              *string
-	CompiledDefinition      json.RawMessage
-	EffectiveDefinitionHash string
-	ConfigCreatedAt         time.Time
-	ProviderModelSlug       string
-	Pricing                 *modelprice.Pricing
-	BaseUrl                 string
-	ApiVariant              string
-	Budgeted                bool
-}
-
-// @sqlc-vet-disable configured-models-deleted-at
-// @sqlc-vet-disable model-provider-configs-deleted-at
-func (q *Queries) ExecutionModelRevision(ctx context.Context, db DBTX, arg ExecutionModelRevisionParams) (ExecutionModelRevisionRow, error) {
-	row := db.QueryRow(ctx, executionModelRevision, arg.RootAgentID, arg.ProjectID, arg.ConfigID)
-	var i ExecutionModelRevisionRow
-	err := row.Scan(
-		&i.CurrentRevisionID,
-		&i.Allowed,
-		&i.OrgID,
-		&i.RootAgentProfileID,
-		&i.ConfigID,
-		&i.ProjectID,
-		&i.ConfiguredModelID,
-		&i.Source,
-		&i.SourceFormat,
-		&i.SourceHash,
-		&i.CompiledDefinition,
-		&i.EffectiveDefinitionHash,
-		&i.ConfigCreatedAt,
-		&i.ProviderModelSlug,
-		&i.Pricing,
-		&i.BaseUrl,
-		&i.ApiVariant,
-		&i.Budgeted,
-	)
-	return i, err
-}
-
-const executionPreparationBoundary = `-- name: ExecutionPreparationBoundary :one
-SELECT a.current_config_id,(a.next_event_sequence-1)::bigint AS watermark,statement_timestamp()::timestamptz AS database_now,
- -- Each context read requires its own event. Probe the partial indexes independently in the watermark snapshot.
- (NOT EXISTS(SELECT 1 FROM agent_events e WHERE e.agent_id=a.id AND e.context_checkpoint_id IS NOT NULL))::boolean
- AS no_checkpoints,
- (NOT EXISTS(SELECT 1 FROM agent_events e WHERE e.agent_id=a.id AND e.tool_call_result_id IS NOT NULL))::boolean
- AS no_tool_results,
- EXISTS(SELECT 1 FROM model_call_contexts c WHERE c.agent_id=a.id AND c.state='started') AS started
-FROM agents a WHERE a.id=$1 AND a.state='active'
-`
-
-type ExecutionPreparationBoundaryParams struct {
-	AgentID uuid.UUID
-}
-
-type ExecutionPreparationBoundaryRow struct {
-	CurrentConfigID uuid.UUID
-	Watermark       int64
-	DatabaseNow     time.Time
-	NoCheckpoints   bool
-	NoToolResults   bool
-	Started         bool
-}
-
-func (q *Queries) ExecutionPreparationBoundary(ctx context.Context, db DBTX, arg ExecutionPreparationBoundaryParams) (ExecutionPreparationBoundaryRow, error) {
-	row := db.QueryRow(ctx, executionPreparationBoundary, arg.AgentID)
-	var i ExecutionPreparationBoundaryRow
-	err := row.Scan(
-		&i.CurrentConfigID,
-		&i.Watermark,
-		&i.DatabaseNow,
-		&i.NoCheckpoints,
-		&i.NoToolResults,
-		&i.Started,
-	)
-	return i, err
 }
 
 const fenceExecutionRuntime = `-- name: FenceExecutionRuntime :one
@@ -404,18 +271,32 @@ SELECT c.id,c.agent_id,c.turn_id,c.operation_kind,c.attempt_number,c.input_event
  c.cache_read_input_tokens,c.cache_write_input_tokens,c.output_tokens_total,c.reasoning_output_tokens,
  coalesce(c.provider_reported_cost_usd::text,'')::text AS provider_reported_cost_usd,c.provider_metadata,
  r.provider_model_slug,r.pricing,coalesce(c.input_fingerprint,'')::text AS input_fingerprint,
- (SELECT count(*) FROM model_call_contexts prior WHERE prior.agent_id=c.agent_id
+ (SELECT count(*) FROM model_call_contexts prior WHERE prior.project_id=c.project_id AND prior.agent_id=c.agent_id
  AND prior.operation_kind='compaction' AND prior.input_event_sequence=c.input_event_sequence
  AND prior.source_event_sequence_end=c.source_event_sequence_end AND prior.attempt_number<c.attempt_number
  AND prior.state='failed' AND prior.recovery_kind='reduce_compaction_source')::bigint AS source_excerpt_reduction_count,
- c.created_at
+ c.created_at,
+ -- Only a caller that already holds the runtime row can use this fence.
+ -- Read well after lock acquisition so time spent waiting counts against the lease.
+ CASE WHEN $1::uuid IS NOT NULL THEN EXISTS (
+    SELECT 1 FROM agent_runtime_locks r JOIN agents a ON a.id=r.agent_id
+    WHERE a.project_id=$1 AND a.id=c.agent_id AND a.state='active'
+      AND r.id=c.runtime_lock_id AND r.cancel_requested_at IS NULL AND r.lease_expires_at>statement_timestamp()
+ ) ELSE false END::boolean AS runtime_active,
+ -- A queued input can be masked by the previous tool continuation until
+ -- the current attempt succeeds. Probe under the same agent lock as the fence.
+ CASE WHEN $2::boolean THEN EXISTS (
+    SELECT 1 FROM agent_inputs i WHERE i.agent_id=c.agent_id AND i.state='received' AND i.input_kind='content'
+ ) ELSE false END::boolean AS inputs_waiting
 FROM model_call_contexts c JOIN configured_model_revisions r ON r.org_id=c.org_id AND r.id=c.configured_model_revision_id
-WHERE c.agent_id=$1 AND c.id=$2
+WHERE c.agent_id=$3 AND c.id=$4
 `
 
 type ReadExecutionAttemptParams struct {
-	AgentID uuid.UUID
-	ID      uuid.UUID
+	FenceProjectID *uuid.UUID
+	CheckInputs    bool
+	AgentID        uuid.UUID
+	ID             uuid.UUID
 }
 
 type ReadExecutionAttemptRow struct {
@@ -455,10 +336,17 @@ type ReadExecutionAttemptRow struct {
 	InputFingerprint            string
 	SourceExcerptReductionCount int64
 	CreatedAt                   time.Time
+	RuntimeActive               bool
+	InputsWaiting               bool
 }
 
 func (q *Queries) ReadExecutionAttempt(ctx context.Context, db DBTX, arg ReadExecutionAttemptParams) (ReadExecutionAttemptRow, error) {
-	row := db.QueryRow(ctx, readExecutionAttempt, arg.AgentID, arg.ID)
+	row := db.QueryRow(ctx, readExecutionAttempt,
+		arg.FenceProjectID,
+		arg.CheckInputs,
+		arg.AgentID,
+		arg.ID,
+	)
 	var i ReadExecutionAttemptRow
 	err := row.Scan(
 		&i.ID,
@@ -497,6 +385,8 @@ func (q *Queries) ReadExecutionAttempt(ctx context.Context, db DBTX, arg ReadExe
 		&i.InputFingerprint,
 		&i.SourceExcerptReductionCount,
 		&i.CreatedAt,
+		&i.RuntimeActive,
+		&i.InputsWaiting,
 	)
 	return i, err
 }

@@ -101,7 +101,7 @@ func CreateScheduledMessageForToolCall(
 	input CreateScheduledMessageInput,
 	completion ToolCallCompletionBuilder[ScheduledMessage],
 ) ToolCallCommand {
-	return toolCallCommandFunc(func(ctx context.Context, tx *toolCallTransaction) (any, error) {
+	return replayableToolCommand(replayAsyncTool, func(ctx context.Context, tx *toolCallTransaction) (any, error) {
 		if completion == nil {
 			return nil, errors.New("scheduled message completion builder is required")
 		}
@@ -124,7 +124,8 @@ func CreateScheduledMessageForToolCall(
 }
 
 func CancelScheduledMessageForToolCall(inputID uuid.UUID, completion ToolCallCompletionInput) ToolCallCommand {
-	return toolCallCommandFunc(func(ctx context.Context, tx *toolCallTransaction) (any, error) {
+	replay := replayCompletion(completion)
+	return replayableToolCommand(replay, func(ctx context.Context, tx *toolCallTransaction) (any, error) {
 		if err := tx.lockForMutation(ctx); err != nil {
 			return nil, err
 		}
@@ -307,7 +308,7 @@ func CreateAgentScheduleForToolCall(
 	input CreateAgentScheduleInput,
 	completion ToolCallCompletionBuilder[AgentSchedule],
 ) ToolCallCommand {
-	return toolCallCommandFunc(func(ctx context.Context, tx *toolCallTransaction) (any, error) {
+	return replayableToolCommand(replayAsyncTool, func(ctx context.Context, tx *toolCallTransaction) (any, error) {
 		if completion == nil {
 			return nil, errors.New("agent schedule completion builder is required")
 		}
@@ -372,7 +373,7 @@ func (t *toolCallTransaction) createAgentSchedule(
 }
 
 func DeleteAgentScheduleForToolCall(triggerID uuid.UUID, completion ToolCallCompletionInput) ToolCallCommand {
-	return toolCallCommandFunc(func(ctx context.Context, tx *toolCallTransaction) (any, error) {
+	return replayableToolCommand(replayAsyncTool, func(ctx context.Context, tx *toolCallTransaction) (any, error) {
 		if err := tx.lockForMutation(ctx); err != nil {
 			return nil, err
 		}

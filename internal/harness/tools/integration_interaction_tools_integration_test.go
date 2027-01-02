@@ -312,9 +312,19 @@ func TestInteractionToolAlwaysAskUsesOriginalAuthorizationInput(t *testing.T) {
 	implementation, found, err := toolImplementationFor(toolcatalog.ToolTypeBuiltIn, call.Name)
 	require.NoError(t, err)
 	require.True(t, found)
-	_, err = (Executor{Store: f.Store}).dispatchToolHandler(ctx, turn, changed, f.toolCallID(t, ctx, call.ID),
-		implementation.handler)
-	require.ErrorIs(t, err, ErrToolAuthorizationInvalidated, "approval authorizes the exact requested selection")
+	_, err = (Executor{Store: f.Store}).dispatchToolHandler(
+		ctx,
+		turn,
+		changed,
+		executionstore.ToolCallRecord{ID: f.toolCallID(t, ctx, call.ID)},
+		implementation.handler,
+	)
+	require.ErrorIs(
+		t,
+		err,
+		ErrToolAuthorizationInvalidated,
+		"approval authorizes the exact requested selection",
+	)
 	dispatchInteractionHandler(t, ctx, f, turn, call)
 	require.Equal(t, map[string]any{"handler": "chat", "args": map[string]any{}},
 		interactionToolResult(t, ctx, f, call)["selection"])

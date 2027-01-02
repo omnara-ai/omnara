@@ -12,6 +12,45 @@ import (
 	"github.com/google/uuid"
 )
 
+const insertExecutionContent = `-- name: InsertExecutionContent :execrows
+WITH payload AS MATERIALIZED (
+ SELECT agent_payload_created_at($7,$1,$2,
+ coalesce($3::uuid,$4::uuid,$5::uuid),false) AS created_at
+)
+INSERT INTO content_blocks(agent_id,owner_kind,owner_agent_input_id,owner_model_output_id,owner_tool_call_result_id,
+ ordinal,block_kind,text_content,structured_data,artifact_id,tool_call_id,exclude_from_model_context,metadata,created_at)
+SELECT $1,$2,$3,$4,$5,
+ p.ordinal,p.kind,p.text,p.data::jsonb,p.artifact_id,p.tool_id,p.exclude,p.metadata,payload.created_at
+FROM payload CROSS JOIN jsonb_to_recordset($6::jsonb) AS p(ordinal integer,kind text,text text,data text,
+ artifact_id uuid,tool_id uuid,exclude boolean,metadata jsonb)
+`
+
+type InsertExecutionContentParams struct {
+	AgentID   uuid.UUID
+	OwnerKind string
+	InputID   *uuid.UUID
+	OutputID  *uuid.UUID
+	ResultID  *uuid.UUID
+	Parts     json.RawMessage
+	ProjectID uuid.UUID
+}
+
+func (q *Queries) InsertExecutionContent(ctx context.Context, db DBTX, arg InsertExecutionContentParams) (int64, error) {
+	result, err := db.Exec(ctx, insertExecutionContent,
+		arg.AgentID,
+		arg.OwnerKind,
+		arg.InputID,
+		arg.OutputID,
+		arg.ResultID,
+		arg.Parts,
+		arg.ProjectID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const readExecutionContent = `-- name: ReadExecutionContent :many
 SELECT ordinal,block_kind,text_content,structured_data,artifact_id,tool_call_id,exclude_from_model_context,metadata
 FROM content_blocks WHERE agent_id=$1 AND

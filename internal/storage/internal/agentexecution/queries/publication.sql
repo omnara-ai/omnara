@@ -52,17 +52,20 @@ WITH deliveries AS MATERIALIZED (
            (item->>'event_sequence')::bigint AS event_sequence, (item->>'tool_call_id')::uuid AS tool_call_id,
            item->>'tool_state' AS tool_state, item->'interaction_update' AS interaction_update
     FROM jsonb_array_elements(sqlc.arg(deliveries)::jsonb) WITH ORDINALITY AS delivery(item, position)
+), recipients AS MATERIALIZED (
+    -- A commit may publish several event types for one agent. Fetch its
+    -- routing information once and keep the project lookup agent-scoped.
+    SELECT agent.id, agent.org_id, agent.project_id, agent.agent_profile_id
+    FROM (SELECT DISTINCT agent_id FROM deliveries) recipient
+    CROSS JOIN LATERAL (
+        SELECT a.id, a.org_id, a.project_id, a.agent_profile_id
+        FROM agents a WHERE a.id = recipient.agent_id
+        LIMIT 1
+    ) agent
 ), matched AS MATERIALIZED (
     SELECT agent.id AS agent_id, webhook.id, webhook.org_id, d.event_type
     FROM (SELECT DISTINCT agent_id, event_type FROM deliveries) d
-    -- Look up each incoming agent, then match once per agent and type. A plain
-    -- join can otherwise scan every agent or expand unrelated projects.
-    CROSS JOIN LATERAL (
-        SELECT a.id, a.org_id, a.project_id, a.agent_profile_id
-        FROM agents a
-        WHERE a.id = d.agent_id
-        LIMIT 1
-    ) agent
+    JOIN recipients agent ON agent.id = d.agent_id
     CROSS JOIN LATERAL (
         SELECT DISTINCT ON (w.url, w.signing_secret_id) w.id, w.org_id, w.project_id
         FROM event_webhooks w
@@ -92,20 +95,23 @@ WITH deliveries AS MATERIALIZED (
 SELECT count(*) FROM inserted;
 
 -- name: EnqueueOtelExportDeliveries :batchexec
--- Queues turns the execution commands have finished. Each turn finishes once,
--- so exporter matching and sampling are decided here once per turn.
-INSERT INTO otel_export_deliveries (org_id, exporter_id, agent_id, turn_id)
-SELECT exporter.org_id, exporter.id, turn.agent_id, turn.id
-FROM agent_turns turn
-JOIN agents agent ON agent.id = turn.agent_id
-JOIN projects project ON project.id = agent.project_id
-JOIN orgs org ON org.id = project.org_id
-JOIN otel_exporters exporter ON exporter.org_id = agent.org_id
+-- The unit already owns the finished turn IDs. Resolve eligible destinations
+-- once per agent. The delivery FK enforces (agent_id, turn_id) on insertion.
+WITH destinations AS MATERIALIZED (
+  SELECT exporter.org_id, exporter.id, agent.id AS agent_id, exporter.sample_percent
+  FROM agents agent
+  JOIN otel_exporters exporter ON exporter.org_id = agent.org_id
     AND exporter.project_id = agent.project_id
-WHERE turn.agent_id = sqlc.arg(agent_id)
-  AND turn.id = ANY(sqlc.arg(turn_ids)::uuid[])
-  AND exporter.deleted_at IS NULL
-  AND project.deleted_at IS NULL
-  AND org.deleted_at IS NULL
-  AND otel_trace_sampled(turn.id, exporter.sample_percent)
+  JOIN projects project ON project.id = exporter.project_id
+  JOIN orgs org ON org.id = exporter.org_id
+  WHERE agent.id = sqlc.arg(agent_id)
+    AND exporter.deleted_at IS NULL
+    AND project.deleted_at IS NULL
+    AND org.deleted_at IS NULL
+)
+INSERT INTO otel_export_deliveries (org_id, exporter_id, agent_id, turn_id)
+SELECT d.org_id, d.id, d.agent_id, turn.id
+FROM destinations d
+CROSS JOIN unnest(sqlc.arg(turn_ids)::uuid[]) AS turn(id)
+WHERE otel_trace_sampled(turn.id, d.sample_percent)
 ON CONFLICT (exporter_id, turn_id) DO NOTHING;

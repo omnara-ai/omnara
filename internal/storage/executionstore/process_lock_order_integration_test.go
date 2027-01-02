@@ -21,6 +21,7 @@ func TestStartProcessLocksMachineBeforeAgent(t *testing.T) {
 	fixture := newProcessDaemonFixture(t, ctx, "start_process_lock_order")
 	toolCallID := createToolCallForProcessTest(t, ctx, fixture, "start_process_lock_order", "run_command")
 	transaction := executionstore.ExecuteToolCallInput{
+		RootAgentID:   fixture.AgentID,
 		ProjectID:     testProjectID,
 		AgentID:       fixture.AgentID,
 		ToolCallID:    toolCallID,
@@ -61,6 +62,7 @@ func TestCreateProcessActionLocksMachineBeforeAgent(t *testing.T) {
 	process := fixture.mustStartShellProcess(t, ctx, processToolCallID, "cat")
 	fixture.mustAcceptProcess(t, ctx, process.ID)
 	transaction := executionstore.ExecuteToolCallInput{
+		RootAgentID:   fixture.AgentID,
 		ProjectID:     testProjectID,
 		AgentID:       fixture.AgentID,
 		ToolCallID:    actionToolCallID,

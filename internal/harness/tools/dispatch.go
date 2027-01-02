@@ -25,9 +25,10 @@ func (e Executor) dispatchToolHandler(
 	ctx context.Context,
 	turn Turn,
 	call model.ToolCall,
-	toolCallID uuid.UUID,
+	proposal executionstore.ToolCallRecord,
 	handler toolHandler,
 ) (toolDispatchResult, error) {
+	toolCallID := proposal.ID
 	if handler.Transactional == nil && handler.Async == nil {
 		return nil, errors.New(
 			"tool handler requires a transactional or async phase",
@@ -50,8 +51,17 @@ func (e Executor) dispatchToolHandler(
 	execution, err := turn.toolAuthority().execute(
 		ctx,
 		e,
-		turn,
-		toolCallID,
+		executionstore.ExecuteToolCallInput{
+			Completion:        turn.Completion,
+			ResolveRecorded:   true,
+			ObservedState:     proposal.State,
+			RequireCompletion: handler.completion != completionUnspecified,
+			Authorize:         turn.AuthorizeOnDispatch, BatchOutputID: turn.BatchOutputID, RootAgentID: turn.RootAgentID,
+			ProjectID:     turn.ProjectID,
+			AgentID:       turn.AgentID,
+			ToolCallID:    toolCallID,
+			RuntimeLockID: turn.RuntimeLockID,
+		},
 		func(reader *executionstore.ToolCallReader) (executionstore.ToolCallCommand, error) {
 			phaseResult = nil
 			if handler.Transactional != nil {
@@ -143,6 +153,11 @@ func (e Executor) dispatchToolHandler(
 			}
 		}
 		return nil, err
+	}
+	finished := execution.StepDisposition == executionstore.StepFinished ||
+		execution.StepDisposition == executionstore.StepTransferred
+	if finished && turn.StepDisposition != nil {
+		*turn.StepDisposition = execution.StepDisposition
 	}
 	pipeline := toolPhasePipeline{
 		executor:   e,
@@ -312,10 +327,7 @@ func (e Executor) persistAsyncToolFailure(
 	call asyncToolContext,
 	cause error,
 ) error {
-	completionCtx, cancelCompletion := context.WithTimeout(
-		context.WithoutCancel(ctx),
-		asyncToolCompletionTimeout,
-	)
+	completionCtx, cancelCompletion := context.WithTimeout(context.WithoutCancel(ctx), asyncToolCompletionTimeout)
 	defer cancelCompletion()
 	return e.completeAsyncToolFailure(
 		completionCtx,
@@ -330,10 +342,7 @@ func (e Executor) requeueAsyncTool(
 	ctx context.Context,
 	call asyncToolContext,
 ) error {
-	completionCtx, cancelCompletion := context.WithTimeout(
-		context.WithoutCancel(ctx),
-		asyncToolCompletionTimeout,
-	)
+	completionCtx, cancelCompletion := context.WithTimeout(context.WithoutCancel(ctx), asyncToolCompletionTimeout)
 	defer cancelCompletion()
 	return retryAsyncToolPersistence(completionCtx, func(ctx context.Context) error {
 		return call.Turn.toolAuthority().requeue(ctx, e, call.Turn, call.ToolCallID)
@@ -415,10 +424,7 @@ func (e Executor) startAsyncTool(
 					"error",
 					cause,
 				)
-				completionCtx, cancelCompletion := context.WithTimeout(
-					context.WithoutCancel(ctx),
-					asyncToolCompletionTimeout,
-				)
+				completionCtx, cancelCompletion := context.WithTimeout(context.WithoutCancel(ctx), asyncToolCompletionTimeout)
 				defer cancelCompletion()
 				completionErr = e.completeAsyncToolFailure(
 					completionCtx,
@@ -451,10 +457,7 @@ func (e Executor) executeAsyncTool(
 	if runErr != nil {
 		return e.persistAsyncToolFailure(ctx, call, runErr)
 	}
-	completionCtx, cancelCompletion := context.WithTimeout(
-		context.WithoutCancel(ctx),
-		asyncToolCompletionTimeout,
-	)
+	completionCtx, cancelCompletion := context.WithTimeout(context.WithoutCancel(ctx), asyncToolCompletionTimeout)
 	defer cancelCompletion()
 	switch result := result.(type) {
 	case completeAsync:
@@ -512,6 +515,7 @@ func (e Executor) executeAsyncTool(
 }
 
 type toolHandler struct {
+	completion    toolCompletionCapability
 	Transactional transactionalToolHandler
 	Async         asyncToolHandler
 	Background    backgroundToolHandler

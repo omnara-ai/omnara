@@ -113,8 +113,10 @@ func TestExecutionToolCustody(t *testing.T) {
 			require.NoError(t, u.Rollback(t.Context()))
 			u, h = f.handle(t, a)
 			ref.RuntimeLockID = uuid.New()
-			_, err = complete()
-			require.ErrorIs(t, err, storeerr.ErrRuntimeLockInactive)
+			replay, err = complete()
+			require.NoError(t, err)
+			require.False(t, replay.Changed)
+			require.Equal(t, result.ResultID, replay.ResultID)
 			require.NoError(t, u.Rollback(t.Context()))
 		})
 	}

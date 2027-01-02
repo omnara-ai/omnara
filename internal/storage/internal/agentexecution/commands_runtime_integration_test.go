@@ -22,12 +22,12 @@ func TestExecutionClaimRenewAcceptRelease(t *testing.T) {
 	require.NoError(t, err)
 	u, h := f.handle(t, a)
 	receiveCommand(t, h, "queued", "claim")
-	claimed, err := h.Claim(t.Context(), uuid.New(), 90*time.Second)
+	claimed, err := h.Claim(t.Context(), agentexecution.ClaimInput{WorkerID: uuid.New(), LeaseDuration: 90 * time.Second})
 	require.NoError(t, err)
 	require.NotEqual(t, uuid.Nil, claimed.Runtime.ID)
 	require.NoError(t, u.Commit(t.Context(), "before rejected command"))
 	u, h = f.handle(t, a)
-	_, err = h.Claim(t.Context(), uuid.New(), 90*time.Second)
+	_, err = h.Claim(t.Context(), agentexecution.ClaimInput{WorkerID: uuid.New(), LeaseDuration: 90 * time.Second})
 	require.ErrorIs(t, err, storeerr.ErrAgentNotAdvanceable)
 	require.NoError(t, u.Rollback(t.Context()))
 	u, h = f.handle(t, a)
@@ -62,9 +62,9 @@ func TestExecutionClaimRenewAcceptRelease(t *testing.T) {
 	require.NoError(t, err)
 	h, err = u.Agent(route)
 	require.NoError(t, err)
-	_, err = h.Claim(t.Context(), uuid.New(), 90*time.Second)
+	_, err = h.Claim(t.Context(), agentexecution.ClaimInput{WorkerID: uuid.New(), LeaseDuration: 90 * time.Second})
 	require.NoError(t, err)
-	_, err = h.Claim(t.Context(), uuid.New(), 90*time.Second)
+	_, err = h.Claim(t.Context(), agentexecution.ClaimInput{WorkerID: uuid.New(), LeaseDuration: 90 * time.Second})
 	require.ErrorIs(t, err, storeerr.ErrAgentNotAdvanceable)
 	require.NoError(t, u.Rollback(t.Context()))
 }
@@ -133,7 +133,7 @@ func TestExecutionClaimInvalidLease(t *testing.T) {
 			t.Parallel()
 			f, a, _ := commandFixture(t)
 			_, h := f.handle(t, a)
-			_, err := h.Claim(t.Context(), uuid.New(), duration)
+			_, err := h.Claim(t.Context(), agentexecution.ClaimInput{WorkerID: uuid.New(), LeaseDuration: duration})
 			require.ErrorContains(t, err, "runtime lease duration must be between 15s and 30m0s")
 		})
 	}
@@ -194,4 +194,26 @@ SELECT recovery_kind,extract(epoch FROM (retry_at-completed_at))*1000000
 	snapshot := assertCommandState(t, unit, handle)
 	require.Equal(t, agentexecution.OriginRetry, snapshot.Selection.Model.Origin)
 	require.NoError(t, unit.Commit(t.Context(), "recover second transient failure"))
+}
+
+func TestAcceptOutputChecksLockedRuntimeBeforeWriting(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f, agent, lease := commandFixture(t)
+	u, h := f.handle(t, agent)
+	receiveCommand(t, h, "queued", "input")
+	_, err := h.AdmitInputs(ctx)
+	require.NoError(t, err)
+	prepared := prepareCommand(t, h, lease)
+	// The row is still locked by this unit, but the lease is no longer valid.
+	tag, err := u.DB().Exec(ctx,
+		`UPDATE agent_runtime_locks SET cancel_requested_at=statement_timestamp() WHERE id=$1`, lease)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, tag.RowsAffected())
+	// Even an invalid response must report loss of authority first.
+	_, err = h.AcceptOutput(ctx, agentexecution.AcceptOutputInput{
+		RuntimeLockID: lease, ContextID: prepared.Context.ID,
+	})
+	require.ErrorIs(t, err, storeerr.ErrRuntimeLockInactive)
+	require.ErrorIs(t, u.Commit(ctx, "late output"), agentexecution.ErrUnitAborted)
 }

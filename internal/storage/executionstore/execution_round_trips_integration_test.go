@@ -141,7 +141,8 @@ func TestClaimNextAgentWorkRoundTrips(t *testing.T) {
 		require.Len(t, work.Model.AdmittedInputTurn.Inputs, 1)
 		t.Logf("queued input claim after unanswered turn: locked statements=%d round trips=%d",
 			cost.lockedStatements, cost.lockedRoundTrips)
-		require.Equal(t, 11, cost.lockedStatements)
+		require.NotNil(t, work.Model.Prepared)
+		require.Equal(t, 12, cost.lockedStatements)
 		require.Equal(t, 6, cost.lockedRoundTrips)
 
 		answerTurnForTest(t, ctx, f, work)
@@ -152,7 +153,8 @@ func TestClaimNextAgentWorkRoundTrips(t *testing.T) {
 		require.Equal(t, []uuid.UUID{work.Model.AdmittedInputTurn.Inputs[0].ID}, work.Model.InputIDs)
 		t.Logf("queued input claim after answered turn: locked statements=%d round trips=%d",
 			cost.lockedStatements, cost.lockedRoundTrips)
-		require.Equal(t, 12, cost.lockedStatements)
+		require.NotNil(t, work.Model.Prepared)
+		require.Equal(t, 13, cost.lockedStatements)
 		require.Equal(t, 6, cost.lockedRoundTrips)
 		require.Zero(t, cost.afterStatements)
 
@@ -198,8 +200,8 @@ FROM agent_turns WHERE agent_id=$1 AND id=$2`, f.AgentID, turn.Turn.ID).Scan(&se
 			require.NotNil(t, work.Tool.Prepared.FirstCall)
 			require.Equal(t, toolID, work.Tool.Prepared.FirstCall.ID)
 			t.Logf("tool claim: locked statements=%d round trips=%d", cost.lockedStatements, cost.lockedRoundTrips)
-			require.Equal(t, 9, cost.lockedStatements)
-			require.Equal(t, 8, cost.lockedRoundTrips)
+			require.Equal(t, 6, cost.lockedStatements)
+			require.Equal(t, 5, cost.lockedRoundTrips)
 			require.Zero(t, cost.afterStatements)
 			require.Zero(t, countAgentWakeups(t, ctx, f.Store, f.AgentID))
 		}

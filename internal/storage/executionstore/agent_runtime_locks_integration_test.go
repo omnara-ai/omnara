@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -238,7 +240,7 @@ func TestAgentRuntimeLockReaperUsesStoredDeadline(t *testing.T) {
 		lock.ID), storeerr.ErrRuntimeLockInactive, "old runtime lock active after reap")
 }
 
-func TestAgentRuntimeLockRenewalWaitGrantsFullLeaseAfterRuntimeUnlock(t *testing.T) {
+func TestAgentRuntimeLockRenewalBudgetIncludesRuntimeLockWait(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fixture := newRuntimeLockLeaseFixture(t, ctx)
@@ -260,7 +262,7 @@ func TestAgentRuntimeLockRenewalWaitGrantsFullLeaseAfterRuntimeUnlock(t *testing
 			fixture.AgentID, lock.ID, leaseDuration)
 		renewed <- renewalResult{renewal: renewedLock, err: renewErr}
 	}()
-	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.Pool, "LockExecutionRuntime", 1)
+	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.Pool, "RenewExecutionRuntime", 1)
 	var releasedAfter time.Time
 	require.NoError(t, fixture.Pool.QueryRow(ctx, `SELECT statement_timestamp()`).Scan(&releasedAfter),
 		"read database time before runtime unlock")
@@ -268,15 +270,27 @@ func TestAgentRuntimeLockRenewalWaitGrantsFullLeaseAfterRuntimeUnlock(t *testing
 	require.NoError(t, lockTx.Commit(ctx), "release runtime row")
 
 	result := <-renewed
-	require.NoError(t, result.err, "renew after runtime unlock")
-	require.False(t, result.renewal.LocalLeaseBudgetStartedAt.Before(unlockStartedAt),
-		"local lease budget started before row-lock wait ended: started=%s marker=%s",
-		result.renewal.LocalLeaseBudgetStartedAt, unlockStartedAt)
+	if result.err != nil {
+		t.Fatalf("renew after runtime unlock: %v", result.err)
+	}
+	if !result.renewal.LocalLeaseBudgetStartedAt.Before(unlockStartedAt) {
+		t.Fatalf(
+			"local lease budget did not include the row-lock wait: started=%s marker=%s",
+			result.renewal.LocalLeaseBudgetStartedAt,
+			unlockStartedAt,
+		)
+	}
 	renewedLock := result.renewal.RuntimeLock
-	require.False(t, renewedLock.RenewedAt.Before(releasedAfter),
-		"lease renewed before row-lock wait ended: renewed=%s marker=%s", renewedLock.RenewedAt, releasedAfter)
-	require.Equal(t, leaseDuration, renewedLock.LeaseExpiresAt.Sub(renewedLock.RenewedAt),
-		"post-wait renewed lease duration")
+	if renewedLock.RenewedAt.After(releasedAfter) {
+		t.Fatalf(
+			"renewal did not use statement start time: renewed=%s marker=%s",
+			renewedLock.RenewedAt,
+			releasedAfter,
+		)
+	}
+	if got := renewedLock.LeaseExpiresAt.Sub(renewedLock.RenewedAt); got != leaseDuration {
+		t.Fatalf("renewed lease duration = %s, want full %s", got, leaseDuration)
+	}
 }
 
 func TestAgentRuntimeLockReaperSkipsContendedAgent(t *testing.T) {
@@ -422,9 +436,13 @@ func TestAgentRuntimeLockReaperWinningRaceFencesOldWorker(t *testing.T) {
 			fixture.AgentID, lock.ID, time.Minute)
 		renewalDone <- renewalErr
 	}()
-	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.Pool, "LockExecutionRuntime", 1)
-	require.NoError(t, reapTx.Commit(ctx, "commit winning reaper"), "commit winning reaper")
-	require.ErrorIs(t, <-renewalDone, storeerr.ErrRuntimeLockInactive, "old worker renewal after reap")
+	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.Pool, "RenewExecutionRuntime", 1)
+	if err := reapTx.Commit(ctx, "commit winning reaper"); err != nil {
+		t.Fatalf("commit winning reaper: %v", err)
+	}
+	if err := <-renewalDone; !errors.Is(err, storeerr.ErrRuntimeLockInactive) {
+		t.Fatalf("old worker renewal after reap = %v, want inactive runtime lock", err)
+	}
 
 	replacementWorkerID := testID("runtime_lock_reaper_replacement_worker")
 	replacement := fixture.acquire(t, ctx, replacementWorkerID, time.Minute)
@@ -462,4 +480,37 @@ func TestConcurrentRuntimeLockReapersApplyRecoveryOnce(t *testing.T) {
 	require.NoError(t, fixture.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM agent_runtime_locks WHERE id = $1)`,
 		lock.ID).Scan(&runtimeExists), "load runtime after concurrent reapers")
 	require.False(t, runtimeExists, "winning reaper did not delete runtime lock")
+}
+
+func TestRuntimeRenewalAutocommitAndKnownRootRelease(t *testing.T) {
+	ctx := t.Context()
+	fixture := newRuntimeLockLeaseFixture(t, ctx)
+	lock := fixture.acquire(t, ctx, testWorkerProcessID, time.Minute)
+	_, err := fixture.Pool.Exec(ctx,
+		`UPDATE agent_runtime_locks SET cancel_requested_at=statement_timestamp() WHERE id=$1`, lock.ID)
+	require.NoError(t, err)
+	var scopes atomic.Int64
+	trace := &integrationdb.QueryTrace{OnQuery: func(sql string) {
+		if strings.Contains(sql, "name: LoadExecutionScope ") {
+			scopes.Add(1)
+		}
+	}}
+	config := fixture.Pool.Config()
+	config.ConnConfig.Tracer = trace
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	require.NoError(t, err)
+	defer pool.Close()
+	counted := storage.NewStore(pool)
+	before := time.Now()
+	renewal, err := counted.Execution().RenewAgentRuntimeLock(ctx, testProjectID, fixture.AgentID, lock.ID, time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, renewal.RuntimeLock.CancelRequestedAt)
+	require.False(t, renewal.LocalLeaseBudgetStartedAt.Before(before))
+	require.EqualValues(t, 1, trace.Statements.Load())
+	require.EqualValues(t, 1, trace.RoundTrips.Load())
+	require.Zero(t, trace.Begins.Load())
+	require.Zero(t, trace.Commits.Load())
+	require.NoError(t, counted.Execution().ReleaseAgentRuntimeLockForStep(ctx, testProjectID,
+		fixture.AgentID, fixture.AgentID, lock.ID))
+	require.Zero(t, scopes.Load())
 }

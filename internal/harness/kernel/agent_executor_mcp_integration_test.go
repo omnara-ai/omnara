@@ -1477,7 +1477,7 @@ mcp:
 		executor := AgentExecutor{Store: fixture.Store, MCP: client}
 		err = executor.ensureMCPConnections(ctx, kernelTestOrgID,
 			ModelWorkExecution{ProjectID: kernelTestProjectID, AgentID: launch.Agent.ID},
-			agentconfig.RuntimeContract{MCPServers: []agentconfig.RuntimeMCPServer{server}}, mcp.TriggerTurnStart)
+			agentconfig.RuntimeContract{MCPServers: []agentconfig.RuntimeMCPServer{server}}, mcp.TriggerTurnStart, nil)
 		require.Error(t, err, "executor hid an established connection failure")
 		require.Contains(t, err.Error(), "credentials rejected", "executor hid an established connection failure")
 		failed := load(t)

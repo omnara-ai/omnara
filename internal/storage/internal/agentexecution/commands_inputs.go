@@ -16,6 +16,7 @@ import (
 )
 
 type ReceiveContentInput struct {
+	Prepared            *PreparedContent
 	capacityExempt      bool
 	ActorID             uuid.UUID
 	IntegrationTargetID uuid.UUID
@@ -151,24 +152,23 @@ func (h *Handle) ReceiveContentOnce(
 		if err != nil {
 			return ReceivedContent{}, err
 		}
-		if err = h.writeContent(ctx, "agent_input", row.ID, input.Content); err != nil {
+		var prepared PreparedContent
+		if input.Prepared != nil {
+			prepared = *input.Prepared
+		} else {
+			prepared, err = PrepareContent("agent_input", input.Content)
+		}
+		if err != nil {
+			return ReceivedContent{}, err
+		}
+		if err = h.writePreparedContent(ctx, "agent_input", row.ID, prepared); err != nil {
 			return ReceivedContent{}, err
 		}
 		if input.SourceScheduledFor != nil {
 			return ReceivedContent{GetAgentInputRow: dbsqlc.GetAgentInputRow(row)}, nil
 		}
-		if m.loaded != nil {
-			m.loaded.databaseNow = row.QueuedAt
-			if input.DeliveryMode == "steering" {
-				m.loaded.View.Inputs.Steering = true
-			} else {
-				m.loaded.View.Inputs.Queued = true
-			}
-			if err := m.updated(*m.loaded); err != nil {
-				return ReceivedContent{}, err
-			}
-		} else {
-			m.changed()
+		if err := m.receivedContent(input.DeliveryMode, row.QueuedAt); err != nil {
+			return ReceivedContent{}, err
 		}
 		return ReceivedContent{GetAgentInputRow: dbsqlc.GetAgentInputRow(row)}, nil
 	})
@@ -184,18 +184,44 @@ func (h *Handle) ReleaseScheduledContent(ctx context.Context, id uuid.UUID) (boo
 		if err != nil {
 			return false, err
 		}
-		if m.loaded == nil {
-			m.changed()
-			return true, nil
+		if err := m.receivedContent(row.DeliveryMode, row.ReleasedAt); err != nil {
+			return false, err
 		}
-		m.loaded.databaseNow = row.ReleasedAt
-		if row.DeliveryMode == "steering" {
+		return true, nil
+	})
+}
+
+// receivedContent is shared by immediate delivery and release of a scheduled
+// input. Both run under the agent lock. Neither admits an input into a turn.
+func (m *executionMutation) receivedContent(mode string, now time.Time) error {
+	if m.loaded != nil {
+		m.loaded.databaseNow = now
+		if mode == "steering" {
 			m.loaded.View.Inputs.Steering = true
 		} else {
 			m.loaded.View.Inputs.Queued = true
 		}
-		return true, m.updated(*m.loaded)
-	})
+		return m.updated(*m.loaded)
+	}
+	// A ready head may represent queued work or an earlier model deadline.
+	// After a failed claim those have different requeue times. Resolve that
+	// ambiguity through SelectNext rather than reviving an old queue position.
+	ready := m.head.LogicalReadyAt
+	if m.dirty || (mode == "queued" && !m.head.IncompleteTools && ready != nil && !ready.After(now)) {
+		m.changed()
+		return nil
+	}
+	// Incomplete tools stay runnable or blocked. Otherwise steering wakes
+	// immediately, while a queued input respects a future model deadline.
+	if m.head.IncompleteTools {
+		if ready != nil {
+			m.head.LogicalReadyAt = &now
+		}
+	} else if mode == "steering" || ready == nil {
+		m.head.LogicalReadyAt = &now
+	}
+	m.dirty = true
+	return nil
 }
 
 func (h *Handle) admitInputs(

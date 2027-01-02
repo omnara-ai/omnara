@@ -39,6 +39,7 @@ type MoveQueuedBacklogInputInput struct {
 }
 
 type ClaimNextAgentWorkInput struct {
+	DatabaseTools   DatabaseToolPlanner
 	WorkerProcessID uuid.UUID
 	LeaseDuration   time.Duration
 }
@@ -60,6 +61,7 @@ const (
 )
 
 type ClaimedModelWork struct {
+	Prepared                 *PreparedNormalModelCall
 	Kind                     ModelWorkKind
 	ModelCallContextID       uuid.UUID
 	SourceModelCallContextID uuid.UUID
@@ -79,6 +81,8 @@ type ClaimedToolWork struct {
 }
 
 type ClaimedAgentWork struct {
+	StepDisposition           StepDisposition
+	RootAgentID               uuid.UUID
 	LocalLeaseBudgetStartedAt time.Time
 	OrgID                     uuid.UUID
 	ProjectID                 uuid.UUID
@@ -98,6 +102,12 @@ type AdmittedAgentInputTurn struct {
 func (s *Store) ClaimNextAgentWork(
 	ctx context.Context,
 	input ClaimNextAgentWorkInput,
+) (ClaimedAgentWork, bool, error) {
+	return s.claimNextAgentWork(ctx, input, true)
+}
+
+func (s *Store) claimNextAgentWork(
+	ctx context.Context, input ClaimNextAgentWorkInput, prepare bool,
 ) (ClaimedAgentWork, bool, error) {
 	type executionResult struct {
 		work  ClaimedAgentWork
@@ -134,26 +144,61 @@ func (s *Store) ClaimNextAgentWork(
 				return executionResult{ClaimedAgentWork{}, false}, err
 			}
 			started := time.Now() //nolint:omnaralint // Monotonic lease budget.
-			work, err := h.Claim(ctx, input.WorkerProcessID, input.LeaseDuration)
+			work, err := h.Claim(ctx, agentexecution.ClaimInput{
+				WorkerID: input.WorkerProcessID, LeaseDuration: input.LeaseDuration, PrepareModel: prepare,
+			})
 			if err != nil {
 				return executionResult{ClaimedAgentWork{}, false}, err
 			}
 			if err := applyAdmissionDestination(ctx, unit, route.ProjectID, route.AgentID, work.Admission); err != nil {
 				return executionResult{ClaimedAgentWork{}, false}, err
 			}
-			claim := shapeClaimedWork(route.ProjectID, route.AgentID, work)
-			claim.LocalLeaseBudgetStartedAt = started
-			if claim.Kind == AgentWorkTool {
-				selectedToolOutput = claim.Tool.ModelOutputID
-				claim.Tool.Prepared, err = prepareToolWorkTx(
-					ctx, dbsqlc.New(unit.DB()), route.ProjectID, route.AgentID, claim.Tool,
-				)
+			if tool := work.Selection.Tool; tool != nil {
+				selectedToolOutput = tool.OutputID
+			}
+			claim, err := shapeClaimedWork(
+				ctx, unit, route.ProjectID, route.AgentID, work, prepare && input.DatabaseTools != nil,
+			)
+			if err != nil {
+				return executionResult{ClaimedAgentWork{}, false}, err
+			}
+			var completed []*toolCallTransaction
+			if prepare && claim.Kind == AgentWorkTool {
+				var next *agentexecution.ClaimedWork
+				completed, next, err = s.completeClaimedDatabaseTools(ctx, unit, claim, input.DatabaseTools)
 				if err != nil {
-					return executionResult{ClaimedAgentWork{}, false}, err
+					return executionResult{}, err
+				}
+				if next != nil {
+					// One fair queue visit permits at most one model request.
+					// No provider I/O runs inside this transaction.
+					claim, err = shapeClaimedWork(ctx, unit, route.ProjectID, route.AgentID, *next, false)
+					if err != nil {
+						return executionResult{}, err
+					}
+				} else if len(completed) > 0 {
+					claim.StepDisposition = StepFinished
 				}
 			}
-			if err = unit.Commit(ctx, "claim agent work"); err != nil {
-				return executionResult{ClaimedAgentWork{}, false}, err
+			claim.LocalLeaseBudgetStartedAt = started
+			// Completed tool results identify this commit. They cannot establish
+			// ownership of a model lease, which still follows ordinary recovery.
+			if claim.StepDisposition == StepFinished && len(completed) > 0 {
+				confirm := func(ctx context.Context) (bool, error) {
+					for _, tool := range completed {
+						ok, err := tool.resolveCommitted(ctx)
+						if err != nil || !ok {
+							return false, err
+						}
+					}
+					return true, nil
+				}
+				err = s.commitToolWork(ctx, unit, "claim agent work", route.ProjectID, route.AgentID, confirm)
+			} else {
+				err = unit.Commit(ctx, "claim agent work")
+			}
+			if err != nil {
+				return executionResult{}, err
 			}
 			return executionResult{claim, true}, nil
 		})

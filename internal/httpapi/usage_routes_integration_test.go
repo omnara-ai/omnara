@@ -363,11 +363,8 @@ func claimHTTPModelCallForAgent(
 		require.True(t, found, "claim usage input found kind=%v want input %s", claim.Kind, input.ID)
 		require.Less(t, attempt, 4, "claim usage input found kind=%v want input %s", claim.Kind, input.ID)
 	}
-	runtime := claim.RuntimeLock
-	admitted := claim.Model.AdmittedInputTurn
-	snapshot, err := store.Execution().CaptureAgentConfigForEventWatermark(ctx, projectID, agent.ID,
-		admitted.Events[0].Sequence)
-	require.NoError(t, err, "capture config snapshot")
-	return runtime, claimNormalModelCallForHTTPTest(t, ctx, store, projectID, agent.ID, runtime, []uuid.UUID{input.ID},
-		snapshot.AgentConfig.ID, admitted.Events[0].Sequence)
+	// ClaimNextAgentWork already evaluates the budget. A denied attempt
+	// is terminal and cannot be prepared again.
+	require.NotNil(t, claim.Model.Prepared)
+	return claim.RuntimeLock, claim.Model.Prepared.Claim
 }

@@ -46,7 +46,7 @@ func TestClaimAndPrepareModelQueries(t *testing.T) {
 			calls[fields[2]]++
 		}
 	}
-	work, found, err := store.ClaimNextAgentWork(ctx, testClaimNextAgentWorkInput())
+	work, found, err := store.IntegrationClaimUnprepared(ctx, testClaimNextAgentWorkInput())
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, testOrgID, work.OrgID)
@@ -85,7 +85,7 @@ func TestClaimAndPrepareModelQueries(t *testing.T) {
 	prepared, err := store.PrepareNormalModelCall(ctx, prepare)
 	require.NoError(t, err)
 	require.True(t, prepared.Claim.Claimed)
-	require.Equal(t, 1, calls["FenceExecutionRuntime"])
+	require.Equal(t, 1, calls["FenceModelPreparation"])
 	require.Equal(t, 1, calls["CreateExecutionAttempt"])
 	require.Zero(t, calls["GetModelCallContext"])
 	require.Zero(t, calls["GetAgentConfig"])
@@ -102,7 +102,7 @@ func TestClaimAndPrepareModelQueries(t *testing.T) {
 	replay, err := store.PrepareNormalModelCall(ctx, prepare)
 	require.NoError(t, err)
 	require.False(t, replay.Claim.Claimed)
-	require.Equal(t, 1, calls["FenceExecutionRuntime"])
+	require.Equal(t, 1, calls["FenceModelPreparation"])
 	require.Equal(t, 1, calls["GetModelCallContext"])
 	require.Equal(t, 1, calls["GetAgentConfig"])
 	require.Equal(t, prepared.Claim.Context, replay.Claim.Context)
@@ -132,7 +132,7 @@ func TestAgentInputWriteQueries(t *testing.T) {
 	}
 	actor.Metadata = resourcemeta.Metadata{"source": "test", "extra": "kept"}
 	first := write("first", true)
-	require.EqualValues(t, 13, trace.Statements.Load())
+	require.EqualValues(t, 12, trace.Statements.Load())
 	actor.ProviderTenantID = "  " + actor.ProviderTenantID + "  "
 	actor.Metadata = resourcemeta.Metadata{"source": "test"}
 	next := write("next", true)
@@ -178,7 +178,7 @@ func TestToolResultWriteQueries(t *testing.T) {
 		Settings: webhookconfig.Settings{URL: "https://example.com/other", EventTypes: []string{"tool_result"}},
 	})
 	require.NoError(t, err)
-	result := checkToolResultWriteQueries(t, f, id, "model", 16)
+	result := checkToolResultWriteQueries(t, f, id, "model", 13)
 	require.NotZero(t, result.Event.ToolCallResultID)
 	var deliveries int
 	require.NoError(t, f.Store.pool.QueryRow(ctx,

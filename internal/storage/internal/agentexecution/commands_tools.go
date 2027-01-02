@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/omnara-ai/omnara/internal/notifications"
 	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution/internal/executiondb"
+	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	"github.com/omnara-ai/omnara/internal/storage/internal/lifecyclelock"
 	"github.com/omnara-ai/omnara/internal/storage/internal/storeutil"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
@@ -24,19 +25,29 @@ type ToolOwner struct {
 	ActionID      uuid.UUID
 }
 type ToolCompletion struct {
+	Prepared               *PreparedContent
+	Authorize              bool
+	FenceConflictingReplay bool
 	ToolRef
 	Outcome string
 	Content []Content
 }
 type CompletedTool struct {
-	ID       uuid.UUID
-	ResultID uuid.UUID
-	Event    ExecutionEvent
-	Changed  bool
-	TimedOut bool
+	Projection dbsqlc.GetToolCallRow
+	ID         uuid.UUID
+	ResultID   uuid.UUID
+	Event      ExecutionEvent
+	Changed    bool
+	TimedOut   bool
 }
 
 func (h *Handle) tool(ctx context.Context, id uuid.UUID) (executiondb.ReadExecutionToolRow, error) {
+	if h.claimTools != nil {
+		if row, ok := h.claimTools.rows[id]; ok {
+			delete(h.claimTools.rows, id)
+			return row, nil
+		}
+	}
 	return executiondb.New().
 		ReadExecutionTool(ctx, h.unit.DB(), executiondb.ReadExecutionToolParams{AgentID: h.route.AgentID, ID: id})
 }
@@ -62,9 +73,7 @@ func (h *Handle) transitionTool(
 		return state == "awaiting_authorization" || state == "ready" && (row.Type == "built_in" || row.Type == "mcp")
 	}
 	if (row.State == "completed") != (state == "completed") || runnable(row.State) != runnable(state) {
-		m.changed()
-	} else {
-		m.dirty = true
+		m.changedTools()
 	}
 	return nil
 }
@@ -222,22 +231,48 @@ func (h *Handle) WaitForTool(ctx context.Context, ref ToolRef, owner ToolOwner) 
 
 func (h *Handle) CompleteTool(ctx context.Context, input ToolCompletion) (CompletedTool, error) {
 	return executeCommand(ctx, h, func(m *executionMutation) (CompletedTool, error) {
-		if err := h.FenceRuntime(ctx, input.RuntimeLockID); err != nil {
-			return CompletedTool{}, err
-		}
 		row, err := h.tool(ctx, input.ID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return CompletedTool{}, storeerr.ErrNotFound
+		}
 		if err != nil {
 			return CompletedTool{}, err
 		}
-		allowed := row.State == "completed" || (row.State == "ready" && row.Type != "custom") ||
-			(row.State == "running" && storeutil.ValueOrZero(row.RuntimeLockID) == input.RuntimeLockID) ||
-			((row.State == "awaiting_authorization" ||
-				row.State == "awaiting_permission") &&
-				input.Outcome != "succeeded")
-		if !allowed {
+		// A full claimed batch holds the agent lock and created this runtime
+		// in the same transaction. CompleteExecutionTool fences every write
+		// against cancellation and the database clock, including later tools.
+		claimed := h.claimTools != nil && input.RuntimeLockID != uuid.Nil && h.lockedRuntimeID == input.RuntimeLockID
+		if !claimed && row.State != "completed" {
+			if err := h.FenceRuntime(ctx, input.RuntimeLockID); err != nil {
+				return CompletedTool{}, err
+			}
+		}
+		switch {
+		case input.Authorize && row.State == "awaiting_authorization" && row.Type != "custom":
+			// Authorization and completion commit together. Publish both updates,
+			// but transition the locked row directly from its original state.
+			h.unit.Notifications().AddToolCallUpdate(h.route.AgentID, row.ID, "ready", nil)
+		case row.State == "completed",
+			row.State == "ready" && row.Type != "custom",
+			row.State == "running" && storeutil.ValueOrZero(row.RuntimeLockID) == input.RuntimeLockID,
+			row.State == "awaiting_authorization" && !input.Authorize && input.Outcome != "succeeded",
+			row.State == "awaiting_permission" && input.Outcome != "succeeded":
+		default:
 			return CompletedTool{}, storeerr.ErrStateTransitionConflict
 		}
-		return h.completeTool(ctx, m, row, input.Outcome, input.Content, input.RuntimeLockID, nil)
+		completed, err := h.completeTool(ctx, m, row, input.Outcome, input.Content, input.RuntimeLockID, nil, input.Prepared)
+		// A lease can expire before the write, even with the row locked.
+		// Only a matching replay may succeed after the runtime has gone.
+		if errors.Is(err, storeerr.ErrStateTransitionConflict) ||
+			input.FenceConflictingReplay && errors.Is(err, storeerr.ErrIdempotencyConflict) {
+			if fenceErr := h.FenceRuntime(ctx, input.RuntimeLockID); fenceErr != nil {
+				if errors.Is(fenceErr, storeerr.ErrRuntimeLockInactive) {
+					return CompletedTool{}, fenceErr
+				}
+				return CompletedTool{}, errors.Join(err, fenceErr)
+			}
+		}
+		return completed, err
 	})
 }
 
@@ -309,6 +344,7 @@ func (h *Handle) completeTool(
 	content []Content,
 	fence uuid.UUID,
 	interaction *notifications.AgentInteractionUpdate,
+	prepared ...*PreparedContent,
 ) (CompletedTool, error) {
 	switch outcome {
 	case "succeeded", "failed", "denied", "canceled":
@@ -334,42 +370,48 @@ func (h *Handle) completeTool(
 				}},
 		}, nil
 	}
-	if err := h.transitionTool(ctx, m, row, "completed", uuid.Nil, fence); err != nil {
-		return CompletedTool{}, err
-	}
-	q := executiondb.New()
-	id, err := q.InsertExecutionToolResult(ctx, h.unit.DB(), executiondb.InsertExecutionToolResultParams{
-		AgentID: h.route.AgentID, ID: row.ID, Outcome: outcome})
+	id, err := uuid.NewV7()
 	if err != nil {
 		return CompletedTool{}, err
 	}
-	writes := newPipeline(h.unit.DB())
-	if err = h.queueContent(ctx, writes, "tool_call_result", id, content); err != nil {
+	var blocks PreparedContent
+	if len(prepared) > 0 && prepared[0] != nil {
+		blocks = *prepared[0]
+	} else {
+		blocks, err = PrepareContent("tool_call_result", content)
+	}
+	if err != nil {
 		return CompletedTool{}, err
 	}
+	batch := newPipeline(h.unit.DB())
+	queueToolCompletion(ctx, batch, executiondb.CompleteExecutionToolParams{
+		AgentID: h.route.AgentID, ToolID: row.ID, PreviousState: row.State, PreviousRuntimeID: row.RuntimeLockID,
+		FenceID: storeutil.IDFromNil(fence), ResultID: id, Outcome: outcome,
+	})
 	admitted := ExecutionEvent{ID: uuid.New(), TurnID: row.TurnID}
-	event := queueRow(writes, q.AppendExecutionEvent(ctx, writes, []executiondb.AppendExecutionEventParams{{
-		ID:             admitted.ID,
-		ProjectID:      h.route.ProjectID,
-		AgentID:        h.route.AgentID,
-		TurnID:         &row.TurnID,
-		Kind:           "tool_result",
-		ResultID:       &id,
-		IdempotencyKey: storeutil.TextFromEmpty("tool-call-result-authority:" + row.ID.String())}}))
-	h.queueAdvanceTurn(ctx, writes, admitted, false)
-	if err = writes.send(ctx); err != nil {
+	h.queueResultEvent(ctx, batch, &admitted, blocks, executiondb.QueueExecutionEventParams{
+		Kind: "tool_result", ResultID: &id,
+		IdempotencyKey: storeutil.TextFromEmpty("tool-call-result-authority:" + row.ID.String()),
+	})
+	if h.claimTools == nil || len(h.claimTools.rows) == 0 {
+		h.queueAdvanceTurn(ctx, batch, admitted, false)
+		if h.claimTools != nil {
+			// Fence the successor only after the last result has its event.
+			// Keep the observation scoped to this batch, under the agent lock.
+			h.claimTools.boundary = h.queueModelFence(ctx, batch, fence)
+		}
+	}
+	var closed []executiondb.CloseExecutionToolInteractionsRow
+	h.queueCloseToolInteractions(ctx, batch, row.ID, &closed)
+	if err := batch.send(ctx); err != nil {
+		// A missed fence also leaves the following event without a payload.
+		// Report the ownership conflict that caused the batch to fail.
+		if errors.Is(err, storeerr.ErrStateTransitionConflict) {
+			return CompletedTool{}, storeerr.ErrStateTransitionConflict
+		}
 		return CompletedTool{}, err
 	}
-	admitted.EventBoundary = EventBoundary{Sequence: event.Sequence, Time: event.CreatedAt}
-	closed, err := q.CloseExecutionToolInteractions(
-		ctx,
-		h.unit.DB(),
-		executiondb.CloseExecutionToolInteractionsParams{
-			AgentID: h.route.AgentID, ToolID: row.ID},
-	)
-	if err != nil {
-		return CompletedTool{}, err
-	}
+	m.changedTools()
 	for _, i := range closed {
 		interaction = &notifications.AgentInteractionUpdate{
 			ID:              i.ID,
@@ -377,9 +419,30 @@ func (h *Handle) completeTool(
 			State:           i.State,
 		}
 	}
-	h.unit.Notifications().AddAgentEvent(h.route.AgentID, event.Sequence, "tool_result")
+	// A claimed batch updates the loaded selection in place. Other paths
+	// can reuse the tool row when a later command needs a fresh snapshot.
+	if h.claimTools == nil && row.ModelOutputID == m.head.PendingToolOutputID {
+		m.knownContexts = []executiondb.LoadExecutionContextsRow{{ID: row.ContextID, AgentID: row.AgentID,
+			TurnID: row.TurnID, OperationKind: row.OperationKind, AttemptNumber: row.AttemptNumber,
+			InputEventSequence: row.InputEventSequence, SourceEventSequenceEnd: row.SourceEventSequenceEnd,
+			State: row.ContextState, RecoveryKind: row.RecoveryKind, RetryAt: row.RetryAt,
+			OpeningInputIds: row.OpeningInputIds, OpeningEventSequence: row.OpeningEventSequence,
+			OutputID: &row.ModelOutputID, OutputStopReason: &row.StopReason, OutputEventID: &row.SourceEventID,
+			OutputSequence: &row.SourceSequence, OutputCreatedAt: &row.OutputCreatedAt}}
+	}
+	if h.claimTools != nil {
+		h.claimTools.completed = append(h.claimTools.completed, CompletedTool{ID: row.ID, ResultID: id,
+			Event: admitted, Changed: true})
+	}
 	h.unit.Notifications().AddToolCallUpdate(h.route.AgentID, row.ID, "completed", interaction)
-	return CompletedTool{ID: row.ID, ResultID: id, Event: admitted, Changed: true}, nil
+	return CompletedTool{ID: row.ID, ResultID: id, Event: admitted, Changed: true,
+		Projection: dbsqlc.GetToolCallRow{
+			ID: row.ID, ProjectID: h.route.ProjectID, AgentID: h.route.AgentID, TurnID: row.TurnID,
+			SourceEventID: row.SourceEventID, ModelCallContextID: row.ContextID, ProviderCallID: row.ProviderCallID,
+			Name: row.Name, Caller: "model", TimeoutSeconds: row.TimeoutSeconds,
+			Input: row.Input, Type: row.Type, CreatedAt: row.CreatedAt, State: "completed", Outcome: outcome,
+			CompletedAt: &admitted.Time},
+	}, nil
 }
 
 type ToolDispatch uint8
@@ -390,32 +453,102 @@ const (
 	ToolDispatchCompleted
 )
 
-func (h *Handle) DispatchTool(ctx context.Context, ref ToolRef, acceptExisting bool) (ToolDispatch, error) {
+func (h *Handle) DispatchTool(ctx context.Context, ref ToolRef, acceptExisting, authorize bool) (ToolDispatch, error) {
+	state, stateErr := executiondb.New().ReadExecutionToolDispatch(
+		ctx, h.unit.DB(), executiondb.ReadExecutionToolDispatchParams{AgentID: h.route.AgentID, ID: ref.ID},
+	)
+	if stateErr != nil && !errors.Is(stateErr, pgx.ErrNoRows) {
+		return 0, stateErr
+	}
+	if acceptExisting && state == "completed" {
+		return ToolDispatchCompleted, nil
+	}
+	if acceptExisting && state == "waiting" {
+		return ToolDispatchWaiting, nil
+	}
+	if authorize && state == "awaiting_authorization" {
+		if _, err := h.AuthorizeTool(ctx, ref); err != nil {
+			return 0, err
+		}
+		state = "ready"
+	}
 	if err := h.unit.LockAgentRefs(ctx,
 		[]lifecyclelock.AgentRef{{ProjectID: h.route.ProjectID, AgentID: h.route.AgentID}},
 		&RuntimeAuthority{AgentID: h.route.AgentID, RuntimeLockID: ref.RuntimeLockID},
 	); err != nil {
 		return 0, err
 	}
-	state, err := executiondb.New().ReadExecutionToolDispatch(
-		ctx, h.unit.DB(), executiondb.ReadExecutionToolDispatchParams{AgentID: h.route.AgentID, ID: ref.ID},
-	)
-	if err != nil {
-		return 0, err
+	if stateErr != nil {
+		return 0, stateErr
 	}
 	switch state {
 	case "ready":
 		return ToolDispatchReady, nil
 	case "running":
 		return 0, storeerr.ErrToolCallInProgress
-	case "waiting":
-		if acceptExisting {
-			return ToolDispatchWaiting, nil
-		}
-	case "completed":
-		if acceptExisting {
-			return ToolDispatchCompleted, nil
-		}
 	}
 	return 0, storeerr.ErrIdempotencyConflict
+}
+
+func (h *Handle) FinishToolBatch(ctx context.Context, runtimeID, outputID uuid.UUID) (bool, bool, error) {
+	type result struct{ finished, transferred bool }
+	r, err := executeCommand(ctx, h, func(m *executionMutation) (result, error) {
+		if err := h.FenceRuntime(ctx, runtimeID); err != nil {
+			return result{}, err
+		}
+		ownership, err := executiondb.New().ExecutionToolBatchOwnership(
+			ctx, h.unit.DB(), executiondb.ExecutionToolBatchOwnershipParams{
+				AgentID: h.route.AgentID, OutputID: &outputID,
+			},
+		)
+		if err != nil {
+			return result{}, err
+		}
+		if !ownership.Present || ownership.Retained || ownership.ModelStarted {
+			return result{}, nil
+		}
+		if m.head.PendingToolOutputID != outputID {
+			return result{}, storeerr.ErrStateTransitionConflict
+		}
+		if err := h.finishRuntime(ctx, m, runtimeID); err != nil {
+			return result{}, err
+		}
+		return result{true, ownership.Transferred}, nil
+	})
+	return r.finished, r.transferred, err
+}
+
+func (h *Handle) ResolveToolBatch(ctx context.Context, runtimeID, outputID uuid.UUID) (bool, bool, error) {
+	q := executiondb.New()
+	ownership, err := q.ExecutionToolBatchOwnership(ctx, h.unit.DB(), executiondb.ExecutionToolBatchOwnershipParams{
+		AgentID: h.route.AgentID, OutputID: &outputID,
+	})
+	if err != nil || !ownership.Present || ownership.Retained {
+		return false, false, err
+	}
+	// A successor model may already own this lease. A replay must never
+	// release it. Otherwise cancellation can finish the last tool and still
+	// leave the original worker responsible for cleanup.
+	if !ownership.ModelStarted {
+		_, err := q.ReadExecutionRuntime(ctx, h.unit.DB(), executiondb.ReadExecutionRuntimeParams{
+			AgentID: h.route.AgentID, ID: &runtimeID,
+		})
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return false, false, err
+		}
+	}
+	return true, ownership.Transferred, nil
+}
+
+func (h *Handle) queueCloseToolInteractions(ctx context.Context, batch *pipeline, toolID uuid.UUID,
+	closed *[]executiondb.CloseExecutionToolInteractionsRow) {
+	interactions := executiondb.New().CloseExecutionToolInteractions(ctx, batch,
+		[]executiondb.CloseExecutionToolInteractionsParams{{
+			AgentID: h.route.AgentID, ToolID: toolID,
+		}})
+
+	queueLists(batch, interactions, func(_ int, rows []executiondb.CloseExecutionToolInteractionsRow) error {
+		*closed = rows
+		return nil
+	})
 }

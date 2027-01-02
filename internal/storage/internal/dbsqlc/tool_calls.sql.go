@@ -13,6 +13,32 @@ import (
 	"github.com/google/uuid"
 )
 
+const getCommittedToolResult = `-- name: GetCommittedToolResult :one
+SELECT result.id,result.outcome
+FROM tool_call_results result
+JOIN agents agent ON agent.id=result.agent_id
+WHERE agent.project_id=$1 AND result.agent_id=$2
+ AND result.tool_call_id=$3
+`
+
+type GetCommittedToolResultParams struct {
+	ProjectID  uuid.UUID
+	AgentID    uuid.UUID
+	ToolCallID uuid.UUID
+}
+
+type GetCommittedToolResultRow struct {
+	ID      uuid.UUID
+	Outcome string
+}
+
+func (q *Queries) GetCommittedToolResult(ctx context.Context, arg GetCommittedToolResultParams) (GetCommittedToolResultRow, error) {
+	row := q.db.QueryRow(ctx, getCommittedToolResult, arg.ProjectID, arg.AgentID, arg.ToolCallID)
+	var i GetCommittedToolResultRow
+	err := row.Scan(&i.ID, &i.Outcome)
+	return i, err
+}
+
 const getCustomToolCallInput = `-- name: GetCustomToolCallInput :one
 SELECT tool_call.name, tool_call.input
 FROM tool_calls tool_call
@@ -371,6 +397,95 @@ func (q *Queries) HasSiblingToolCall(ctx context.Context, arg HasSiblingToolCall
 	return column_1, err
 }
 
+const listClaimToolCalls = `-- name: ListClaimToolCalls :many
+SELECT call.id, call.project_id, call.agent_id,
+  agent.state AS caller_state, agent.current_config_id AS caller_config_id, agent.parent_agent_id AS caller_parent_id,
+  call.provider_call_id, call.name, call.input,
+  call.type, call.state, call.model_output_id::uuid AS model_output_id,
+  NOT EXISTS(SELECT 1 FROM tool_calls sibling WHERE sibling.agent_id=call.agent_id
+    AND sibling.model_output_id=call.model_output_id AND sibling.state='completed') AS whole_batch,count(*) OVER()::bigint AS batch_count,
+  call.runtime_lock_id, call.created_at,
+  EXISTS(SELECT 1 FROM agent_interactions i WHERE i.agent_id=call.agent_id
+    AND i.tool_call_id=call.id AND i.interaction_kind='permission') AS has_permission
+FROM tool_calls call
+JOIN agents agent ON agent.id=call.agent_id AND agent.project_id=call.project_id
+LEFT JOIN content_blocks call_block ON call_block.agent_id = call.agent_id
+  AND call_block.tool_call_id = call.id
+  AND call_block.block_kind = 'tool_call'
+WHERE call.caller = 'model'
+  AND call.project_id = $1
+  AND call.agent_id = $2
+  AND call.model_output_id = $3
+  AND call.state <> 'completed'
+ORDER BY coalesce(call_block.ordinal, 2147483647), call.created_at, call.id
+`
+
+type ListClaimToolCallsParams struct {
+	ProjectID     uuid.UUID
+	AgentID       uuid.UUID
+	ModelOutputID *uuid.UUID
+}
+
+type ListClaimToolCallsRow struct {
+	ID             uuid.UUID
+	ProjectID      uuid.UUID
+	AgentID        uuid.UUID
+	CallerState    string
+	CallerConfigID uuid.UUID
+	CallerParentID *uuid.UUID
+	ProviderCallID string
+	Name           string
+	Input          json.RawMessage
+	Type           string
+	State          string
+	ModelOutputID  uuid.UUID
+	WholeBatch     bool
+	BatchCount     int64
+	RuntimeLockID  *uuid.UUID
+	CreatedAt      time.Time
+	HasPermission  bool
+}
+
+// The claim already resolved the source event and context under the agent
+// lock. Read only its pending model calls and the current caller policy.
+func (q *Queries) ListClaimToolCalls(ctx context.Context, arg ListClaimToolCallsParams) ([]ListClaimToolCallsRow, error) {
+	rows, err := q.db.Query(ctx, listClaimToolCalls, arg.ProjectID, arg.AgentID, arg.ModelOutputID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListClaimToolCallsRow{}
+	for rows.Next() {
+		var i ListClaimToolCallsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.AgentID,
+			&i.CallerState,
+			&i.CallerConfigID,
+			&i.CallerParentID,
+			&i.ProviderCallID,
+			&i.Name,
+			&i.Input,
+			&i.Type,
+			&i.State,
+			&i.ModelOutputID,
+			&i.WholeBatch,
+			&i.BatchCount,
+			&i.RuntimeLockID,
+			&i.CreatedAt,
+			&i.HasPermission,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCompletedToolCallsAtWatermark = `-- name: ListCompletedToolCallsAtWatermark :many
 WITH selected_calls AS MATERIALIZED (
   SELECT tc.id, tc.project_id, tc.agent_id, tc.turn_id, tc.source_event_id, tc.source_event_sequence,
@@ -391,7 +506,7 @@ SELECT tc.id, tc.project_id, tc.agent_id, tc.turn_id,
   tool_result_event.sequence AS tool_result_event_sequence,
   tc.provider_call_id, tc.name, tc.input, tc.type, tc.state, result.outcome,
   tc.runtime_lock_id,
-  coalesce(result_blocks.content_parts, '[]'::jsonb)::jsonb AS result_content_parts,
+  coalesce(result_blocks.content_parts, '[]'::json)::json AS result_content_parts,
   tc.created_at, result.completed_at
 FROM selected_calls tc
 JOIN content_blocks call_block
@@ -407,19 +522,19 @@ JOIN agent_events tool_result_event
  AND tool_result_event.tool_call_result_id = result.id
  AND tool_result_event.event_kind = 'tool_result'
 LEFT JOIN LATERAL (
-  SELECT coalesce(jsonb_agg(
+  SELECT coalesce(json_agg(
     CASE
-      WHEN block.block_kind = 'text' THEN jsonb_build_object('type', 'text', 'text', block.text_content)
-      WHEN block.block_kind = 'structured_data' THEN jsonb_build_object('type', 'structured_data', 'value', block.structured_data)
+      WHEN block.block_kind = 'text' THEN json_build_object('type', 'text', 'text', block.text_content)
+      WHEN block.block_kind = 'structured_data' THEN json_build_object('type', 'structured_data', 'value', block.structured_data)
       WHEN block.block_kind = 'artifact' THEN
-        jsonb_build_object('type', 'media_ref', 'artifact_id', block.artifact_id::text)
+        json_build_object('type', 'media_ref', 'artifact_id', block.artifact_id::text)
     END
     ORDER BY block.ordinal, block.id
   ) FILTER (
     WHERE block.id IS NOT NULL
       AND block.block_kind IN ('text', 'structured_data', 'artifact')
       AND NOT block.exclude_from_model_context
-  ), '[]'::jsonb) AS content_parts
+  ), '[]'::json) AS content_parts
   FROM content_blocks block
   WHERE block.agent_id = result.agent_id
     AND block.owner_tool_call_result_id = result.id
@@ -454,11 +569,13 @@ type ListCompletedToolCallsAtWatermarkRow struct {
 	State                   string
 	Outcome                 string
 	RuntimeLockID           *uuid.UUID
-	ResultContentParts      json.RawMessage
+	ResultContentParts      []byte
 	CreatedAt               time.Time
 	CompletedAt             time.Time
 }
 
+// The outer array goes straight to modelcontext. Embed the stored
+// structured values directly and avoid rebuilding a binary JSON tree.
 func (q *Queries) ListCompletedToolCallsAtWatermark(ctx context.Context, arg ListCompletedToolCallsAtWatermarkParams) ([]ListCompletedToolCallsAtWatermarkRow, error) {
 	rows, err := q.db.Query(ctx, listCompletedToolCallsAtWatermark,
 		arg.AfterEventSequence,

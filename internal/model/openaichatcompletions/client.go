@@ -76,7 +76,12 @@ func (c Client) Prepare(ctx context.Context, input model.PrepareInput) (model.Pr
 	if strings.TrimSpace(c.EndpointPath) == "" {
 		return model.PreparedRequest{}, route.SetupError{Err: errors.New("model endpoint path is required")}
 	}
-	return c.routeClient(nil).Prepare(ctx, input)
+	prepared, err := c.routeClient(nil).Prepare(ctx, input)
+	if err != nil {
+		return model.PreparedRequest{}, err
+	}
+	prepared.MayReportAffordableOutput = c.compat().reportsOpenRouterLimits
+	return prepared, nil
 }
 
 func (c Client) Project(ctx context.Context, input model.PrepareInput) (model.PreparedRequest, error) {

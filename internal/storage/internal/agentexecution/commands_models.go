@@ -2,6 +2,7 @@ package agentexecution
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"time"
@@ -18,10 +19,10 @@ import (
 )
 
 type PreparedModel struct {
-	Inserted      *dbsqlc.GetModelCallContextRow
-	Config        *dbsqlc.GetAgentConfigRow
 	NoCheckpoints bool
 	NoToolResults bool
+	Config        *dbsqlc.GetAgentConfigRow
+	Record        *dbsqlc.GetModelCallContextRow
 	Context       ModelContext
 	ConfigID      uuid.UUID
 	RevisionID    uuid.UUID
@@ -35,14 +36,44 @@ type PrepareModelInput struct {
 	Selected      ModelDecision
 }
 
-func (h *Handle) FenceRuntime(ctx context.Context, id uuid.UUID) error {
+func (h *Handle) lockRuntimeAuthority(ctx context.Context, id uuid.UUID) error {
 	if id == uuid.Nil {
 		return storeerr.ErrRuntimeLockInactive
 	}
-	if err := h.unit.LockAgentRefs(ctx,
+	return h.unit.LockAgentRefs(ctx,
 		[]lifecyclelock.AgentRef{{ProjectID: h.route.ProjectID,
 			AgentID: h.route.AgentID}},
-		&RuntimeAuthority{AgentID: h.route.AgentID, RuntimeLockID: id}); err != nil {
+		&RuntimeAuthority{AgentID: h.route.AgentID, RuntimeLockID: id})
+}
+
+func (h *Handle) fenceModelPreparation(
+	ctx context.Context, id uuid.UUID,
+) (executiondb.FenceModelPreparationRow, error) {
+	if err := h.lockRuntimeAuthority(ctx, id); err != nil {
+		return executiondb.FenceModelPreparationRow{}, err
+	}
+	p := newPipeline(h.unit.DB())
+	boundary := h.queueModelFence(ctx, p, id)
+	if err := p.send(ctx); err != nil {
+		return executiondb.FenceModelPreparationRow{}, err
+	}
+	return *boundary, nil
+}
+
+func (h *Handle) queueModelFence(ctx context.Context, p *pipeline, id uuid.UUID) *executiondb.FenceModelPreparationRow {
+	rows := executiondb.New().FenceModelPreparation(ctx, p, []executiondb.FenceModelPreparationParams{{
+		ProjectID: h.route.ProjectID, AgentID: h.route.AgentID, RuntimeID: id,
+	}})
+	var boundary executiondb.FenceModelPreparationRow
+	queueRowsOr(p, rows, storeerr.ErrRuntimeLockInactive, func(_ int, row executiondb.FenceModelPreparationRow) error {
+		boundary = row
+		return nil
+	})
+	return &boundary
+}
+
+func (h *Handle) FenceRuntime(ctx context.Context, id uuid.UUID) error {
+	if err := h.lockRuntimeAuthority(ctx, id); err != nil {
 		return err
 	}
 	_, err := executiondb.New().FenceExecutionRuntime(ctx, h.unit.DB(), executiondb.FenceExecutionRuntimeParams{
@@ -50,6 +81,7 @@ func (h *Handle) FenceRuntime(ctx context.Context, id uuid.UUID) error {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return storeerr.ErrRuntimeLockInactive
 	}
+
 	return err
 }
 
@@ -77,28 +109,16 @@ func sameDecision(a, b ModelDecision) bool {
 
 func (h *Handle) PrepareModel(ctx context.Context, input PrepareModelInput) (PreparedModel, error) {
 	return executeCommand(ctx, h, func(m *executionMutation) (PreparedModel, error) {
-		if err := h.FenceRuntime(ctx, input.RuntimeLockID); err != nil {
-			return PreparedModel{}, err
-		}
-		boundary, err := h.preparationBoundary(ctx)
+		boundary, err := h.fenceModelPreparation(ctx, input.RuntimeLockID)
 		if err != nil {
 			return PreparedModel{}, err
 		}
-		return h.prepareModelFenced(ctx, m, input, boundary)
+		return h.prepareFencedModel(ctx, m, boundary, input)
 	})
 }
 
-func (h *Handle) preparationBoundary(ctx context.Context) (executiondb.ExecutionPreparationBoundaryRow, error) {
-	return executiondb.New().ExecutionPreparationBoundary(ctx, h.unit.DB(),
-		executiondb.ExecutionPreparationBoundaryParams{AgentID: h.route.AgentID})
-}
-
-func (h *Handle) prepareModelFenced(
-	ctx context.Context,
-	m *executionMutation,
-	input PrepareModelInput,
-	boundary executiondb.ExecutionPreparationBoundaryRow,
-) (PreparedModel, error) {
+func (h *Handle) prepareFencedModel(ctx context.Context, m *executionMutation,
+	boundary executiondb.FenceModelPreparationRow, input PrepareModelInput) (PreparedModel, error) {
 	q := executiondb.New()
 	desired := PreparedModel{ConfigID: boundary.CurrentConfigID, RuntimeLockID: input.RuntimeLockID,
 		Context: ModelContext{
@@ -168,6 +188,12 @@ func (h *Handle) prepareModelFenced(
 		(input.Selected.Kind == ModelResume && candidate.ReadyAt.After(boundary.DatabaseNow)) {
 		return PreparedModel{}, storeerr.ErrAgentNotAdvanceable
 	}
+	// Check coverage before dispatch, including when a retry reuses an
+	// earlier watermark. Completed model tool results are immutable, and
+	// only one attempt can be started on an agent at a time.
+	if err := snapshot.View.ToolBatch.checkCoverage(desired.Context.InputEventSequence); err != nil {
+		return PreparedModel{}, err
+	}
 	desired.NoCheckpoints = boundary.NoCheckpoints
 	desired.NoToolResults = boundary.NoToolResults
 	return h.createAttempt(ctx, m, desired, snapshot)
@@ -180,18 +206,8 @@ func (h *Handle) createAttempt(
 	snapshot ExecutionSnapshot,
 ) (PreparedModel, error) {
 	q := executiondb.New()
-	revision, err := q.ExecutionModelRevision(
-		ctx,
-		h.unit.DB(),
-		executiondb.ExecutionModelRevisionParams{
-			RootAgentID: h.route.RootAgentID, ProjectID: h.route.ProjectID, ConfigID: desired.ConfigID,
-		},
-	)
-	if err != nil {
-		return PreparedModel{}, err
-	}
 	c := cloneModel(desired.Context)
-	inserted, err := q.CreateExecutionAttempt(
+	revision, err := q.CreateExecutionAttempt(
 		ctx,
 		h.unit.DB(),
 		executiondb.CreateExecutionAttemptParams{ID: c.ID, AgentID: h.route.AgentID,
@@ -200,18 +216,18 @@ func (h *Handle) createAttempt(
 			Operation:       string(c.Operation),
 			Attempt:         c.Attempt,
 			ConfigID:        desired.ConfigID,
-			RevisionID:      revision.CurrentRevisionID,
+			RootAgentID:     h.route.RootAgentID,
 			Watermark:       c.InputEventSequence,
 			SourceEnd:       optionalSequence(c.SourceEventSequenceEnd),
 			RuntimeID:       desired.RuntimeLockID,
 			OpeningIds:      c.Opening.InputIDs,
 			OpeningSequence: c.Opening.EventSequence},
 	)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return PreparedModel{}, storeerr.ErrRuntimeLockInactive
-	}
 	if err != nil {
 		return PreparedModel{}, err
+	}
+	if revision.AttemptCreatedAt == nil {
+		return PreparedModel{}, storeerr.ErrRuntimeLockInactive
 	}
 	m.head.MaxContextInputSequence = max(m.head.MaxContextInputSequence, c.InputEventSequence)
 	if c.Operation == OperationNormal {
@@ -252,24 +268,20 @@ func (h *Handle) createAttempt(
 	if err := m.updated(snapshot); err != nil {
 		return PreparedModel{}, err
 	}
+	desired.Config = &dbsqlc.GetAgentConfigRow{
+		ID: revision.AgentConfigID, OrgID: revision.OrgID, ProjectID: revision.ProjectID,
+		ConfiguredModelID: revision.ConfiguredModelID, Source: revision.Source,
+		SourceFormat: revision.SourceFormat, SourceHash: revision.SourceHash, CreatedAt: revision.ConfigCreatedAt,
+		CompiledDefinition: revision.CompiledDefinition, EffectiveDefinitionHash: revision.EffectiveDefinitionHash,
+	}
 	desired.RevisionID = revision.CurrentRevisionID
 	desired.Created = true
-	desired.Config = &dbsqlc.GetAgentConfigRow{
-		ID: revision.ConfigID, OrgID: revision.OrgID, ProjectID: revision.ProjectID,
-		ConfiguredModelID: revision.ConfiguredModelID,
-		Source:            revision.Source, SourceFormat: revision.SourceFormat, SourceHash: revision.SourceHash,
-		CompiledDefinition: revision.CompiledDefinition, EffectiveDefinitionHash: revision.EffectiveDefinitionHash,
-		CreatedAt: revision.ConfigCreatedAt,
-	}
 	code, message, err := h.admissionDenial(ctx, q, revision)
 	if err != nil {
 		return PreparedModel{}, err
 	}
 	desired.Claimed = code == ""
-	if desired.Claimed {
-		record := dbsqlc.GetModelCallContextRow(inserted)
-		desired.Inserted = &record
-	} else {
+	if !desired.Claimed {
 		_, err := h.terminalFailure(ctx, m, ModelFailure{ContextID: c.ID, RuntimeLockID: desired.RuntimeLockID,
 			ErrorKind:    "runtime",
 			ErrorCode:    code,
@@ -278,6 +290,16 @@ func (h *Handle) createAttempt(
 			return PreparedModel{}, err
 		}
 		desired.Context.State = ContextFailed
+	} else if c.Operation == OperationNormal {
+		// Compaction claims load the canonical record, including any prior
+		// excerpt reductions. Only fresh normal attempts have no such history.
+		desired.Record = &dbsqlc.GetModelCallContextRow{
+			ID: c.ID, OrgID: revision.OrgID, ProjectID: revision.ProjectID, AgentID: h.route.AgentID,
+			OperationKind: string(c.Operation), AttemptNumber: c.Attempt, AgentConfigID: desired.ConfigID,
+			ConfiguredModelRevisionID: revision.CurrentRevisionID, InputEventSequence: c.InputEventSequence,
+			SourceEventSequenceEnd: optionalSequence(c.SourceEventSequenceEnd), RuntimeLockID: desired.RuntimeLockID,
+			State: "started", CreatedAt: *revision.AttemptCreatedAt, ErrorDetails: json.RawMessage(`{}`),
+		}
 	}
 	return desired, nil
 }
@@ -285,7 +307,7 @@ func (h *Handle) createAttempt(
 func (h *Handle) admissionDenial(
 	ctx context.Context,
 	q *executiondb.Queries,
-	revision executiondb.ExecutionModelRevisionRow,
+	revision executiondb.CreateExecutionAttemptRow,
 ) (string, string, error) {
 	if !revision.Allowed {
 		return storeerr.ManagedWorkAdmissionDeniedCode, storeerr.InsufficientOmnaraCreditsMessage, nil
@@ -322,7 +344,8 @@ type PrepareNormalInput struct {
 
 func (h *Handle) PrepareNormal(ctx context.Context, input PrepareNormalInput) (PreparedModel, error) {
 	return executeCommand(ctx, h, func(m *executionMutation) (PreparedModel, error) {
-		if err := h.FenceRuntime(ctx, input.RuntimeLockID); err != nil {
+		boundary, err := h.fenceModelPreparation(ctx, input.RuntimeLockID)
+		if err != nil {
 			return PreparedModel{}, err
 		}
 		snapshot, err := h.LoadExecution(ctx)
@@ -352,19 +375,21 @@ func (h *Handle) PrepareNormal(ctx context.Context, input PrepareNormalInput) (P
 					input.SourceOutputID != uuid.Nil)) {
 			return PreparedModel{}, storeerr.ErrAgentNotAdvanceable
 		}
-		boundary, err := h.preparationBoundary(ctx)
+		prepared, err := h.prepareFencedModel(
+			ctx, m, boundary,
+			PrepareModelInput{RuntimeLockID: input.RuntimeLockID, Selected: *selected},
+		)
 		if err != nil {
 			return PreparedModel{}, err
 		}
-		return h.prepareModelFenced(ctx, m, PrepareModelInput{
-			RuntimeLockID: input.RuntimeLockID, Selected: *selected,
-		}, boundary)
+		return prepared, nil
 	})
 }
 
 func (h *Handle) ResumeModel(ctx context.Context, runtimeID, predecessorID uuid.UUID) (PreparedModel, error) {
 	return executeCommand(ctx, h, func(m *executionMutation) (PreparedModel, error) {
-		if err := h.FenceRuntime(ctx, runtimeID); err != nil {
+		boundary, err := h.fenceModelPreparation(ctx, runtimeID)
+		if err != nil {
 			return PreparedModel{}, err
 		}
 		q := executiondb.New()
@@ -381,11 +406,14 @@ func (h *Handle) ResumeModel(ctx context.Context, runtimeID, predecessorID uuid.
 		if err != nil {
 			return PreparedModel{}, err
 		}
-		latest, err := q.ReadExecutionAttempt(ctx, h.unit.DB(), executiondb.ReadExecutionAttemptParams{
-			AgentID: h.route.AgentID, ID: id,
-		})
-		if err != nil {
-			return PreparedModel{}, err
+		latest := predecessor
+		if id != predecessor.ID {
+			latest, err = q.ReadExecutionAttempt(ctx, h.unit.DB(), executiondb.ReadExecutionAttemptParams{
+				AgentID: h.route.AgentID, ID: id,
+			})
+			if err != nil {
+				return PreparedModel{}, err
+			}
 		}
 		snapshot, err := h.LoadExecution(ctx)
 		if err != nil {
@@ -395,14 +423,10 @@ func (h *Handle) ResumeModel(ctx context.Context, runtimeID, predecessorID uuid.
 		if selected == nil || selected.Kind != ModelResume || selected.SourceContextID != predecessor.ID {
 			return attemptRecord(latest), nil
 		}
-		boundary, err := h.preparationBoundary(ctx)
-		if err != nil {
-			return PreparedModel{}, err
-		}
 		if boundary.Started ||
 			selected.ReadyAt.After(boundary.DatabaseNow) {
 			return attemptRecord(latest), nil
 		}
-		return h.prepareModelFenced(ctx, m, PrepareModelInput{RuntimeLockID: runtimeID, Selected: *selected}, boundary)
+		return h.prepareFencedModel(ctx, m, boundary, PrepareModelInput{RuntimeLockID: runtimeID, Selected: *selected})
 	})
 }

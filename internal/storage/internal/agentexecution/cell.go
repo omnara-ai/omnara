@@ -17,8 +17,13 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/internal/storeutil"
 )
 
+type transactionBeginner interface {
+	BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
+}
+
 type AgentCell struct {
-	pool          *storeutil.Pool
+	database      executiondb.DBTX
+	pool          transactionBeginner
 	publisher     notifications.PostCommitPublisher
 	retryBackoff  func(int, string) time.Duration
 	costEstimator modelprice.Estimator
@@ -33,8 +38,10 @@ func NewCell(
 	if retryBackoff == nil {
 		retryBackoff = modelprotocol.RetryBackoff
 	}
+	database := executionPool{Pool: storeutil.WrapPool(pool), raw: pool}
 	return &AgentCell{
-		pool:          storeutil.WrapPool(pool),
+		pool:          database,
+		database:      database,
 		publisher:     publisher,
 		retryBackoff:  retryBackoff,
 		costEstimator: costEstimator,
@@ -74,4 +81,13 @@ func deferExecutionClaim(ctx context.Context, db executiondb.DBTX, agentID uuid.
 		AgentID: agentID, DelaySeconds: int64(executionpolicy.ClaimFailureDelay / time.Second),
 	})
 	return n > 0, err
+}
+
+type executionPool struct {
+	*storeutil.Pool
+	raw *pgxpool.Pool
+}
+
+func (p executionPool) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	return p.raw.SendBatch(ctx, batch)
 }
