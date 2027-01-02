@@ -61,14 +61,15 @@ func (h *Handle) ClaimedToolContext(id uuid.UUID) (dbsqlc.GetModelCallContextRow
 }
 
 type claimedToolBatch struct {
-	rows         map[uuid.UUID]executiondb.ReadExecutionToolRow
-	completed    []CompletedTool
-	turnAdvanced bool
+	rows      map[uuid.UUID]executiondb.ReadExecutionToolRow
+	completed []CompletedTool
+	boundary  *executiondb.FenceModelPreparationRow
 }
 
-func (h *Handle) CompleteClaimedToolBatch(ctx context.Context, runtimeID, outputID uuid.UUID,
-	rows []dbsqlc.ListClaimToolCallsRow, complete func() error) (*ModelDecision, error) {
-	return executeCommand(ctx, h, func(m *executionMutation) (*ModelDecision, error) {
+func (h *Handle) CompleteClaimedToolBatch(ctx context.Context, runtime RuntimeRecord, outputID uuid.UUID,
+	rows []dbsqlc.ListClaimToolCallsRow, complete func() error) (*ClaimedWork, error) {
+	return executeCommand(ctx, h, func(m *executionMutation) (*ClaimedWork, error) {
+		runtimeID := runtime.ID
 		if h.unit.claimedAgent != h.route.AgentID || runtimeID == uuid.Nil || h.lockedRuntimeID != runtimeID ||
 			h.claimTools != nil || m.loaded == nil || m.loaded.Selection.Work != WorkTool ||
 			m.head.PendingToolOutputID != outputID || len(rows) == 0 {
@@ -101,7 +102,7 @@ func (h *Handle) CompleteClaimedToolBatch(ctx context.Context, runtimeID, output
 			return nil, err
 		}
 		if len(batch.completed) != len(rows) || len(batch.rows) != 0 || m.loaded == nil ||
-			m.loaded.View.ToolBatch == nil || !batch.turnAdvanced {
+			m.loaded.View.ToolBatch == nil || batch.boundary == nil {
 			return nil, ErrInvalidState
 		}
 		var last ExecutionEvent
@@ -135,7 +136,13 @@ func (h *Handle) CompleteClaimedToolBatch(ctx context.Context, runtimeID, output
 		next := snapshot.Selection.Model
 		if snapshot.Selection.Work == WorkModel && next != nil && next.Kind == ModelContinue &&
 			next.Origin == OriginTools && next.SourceOutputID == outputID {
-			return next, nil
+			prepared, err := h.prepareFencedModel(ctx, m, *batch.boundary, PrepareModelInput{
+				RuntimeLockID: runtimeID, Selected: *next,
+			})
+			if err != nil {
+				return nil, err
+			}
+			return &ClaimedWork{RuntimeID: runtimeID, Runtime: runtime, Selection: snapshot.Selection, Prepared: &prepared}, nil
 		}
 		if err := h.FenceRuntime(ctx, runtimeID); err != nil {
 			return nil, err

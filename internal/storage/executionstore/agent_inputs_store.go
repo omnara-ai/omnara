@@ -162,7 +162,7 @@ func (s *Store) claimNextAgentWork(
 			}
 			var completed []*toolCallTransaction
 			if prepare && claim.Kind == AgentWorkTool {
-				var next *agentexecution.ModelDecision
+				var next *agentexecution.ClaimedWork
 				completed, next, err = s.completeClaimedDatabaseTools(ctx, unit, claim, input.DatabaseTools)
 				if err != nil {
 					return executionResult{}, err
@@ -170,23 +170,13 @@ func (s *Store) claimNextAgentWork(
 				if next != nil {
 					// One fair queue visit permits at most one model request.
 					// No provider I/O runs inside this transaction.
-					claim.Kind = AgentWorkModel
-					claim.Model = shapeModelDecision(next)
-					claim.Tool = ClaimedToolWork{}
+					claim, err = shapeClaimedWork(ctx, unit, route.ProjectID, route.AgentID, *next, false)
+					if err != nil {
+						return executionResult{}, err
+					}
 				} else if len(completed) > 0 {
 					claim.StepDisposition = StepFinished
 				}
-			}
-			if prepare && claim.Kind == AgentWorkModel && claim.Model.Prepared == nil && claim.Model.Kind != ModelWorkResume {
-				prepared, err := prepareExecutionModel(ctx, unit, PrepareNormalModelCallInput{
-					ProjectID: claim.ProjectID, AgentID: claim.AgentID, RuntimeLockID: claim.RuntimeLock.ID,
-					OpeningInputIDs: claim.Model.InputIDs, SourceModelCallContextID: claim.Model.SourceModelCallContextID,
-					SourceModelOutputID: claim.Model.SourceModelOutputID,
-				})
-				if err != nil {
-					return executionResult{}, err
-				}
-				claim.Model.Prepared = &prepared
 			}
 			claim.LocalLeaseBudgetStartedAt = started
 			// Completed tool results identify this commit. They cannot establish

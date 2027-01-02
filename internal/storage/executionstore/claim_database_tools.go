@@ -25,7 +25,7 @@ type DatabaseToolPlanner func(ClaimedAgentWork, ToolCallRecord) (DatabaseToolPla
 
 func (s *Store) completeClaimedDatabaseTools(
 	ctx context.Context, unit *agentexecution.Unit, claim ClaimedAgentWork, planner DatabaseToolPlanner,
-) ([]*toolCallTransaction, *agentexecution.ModelDecision, error) {
+) ([]*toolCallTransaction, *agentexecution.ClaimedWork, error) {
 	if planner == nil || claim.Tool.Prepared == nil || claim.Tool.Prepared.FirstCall == nil {
 		return nil, nil, nil
 	}
@@ -94,7 +94,7 @@ func (s *Store) completeClaimedDatabaseTools(
 		return nil
 	}
 	if prepared.wholeBatch {
-		next, err := h.CompleteClaimedToolBatch(ctx, claim.RuntimeLock.ID, claim.Tool.ModelOutputID,
+		next, err := h.CompleteClaimedToolBatch(ctx, agentexecution.RuntimeRecord(claim.RuntimeLock), claim.Tool.ModelOutputID,
 			prepared.databaseRows, complete)
 		if err != nil {
 			return nil, nil, err

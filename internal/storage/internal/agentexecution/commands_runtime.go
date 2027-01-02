@@ -83,6 +83,10 @@ func (h *Handle) Claim(
 			if err != nil {
 				return ClaimedWork{}, err
 			}
+			if len(result.Admission.Inputs) == 0 {
+				// A selected input cannot disappear under the agent lock.
+				return ClaimedWork{}, ErrInvalidState
+			}
 			snapshot, err = h.LoadExecution(ctx)
 			if err != nil {
 				return ClaimedWork{}, err
@@ -115,7 +119,13 @@ func (h *Handle) Claim(
 		h.unit.runtimeLocked = true
 		h.lockedRuntimeID = result.Runtime.ID
 		h.claimUnleased = false
-		if boundary != nil && result.Selection.Work == WorkModel && result.Selection.Model.Kind != ModelResume {
+		if result.Selection.Work == WorkInput {
+			return ClaimedWork{}, ErrInvalidState
+		}
+		if input.PrepareModel && result.Selection.Work == WorkModel && result.Selection.Model.Kind != ModelResume {
+			if boundary == nil {
+				return ClaimedWork{}, ErrInvalidState
+			}
 			prepared, err := h.prepareFencedModel(ctx, m, *boundary, PrepareModelInput{RuntimeLockID: acquired.ID, Selected: *result.Selection.Model})
 			if err != nil {
 				return ClaimedWork{}, err

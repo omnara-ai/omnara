@@ -396,7 +396,9 @@ func (h *Handle) completeTool(
 	if h.claimTools == nil || len(h.claimTools.rows) == 0 {
 		h.queueAdvanceTurn(ctx, batch, admitted, false)
 		if h.claimTools != nil {
-			h.claimTools.turnAdvanced = true
+			// Fence the successor only after the last result has its event.
+			// Keep the observation scoped to this batch, under the agent lock.
+			h.claimTools.boundary = h.queueModelFence(ctx, batch, fence)
 		}
 	}
 	var closed []executiondb.CloseExecutionToolInteractionsRow
