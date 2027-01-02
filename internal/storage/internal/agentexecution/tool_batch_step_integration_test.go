@@ -83,8 +83,8 @@ func TestToolBatchRetainsDeferredAndAsyncOwnership(t *testing.T) {
 	require.NoError(t, u.Rollback(t.Context()))
 }
 
-func TestToolCompletionReplayKeepsNewerClaim(t *testing.T) {
-	f, a := stepFixture(t)
+func finishSingleTool(t *testing.T, f executionFixture, a uuid.UUID) (agentexecution.ToolCompletion, agentexecution.CompletedTool) {
+	t.Helper()
 	u, _, work, prepared := claimPreparedStep(t, f)
 	require.NoError(t, u.Commit(t.Context(), "claim model"))
 	u, h := f.handle(t, a)
@@ -107,9 +107,16 @@ func TestToolCompletionReplayKeepsNewerClaim(t *testing.T) {
 	require.True(t, finished)
 	require.False(t, transferred)
 	require.NoError(t, u.Commit(t.Context(), "complete tool batch"))
+
+	return completion, accepted
+}
+
+func TestToolCompletionReplayKeepsNewerClaim(t *testing.T) {
+	f, a := stepFixture(t)
+	completion, accepted := finishSingleTool(t, f, a)
 	u, _, newer, _ := claimPreparedStep(t, f)
 	require.NoError(t, u.Commit(t.Context(), "next model claim"))
-	u, h = f.handle(t, a)
+	u, h := f.handle(t, a)
 	replay, err := h.CompleteTool(t.Context(), completion)
 	require.NoError(t, err)
 	require.False(t, replay.Changed)

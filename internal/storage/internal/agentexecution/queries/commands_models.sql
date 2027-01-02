@@ -41,7 +41,12 @@ SELECT c.id,c.agent_id,c.turn_id,c.operation_kind,c.attempt_number,c.input_event
     SELECT 1 FROM agent_runtime_locks r JOIN agents a ON a.id=r.agent_id
     WHERE a.project_id=sqlc.narg(fence_project_id) AND a.id=c.agent_id AND a.state='active'
       AND r.id=c.runtime_lock_id AND r.cancel_requested_at IS NULL AND r.lease_expires_at>statement_timestamp()
- ) ELSE false END::boolean AS runtime_active
+ ) ELSE false END::boolean AS runtime_active,
+ -- A queued input can be masked by the previous tool continuation until
+ -- the current attempt succeeds. Probe under the same agent lock as the fence.
+ CASE WHEN sqlc.arg(check_inputs)::boolean THEN EXISTS (
+    SELECT 1 FROM agent_inputs i WHERE i.agent_id=c.agent_id AND i.state='received' AND i.input_kind='content'
+ ) ELSE false END::boolean AS inputs_waiting
 FROM model_call_contexts c JOIN configured_model_revisions r ON r.org_id=c.org_id AND r.id=c.configured_model_revision_id
 WHERE c.agent_id=sqlc.arg(agent_id) AND c.id=sqlc.arg(id);
 

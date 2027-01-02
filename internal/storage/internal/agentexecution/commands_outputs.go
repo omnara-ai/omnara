@@ -142,7 +142,10 @@ func (h *Handle) AcceptOutput(ctx context.Context, input AcceptOutputInput) (Acc
 	}
 	return executeCommand(ctx, h, func(m *executionMutation) (AcceptedOutput, error) {
 		q := executiondb.New()
-		read := executiondb.ReadExecutionAttemptParams{AgentID: h.route.AgentID, ID: input.ContextID}
+		read := executiondb.ReadExecutionAttemptParams{
+			AgentID: h.route.AgentID, ID: input.ContextID,
+			CheckInputs: input.FinishClaim && len(input.prepared.proposals) == 0,
+		}
 		if input.RuntimeLockID != uuid.Nil && h.lockedRuntimeID == input.RuntimeLockID {
 			read.FenceProjectID = &h.route.ProjectID
 		}
@@ -192,9 +195,16 @@ func (h *Handle) AcceptOutput(ctx context.Context, input AcceptOutputInput) (Acc
 		// For a fresh batch, SelectNext always chooses the new runnable
 		// tools before inputs or model work. Preparation already checked
 		// that this attempt covers the previous batch, if any.
-		publishTools := released && len(proposals) > 0 && m.canPublishNewTools(source)
+		fresh := released && m.canPublishFreshOutput(source)
+		publishTools := fresh && len(proposals) > 0
+		// A normal answer covers the previous batch. With no other candidate,
+		// only input received under the agent lock can keep this agent ready.
+		publishAnswer := fresh && read.CheckInputs &&
+			input.Response.Normalized.StopReason != modelenvelope.StopReasonMaxTokens &&
+			m.head.PendingConfigInputID == uuid.Nil && m.head.PendingCheckpointID == uuid.Nil &&
+			m.head.MaxContextInputSequence == source.InputEventSequence
 		var snapshot ExecutionSnapshot
-		if !publishTools {
+		if !publishTools && !publishAnswer {
 			m.knownContexts = []executiondb.LoadExecutionContextsRow{{
 				ID: source.ID, AgentID: source.AgentID, TurnID: source.TurnID,
 				OperationKind: source.OperationKind, AttemptNumber: source.AttemptNumber,
@@ -251,13 +261,21 @@ func (h *Handle) AcceptOutput(ctx context.Context, input AcceptOutputInput) (Acc
 		if err = batch.send(ctx); err != nil {
 			return AcceptedOutput{}, err
 		}
-		if publishTools {
+		if publishTools || publishAnswer {
 			if result.Event.Sequence <= source.InputEventSequence {
 				return AcceptedOutput{}, ErrInvalidState
 			}
-			m.head.PendingToolOutputID = outputID
-			m.head.IncompleteTools = true
-			m.head.LogicalReadyAt = &result.Event.Time
+			m.head.PendingToolOutputID = uuid.Nil
+			m.head.IncompleteTools = publishTools
+			m.head.LogicalReadyAt = nil
+			if publishTools {
+				m.head.PendingToolOutputID = outputID
+			} else {
+				h.exportTurn(result.Event.TurnID)
+			}
+			if publishTools || source.InputsWaiting {
+				m.head.LogicalReadyAt = &result.Event.Time
+			}
 			m.dirty = true
 			return result, nil
 		}
@@ -318,7 +336,7 @@ func (h *Handle) AcceptOutput(ctx context.Context, input AcceptOutputInput) (Acc
 	})
 }
 
-func (m *executionMutation) canPublishNewTools(source executiondb.ReadExecutionAttemptRow) bool {
+func (m *executionMutation) canPublishFreshOutput(source executiondb.ReadExecutionAttemptRow) bool {
 	head := m.head
 	return !m.dirty && m.loaded == nil && head.CurrentTurnID == source.TurnID &&
 		head.NormalContextID == source.ID && head.CompactionContextID == uuid.Nil &&

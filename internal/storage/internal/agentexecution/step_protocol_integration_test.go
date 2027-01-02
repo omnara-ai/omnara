@@ -321,3 +321,47 @@ func TestRootAnswerReleasesClaimForInputQueuedDuringModelCall(t *testing.T) {
 	require.NotEqual(t, prepared.Context.TurnID, next.Context.TurnID)
 	require.Equal(t, []uuid.UUID{pending.ID}, next.Context.Opening.InputIDs)
 }
+
+// While the new attempt is in flight the old completion can still set
+// LogicalReadyAt. A waiting input must survive clearing the old batch.
+func TestPostToolAnswerPublishesOnlyWaitingInputs(t *testing.T) {
+	for _, mode := range []string{"idle", "queued", "steering"} {
+		t.Run(mode, func(t *testing.T) {
+			f, a := stepFixture(t)
+			finishSingleTool(t, f, a)
+			u, _, next, started := claimPreparedStep(t, f)
+			require.NoError(t, u.Commit(t.Context(), "prepare continuation"))
+			var waiting uuid.UUID
+			if mode != "idle" {
+				u, h := f.handle(t, a)
+				waiting = receiveCommand(t, h, mode, "another turn").ID
+				require.NoError(t, u.Commit(t.Context(), "receive during continuation"))
+			}
+			u, h := f.handle(t, a)
+			_, err := h.AcceptOutput(t.Context(), agentexecution.AcceptOutputInput{
+				RuntimeLockID: next.RuntimeID, ContextID: started.Context.ID, FinishClaim: true,
+				Response: commandResponse(modelenvelope.StopReasonEndTurn),
+			})
+			require.NoError(t, err)
+			require.NoError(t, u.Commit(t.Context(), "release continuation"))
+			outputs, leases, wakes := stepCounts(t, f, a)
+			require.Equal(t, 2, outputs)
+			require.Zero(t, leases)
+			tx, err := f.pool.Begin(t.Context())
+			require.NoError(t, err)
+			defer func() { _ = tx.Rollback(t.Context()) }()
+			diff, err := agentexecution.CompareExecutionHead(t.Context(), tx, agentexecution.AgentRoute{AgentID: a, ProjectID: f.project, RootAgentID: a})
+			require.NoError(t, err)
+			require.Empty(t, diff)
+			require.NoError(t, tx.Rollback(t.Context()))
+			if mode == "idle" {
+				require.Zero(t, wakes)
+				return
+			}
+			require.Equal(t, 1, wakes)
+			u, _, _, admitted := claimPreparedStep(t, f)
+			defer func() { _ = u.Rollback(t.Context()) }()
+			require.Equal(t, []uuid.UUID{waiting}, admitted.Context.Opening.InputIDs)
+		})
+	}
+}
