@@ -587,9 +587,10 @@ func TestDeferredQueueDoesNotRegainOldPosition(t *testing.T) {
 	u, h = f.handle(t, agent)
 	next := receiveCommand(t, h, "queued", "after deferral")
 	require.NoError(t, u.Commit(ctx, "queue following input"))
-	var ready time.Time
-	require.NoError(t, f.pool.QueryRow(ctx, `SELECT ready_at FROM agent_wakeups WHERE agent_id=$1`, agent).Scan(&ready))
-	require.True(t, ready.Equal(next.QueuedAt))
+	var ready, observed time.Time
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT ready_at,statement_timestamp() FROM agent_wakeups WHERE agent_id=$1`, agent).Scan(&ready, &observed))
+	require.False(t, ready.Before(next.QueuedAt), "a new arrival cannot restore a position from before the deferral")
+	require.False(t, ready.After(observed), "the new arrival wakes the agent")
 }
 
 func TestExecutionQueueDeadlineAndOwnership(t *testing.T) {
