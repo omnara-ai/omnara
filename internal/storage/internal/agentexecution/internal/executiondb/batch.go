@@ -236,7 +236,7 @@ WITH watermark AS MATERIALIZED (
         $1::bigint,
         (SELECT a.next_event_sequence - 1 FROM agents a WHERE a.id=$2)
     )::bigint AS sequence
-), boundary AS MATERIALIZED (
+), boundary AS (
     SELECT greatest(
         coalesce((SELECT output.sequence FROM agent_events output WHERE output.agent_id=$2
                   AND output.event_kind='model_output' AND output.sequence<=(SELECT sequence FROM watermark)
@@ -244,14 +244,17 @@ WITH watermark AS MATERIALIZED (
         $3::bigint
     )::bigint AS sequence
 ), content_openings AS NOT MATERIALIZED (
-    SELECT i.id,e.turn_id,e.sequence,e.created_at FROM agent_events e
-    CROSS JOIN LATERAL (
-        SELECT id FROM agent_inputs i
-        WHERE i.project_id=$4 AND i.agent_id=e.agent_id AND i.id=e.agent_input_id
-          AND i.input_kind='content' AND i.state='resolved' AND i.admitted_event_id=e.id
-        LIMIT 1
-    ) i
-    WHERE e.agent_id=$2 AND e.is_opening_event AND e.sequence<=(SELECT sequence FROM watermark)
+    SELECT e.agent_input_id::uuid AS id, e.turn_id, e.sequence, e.created_at
+    FROM agent_events e
+    WHERE e.agent_id=$2 AND e.is_opening_event
+      AND e.sequence <= (SELECT sequence FROM watermark)
+      -- Match the unique agent/input pair before checking the project. A join
+      -- can instead rescan the project-wide index once per opening event.
+      AND (SELECT i.project_id
+           FROM agent_inputs i
+           WHERE i.agent_id=e.agent_id AND i.id=e.agent_input_id
+             AND i.input_kind='content' AND i.state='resolved'
+             AND i.admitted_event_id=e.id) = $4
 ), unanswered AS MATERIALIZED (
     SELECT id,sequence,created_at FROM content_openings
     WHERE sequence>(SELECT sequence FROM boundary)

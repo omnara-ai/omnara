@@ -49,6 +49,8 @@ func NewHTTPTransport(allowLoopback bool, endpointAllowlist *ssrf.Allowlist) htt
 		AllowLoopback:                allowLoopback,
 		Allowlist:                    endpointAllowlist,
 		DisableResponseHeaderTimeout: true,
+		MaxIdleConnsPerHost:          1024,
+		MaxIdleConns:                 2048,
 	})
 }
 

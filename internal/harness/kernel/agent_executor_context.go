@@ -179,6 +179,7 @@ func (e AgentExecutor) executeModelStep(
 		OpeningInputIDs:            input.InputIDs,
 		Now:                        input.Now,
 		AgentConfigSnapshot:        &snapshot,
+		RuntimeContract:            &contract,
 		MediaProjector:             model.MediaProjectorForClient(client),
 		TextAttachmentBudgetTokens: model.TextAttachmentBudgetTokens(client),
 	})
@@ -250,15 +251,13 @@ func (e AgentExecutor) executeModelStep(
 	}
 	bundle.ConfiguredModelRevisionID = claim.Context.ConfiguredModelRevisionID
 	bundle.SafetyIdentifier = e.safetyIdentifier(input.OrgID)
-	prepared, err := model.PrepareForSend(
-		ctx,
-		client,
-		model.PrepareForSendInput{
-			Context:     bundle,
-			Policy:      policy,
-			ErrorSource: modelErrorSourceForClient(client),
-		},
-	)
+	prepare := model.PrepareForSendInput{
+		Context:           bundle,
+		Policy:            policy,
+		ErrorSource:       modelErrorSourceForClient(client),
+		AllowEstimatedFit: true,
+	}
+	prepared, err := model.PrepareForSend(ctx, client, prepare)
 	if err != nil {
 		return e.recordNormalPreSendFailure(
 			ctx, input, claim, resolved, err,
@@ -318,11 +317,8 @@ func (e AgentExecutor) executeModelStep(
 	resent := false
 	published := heldErrors != nil && heldErrors.output
 	if affordableOutputTokens, ok := model.AffordableOutputTokens(err); ok && !published && !response.Billed() {
-		retryPolicy := policy
-		retryPolicy.MaxOutputTokens = affordableOutputTokens
-		if retry, retryErr := model.PrepareForSend(ctx, client, model.PrepareForSendInput{
-			Context: bundle, Policy: retryPolicy, ErrorSource: modelErrorSourceForClient(client),
-		}); retryErr == nil {
+		prepare.Policy.MaxOutputTokens = affordableOutputTokens
+		if retry, retryErr := model.PrepareForSend(ctx, client, prepare); retryErr == nil {
 			callOpen, clearErr := request.ClearGenerationID(ctx)
 			if clearErr != nil {
 				heldErrors.release(ctx)

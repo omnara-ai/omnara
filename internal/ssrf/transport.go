@@ -28,6 +28,8 @@ type TransportOptions struct {
 	ResponseHeaderTimeout        time.Duration
 	DisableResponseHeaderTimeout bool
 	IdleConnTimeout              time.Duration
+	MaxIdleConnsPerHost          int
+	MaxIdleConns                 int
 	TLSClientConfig              *tls.Config
 }
 
@@ -53,6 +55,8 @@ func NewTransport(opts TransportOptions) http.RoundTripper {
 		TLSHandshakeTimeout:   opts.TLSHandshakeTimeout,
 		ResponseHeaderTimeout: opts.ResponseHeaderTimeout,
 		IdleConnTimeout:       opts.IdleConnTimeout,
+		MaxIdleConnsPerHost:   opts.MaxIdleConnsPerHost,
+		MaxIdleConns:          opts.MaxIdleConns,
 		ForceAttemptHTTP2:     true,
 		HTTP2: &http.HTTP2Config{
 			SendPingTimeout: 15 * time.Second,

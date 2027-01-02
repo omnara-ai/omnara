@@ -540,13 +540,20 @@ WITH cutoff AS MATERIALIZED (
            - ($2::int * interval '1 second') AS unreachable_before,
          transaction_timestamp()
            - ($3::int * interval '1 second') AS queued_before
-), open_process AS MATERIALIZED (
+), process_candidates AS MATERIALIZED (
   SELECT process.id, process.org_id, process.machine_id, process.agent_id, process.tool_call_id,
          process.state, process.created_at
   FROM processes process
   CROSS JOIN cutoff
   WHERE process.state IN ('queued', 'starting', 'running')
     AND process.created_at <= greatest(cutoff.unreachable_before, cutoff.queued_before)
+), action_candidates AS MATERIALIZED (
+  SELECT action.id, action.org_id, action.project_id, action.agent_id, action.process_id,
+         action.tool_call_id, action.state, action.action_kind, action.created_at
+  FROM process_actions action
+  CROSS JOIN cutoff
+  WHERE action.state IN ('queued', 'accepted')
+    AND action.created_at <= cutoff.unreachable_before
 ), process_work AS MATERIALIZED (
   SELECT process.org_id, process.machine_id,
          CASE
@@ -555,9 +562,15 @@ WITH cutoff AS MATERIALIZED (
            ELSE greatest(process.created_at, latest_runtime.unreachable_at)
              + ($2::int * interval '1 second')
          END AS expires_at
-  FROM open_process process
-  JOIN tool_calls tool_call ON tool_call.agent_id = process.agent_id
-    AND tool_call.id = process.tool_call_id
+  FROM process_candidates process
+  -- Resolve each unique tool call before filtering by state. Otherwise a
+  -- prepared plan can scan the agent's whole incomplete-call index.
+  JOIN LATERAL (
+    SELECT tc.type, tc.state
+    FROM tool_calls tc
+    WHERE tc.agent_id = process.agent_id AND tc.id = process.tool_call_id
+    LIMIT 1
+  ) tool_call ON true
   JOIN machines machine ON machine.org_id = process.org_id
     AND machine.id = process.machine_id
   LEFT JOIN LATERAL (
@@ -595,13 +608,17 @@ WITH cutoff AS MATERIALIZED (
   SELECT action.org_id, process.machine_id,
          greatest(action.created_at, latest_runtime.unreachable_at)
            + ($2::int * interval '1 second') AS expires_at
-  FROM process_actions action
+  FROM action_candidates action
   JOIN processes process ON process.org_id = action.org_id
     AND process.project_id = action.project_id
     AND process.agent_id = action.agent_id
     AND process.id = action.process_id
-  JOIN tool_calls tool_call ON tool_call.agent_id = action.agent_id
-    AND tool_call.id = action.tool_call_id
+  JOIN LATERAL (
+    SELECT tc.type, tc.state
+    FROM tool_calls tc
+    WHERE tc.agent_id = action.agent_id AND tc.id = action.tool_call_id
+    LIMIT 1
+  ) tool_call ON true
   JOIN machines machine ON machine.org_id = action.org_id
     AND machine.id = process.machine_id
   LEFT JOIN LATERAL (

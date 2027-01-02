@@ -19,10 +19,10 @@ func BenchmarkPrepareForSend(b *testing.B) {
 	caps := model.Capabilities{ContextWindowTokens: 200_000, DefaultMaxOutputTokens: 4096}
 	for _, adapter := range adapterWireClients(wireClientConfig{capabilities: caps}) {
 		client := adapter.client
-		for _, name := range []string{"Single", "History", "Measured"} {
+		for _, name := range []string{"Single", "History", "Measured", "EstimatedFit"} {
 			b.Run(adapter.name+"/"+name, func(b *testing.B) {
 				n, size := 1, 320_000
-				if name == "History" || name == "Measured" {
+				if name != "Single" {
 					n = 101
 				}
 				bundle := modelcontext.Bundle{
@@ -42,13 +42,15 @@ func BenchmarkPrepareForSend(b *testing.B) {
 				ctx := b.Context()
 				policy := model.RequestPolicyFromCapabilities(caps)
 				run := func() model.PreparedRequest {
-					p, err := model.PrepareForSend(ctx, client, model.PrepareForSendInput{Context: bundle, Policy: policy})
+					p, err := model.PrepareForSend(ctx, client, model.PrepareForSendInput{
+						Context: bundle, Policy: policy, AllowEstimatedFit: name == "EstimatedFit",
+					})
 					if err != nil {
 						b.Fatal(err)
 					}
 					return p
 				}
-				if name == "Measured" {
+				if name == "Measured" || name == "EstimatedFit" {
 					prev := run()
 					bundle.InputEventSequence += 2
 					bundle.Messages = append(bundle.Messages, modelcontext.Message{

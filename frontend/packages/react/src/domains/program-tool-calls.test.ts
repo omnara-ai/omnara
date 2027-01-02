@@ -101,10 +101,10 @@ describe('program tool call stream refreshes', () => {
       })
     }
     await vi.waitFor(() => {
-      expect(invalidate).toHaveBeenCalledTimes(4)
+      expect(invalidate).toHaveBeenCalledTimes(2)
     })
     await new Promise((resolve) => setTimeout(resolve, 600))
-    expect(invalidate).toHaveBeenCalledTimes(4)
+    expect(invalidate).toHaveBeenCalledTimes(2)
     session.disconnect()
   })
 })

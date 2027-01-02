@@ -206,6 +206,9 @@ type PrepareForSendInput struct {
 	ErrorSource string
 	// ReserveFullOutputAllowance preserves the complete summary allowance during compaction.
 	ReserveFullOutputAllowance bool
+	// AllowEstimatedFit permits a local estimate for requests guaranteed to fit
+	// with their full output allowance. Leave this off when consuming the count.
+	AllowEstimatedFit bool
 }
 
 type InputBudgetAssessment struct {
@@ -257,7 +260,11 @@ func PrepareForSend(
 	if err != nil {
 		return PreparedRequest{}, err
 	}
-	applyRequestInputMeasurement(ctx, &prepared, client, render)
+	measurement := latestInputMeasurement(client, input.Context)
+	if !input.AllowEstimatedFit ||
+		!measurement.guaranteedFit(window, input.Policy.MaxOutputTokens, prepared.InputTokenEstimate) {
+		measurement.apply(ctx, &prepared, client, render)
+	}
 	usable := window.UsableInputTokens()
 	if !input.ReserveFullOutputAllowance && input.Policy.MaxOutputTokens > 0 && prepared.InputTokenEstimate <= usable {
 		remaining := capabilities.ContextWindowTokens - window.SafetyMarginTokens - prepared.InputTokenEstimate
@@ -273,7 +280,7 @@ func PrepareForSend(
 				prepared.InputTokenEstimate = measured.InputTokenEstimate
 				prepared.UsesProviderInputUsage = true
 			} else {
-				applyRequestInputMeasurement(ctx, &prepared, client, render)
+				measurement.apply(ctx, &prepared, client, render)
 			}
 		}
 	}

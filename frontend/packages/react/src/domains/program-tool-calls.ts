@@ -1,4 +1,4 @@
-import type { OmnaraClient, ToolCallUpdate } from '@omnara/sdk'
+import type { ListAgentInteractionsResponse, OmnaraClient, ToolCallUpdate } from '@omnara/sdk'
 import { listToolCallsInfiniteOptions, listToolCallsInfiniteQueryKey } from '@omnara/sdk/tanstack'
 import { type QueryClient, useInfiniteQuery } from '@tanstack/react-query'
 
@@ -63,9 +63,20 @@ async function invalidateToolCallQueries(
   path: AgentChatScope,
   updates: (ToolCallUpdate | undefined)[],
 ): Promise<void> {
-  const invalidations = [
-    queryClient.invalidateQueries({ queryKey: openAgentInteractionsQueryKey(client, path) }),
-  ]
+  const invalidations: Promise<void>[] = []
+  const queryKey = openAgentInteractionsQueryKey(client, path)
+  const current = queryClient.getQueryData<ListAgentInteractionsResponse>(queryKey)
+  if (
+    updates.some(
+      (update) =>
+        !update ||
+        update.interaction_update != null ||
+        update.state === 'awaiting_permission' ||
+        current?.data.some((interaction) => interaction.tool_call_id === update.tool_call_id),
+    )
+  ) {
+    invalidations.push(queryClient.invalidateQueries({ queryKey }))
+  }
   if (updates.includes(undefined)) {
     invalidations.push(
       queryClient.invalidateQueries({ queryKey: listToolCallsInfiniteQueryKey({ path, client }) }),
